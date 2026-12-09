@@ -316,6 +316,85 @@ should see **Owner sign-in**.
 
 ---
 
+## Part 10 — Request limits: what costs quota and what is free
+
+Nothing in this site is metered by page views **as long as Cloudflare is only
+handing out files.** What costs quota is any request that runs *your code*:
+`functions/_middleware.ts` (Pages Functions) and `afterdark-bot` (a Worker). Both
+draw on the same **Workers Free plan: 100,000 requests per day**, resetting at
+midnight UTC, plus 10 ms of CPU per invocation.
+
+| what you pay quota for | free plan | when it runs out |
+| --- | --- | --- |
+| Pages Functions invocations (`_middleware.ts`) | 100,000/day, counted in the Workers quota | the project's **Fail open / closed** setting decides: *fail open* serves the static site and the redirect/`X-Robots-Tag`/new-video logic stops |
+| Static asset requests (JS, CSS, fonts, images, `sitemap.xml`) | **free and unlimited** — *but only when no Function runs for them* | — |
+| Worker requests (`/api/videos`, `/api/settings`, `/view`, the Telegram webhook) | 100,000/day | the feed and the counters start failing; the site falls back to its built-in catalogue |
+| Workers KV reads | 100,000/day | reads fail → video lists come back empty for those requests |
+| Workers KV **writes** | **1,000/day**, and 1 write/second to the same key | view counters stop advancing. Nothing else breaks — every counter write is best-effort |
+| Pages builds | 500/month, 1 at a time | the auto-rebuild per publish + the nightly backstop get skipped until the month rolls |
+
+### Why this repo ships a `_routes.json`
+
+Cloudflare's own wording: *"On a purely static project, Pages offers unlimited
+free requests. However, once you add Functions on a Pages project, all requests by
+default will invoke your Function. To continue receiving unlimited free static
+requests, exclude your project's static routes by creating a `_routes.json`
+file."* ([Routing](https://developers.cloudflare.com/pages/functions/routing/))
+
+This project adds Functions for the mode switch and the SEO fallback, so without
+that file **every thumbnail, font file and JS chunk** was an invocation. One home
+page view is 1 HTML + 2 JS + 1 CSS + up to 7 fonts + a couple of dozen
+images/preview cards — tens of invocations per visitor, which is how a
+100,000/day allowance becomes ~3,000 visitors/day.
+
+`public/_routes.json` (it must be in the **build output**, not the repo root —
+Vite copies `public/` there) keeps `include: ["/*"]` so pages still reach the
+middleware, and excludes the asset paths: `/assets/*`, `/thumbnails/*`,
+`/avatars/*`, `/previews/*`, every file with an asset extension, and
+`/404.html`. After it, a page view costs **one** Functions invocation, the HTML
+document — and the response is byte-identical, because `isNavigation()` in the
+middleware already declines to act on any path with a file extension.
+
+Rules to keep (all enforced by `npm run verify`):
+
+- Never exclude `/`, `/v/*`, `/watch/*` or `/admin` — the redirect switch, the
+  preview hop, the new-video fallback and the dashboard's no-308 guarantee run
+  there.
+- **A new folder under `public/` needs an `exclude` rule.** The suite walks
+  `dist/` and fails if any emitted asset would still invoke a Function.
+- Cloudflare's own ceilings: at least one `include`, ≤100 rules combined, ≤100
+  characters each — a file that breaks them fails the deploy.
+- `_redirects`/`_headers` rules are **not** applied to requests that a Function
+  serves; this site has neither file, so nothing depends on that.
+
+### What the Worker's own share looks like
+
+Per page view the browser calls the Worker about twice — `/api/settings` and
+`/api/videos` — plus one `POST /api/videos/<id>/view` when a clip actually plays.
+The middleware's own settings read is cached for 60 s
+(`cf: { cacheTtl }`), so it is ~one call per minute, not per visitor. That puts
+the free ceiling around a few tens of thousands of views/day.
+
+The tightest limit is **KV writes**: an accepted view costs three (`views:<id>`,
+the dedupe marker, `vday:<day>`), so the free plan's 1,000/day is reached at
+roughly **330 real views/day**. It degrades quietly — the counters stop, the site
+keeps serving — and the fix is the same as for everything below: the **Workers
+Paid plan, $5/month**, includes 10M requests and unlimited KV reads and writes for
+the whole account, which covers both the Pages Functions and the bot Worker.
+
+### Set fail-open before you need it
+
+Pages project → **Settings → Runtime → Fail open / closed** → **fail open**. On the
+free plan, that is the difference between "the redirect stops working for the rest
+of the day" and "the site looks down".
+
+Where to watch it: **Workers & Pages → `rawclips` → Analytics/Metrics** (Functions
+invocations) and **→ `afterdark-bot` → Metrics** (Worker requests); account-level
+totals sit under **Usage & Billing → Workers**. A Pages *preview* deployment serves
+`noindex` automatically, so test builds never pollute Search Console — but their
+requests still count.
+---
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
@@ -332,6 +411,8 @@ should see **Owner sign-in**.
 | Mode switch flips, but the site keeps showing the catalogue | The site build has no `VITE_TELEGRAM_FEED_URL` (Part 7), or you're looking at a cached tab — reload it |
 | New video is missing from `sitemap.xml` | Sitemaps are rebuilt at build time. Press **Rebuild site** in the dashboard (Part 4 GitHub secrets needed) or re-run the deploy workflow |
 | "Too large" when forwarding a video | Telegram bots cannot download files over 20 MB. Compress it, or post a `t.me` link instead |
+| Images/JS stop loading or pages 404 around the same time every day | The daily Functions allowance ran out: Part 10. Set **fail open**, confirm `public/_routes.json` still excludes the asset folders, and check invocations in the project's Metrics |
+| `npm run verify` fails on "every one of the … static files in `dist/` is excluded" | You added a folder under `public/` (or a new asset extension). Add one `exclude` rule to `public/_routes.json` — that is the whole fix |
 
 ---
 
@@ -343,6 +424,8 @@ should see **Owner sign-in**.
 3. The KV binding name must be exactly `VIDEOS`.
 4. The site variable is the Worker **origin** only — no path, no slash.
 5. `ADMIN_TOKEN` and `WEBHOOK_SECRET` must be different strings.
+6. A new asset folder in `public/` gets an `exclude` rule in
+   `public/_routes.json`, or it is billed as a Function invocation (Part 10).
 
 ---
 
