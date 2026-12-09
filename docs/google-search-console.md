@@ -133,16 +133,27 @@ The dashboard's **Rebuild site** button remains for manual runs either way.
 | unique `<title>` + `meta description` | prerender, from the video's own title/first description line |
 | `rel=canonical` | `VITE_SITE_URL/v/<id>/` — trailing slash is the canonical form everywhere |
 | `robots: index, follow, max-image-preview:large` | video pages **and the catalogue page**; `noindex, follow` on the fallback shells; `noindex` + `Disallow` on `/admin` |
+| **video object tags** (`og:video`, `og:video:secure_url`, `og:video:type`) | the same URL the page's own JSON-LD calls `contentUrl`. A chat app fetching `/v/<id>/` chooses between a player card and a plain link on exactly these tags, and the URL it points at is the page's own JSON-LD `contentUrl`, so the two can never disagree. No pixel size is claimed: the build knows the card's dimensions, never the clip's |
+| a **visible** breadcrumb on a category page | `BrowsePage` renders `Home › Category`, because the page's JSON-LD declares a `BreadcrumbList`. Markup for a trail nobody can see is the first thing a reviewer notices |
 | exactly one `robots` tag per document | `applyHead()` replaces the template's, never adds a second — two tags with different verdicts are read as `noindex` |
 | a static crawl path into every video | `dist/index.html` links the newest 24 `/v/<id>/` URLs inside `#root`; the sitemap covers the rest |
 | Open Graph + Twitter cards | title, description, poster, URL — link unfurls render a player card in social apps |
 | schema.org `VideoObject` | name, description, `thumbnailUrl`, `uploadDate` (update-aware), duration, `contentUrl`/`embedUrl`, real `UserPlays` count from the view tracker |
 | `sitemap.xml` with `lastmod` + image extension | regenerated every build, retries the bot feed three times before falling back |
-| `meta rating: adult` | honest self-label; see the expectations note below |
+| a static heading and caption on every video page | the raw document contains the same `<h1>` and the same description paragraph `DirectVideoPage` renders after hydration — nothing is shown to a crawler that a visitor does not see |
+| indexable **category pages** at `/browse/<slug>/` | see section 8 |
+| the app's category links point at those exact URLs | `browsePath()` in `src/data/seed.ts` produces `/browse/big-tits/`; the build writes the file at that path and the sitemap advertises it. One rule, checked against both sides |
+| `WebSite` + `SearchAction` on the root | declares the search the app already runs at `/results?q=`; what makes a sitelinks search box possible |
+| `CollectionPage` + `ItemList` + `BreadcrumbList` on a category page | tells Google this URL is a listing of N clips, and where it sits under the root |
+| `genre`, `keywords`, `duration`, `contentRating` on the `VideoObject` | written by the build *and* by `src/lib/meta.ts`, so the raw HTML and the rendered DOM never disagree |
+| `rating: adult` **and** the RTA-5042 label | one pair per document, in the shell (`index.html`); see section 7 |
+| a title that survives the search-result cut-off | `seoTitle()`: brand while it fits 60 characters, brand dropped rather than the searched words when it does not |
 
 Nothing here is cloaked: crawlers get exactly the same pages and the same
 302 (if "direct mode" is switched on) that visitors get — which is what keeps
-this compliant with Google's doorway/cloaking policies.
+this compliant with Google's doorway/cloaking policies. Every static block the
+build writes is the text the app itself renders at the same URL; React replaces
+it a moment later, so a visitor never sees a second version of the page.
 
 ## 6 · "Excluded by 'noindex tag'" — reading the report
 
@@ -168,13 +179,79 @@ Then check the two things that decide whether Google *keeps* the pages:
 block, not a tag). *"Crawled – currently not indexed"* with no tag involved is
 the duplicate-content problem described in the next section.
 
-## 7 · Realistic expectations for an adult site
+## 7 · Category pages: the pages that were missing
+
+Until now the site had exactly one kind of indexable page: a video. A search for
+`amateur clips lagos` has nothing to land on, because the homepage grid is
+JavaScript, and `/browse/…` was a route the app could render but no crawler could
+ever see. So the build now writes a real page per category:
+
+- **Where**: `dist/browse/<slug>/index.html`, served at `/browse/<slug>/` — the
+  route `src/App.tsx` already had. `browsePath()` and `categorySlug()` (one rule
+  in `src/data/seed.ts`, mirrored in `scripts/seo.mjs`) keep the link, the file
+  and the canonical identical; a check runs the app's own function to prove it.
+- **What is on it**: a `<title>`/description built from the facts of that page
+  (how many clips, how long they run), the list of its clips as plain links, and
+  a `CollectionPage` + `ItemList` + `BreadcrumbList` block.
+- **Which categories qualify**: only ones with at least **two** clips. A listing
+  with one clip is a copy of that clip's page, and a run of those reads as doorway
+  pages — which costs the whole host's standing, not just the weak page's.
+- **How they get found**: they are in `sitemap.xml`, and the catalogue page links
+  every one of them inside the raw HTML (the category nav in `#root`).
+- **What they cost**: they are HTML pages, so `functions/_middleware.ts` runs for
+  them (one Pages Functions invocation per visit) — deliberately, because that is
+  what makes "direct mode" apply to them like any other page. Their images and
+  scripts are already excluded in `public/_routes.json`, so the request cost of a
+  category view is one invocation, not dozens.
+
+## 8 · Proving it, rather than trusting this file
+
+Each of these is a command you can run against the live host; nothing here needs
+Search Console or my word for it:
+
+```bash
+SITE=https://rawclips.pages.dev
+
+# 1 · the listing pages exist, are indexable and labelled
+curl -s $SITE/browse/amateur/ | grep -oE '<title>[^<]*|name="robots" content="[^"]*|name="rating" content="[^"]*'
+
+# 2 · a video page carries its own heading and caption before any JavaScript runs
+curl -s $SITE/v/<id>/ | sed -n '/<div id="root">/,/<\/div>/p'
+
+# 3 · structured data parses, and says what the page says
+curl -s $SITE/v/<id>/ | grep -o '<script type="application/ld+json">.*</script>' | sed 's/.*json">//;s/<.*//' | python3 -m json.tool
+
+# 4 · the sitemap agrees with what is deployed
+curl -s $SITE/sitemap.xml | grep -c '<loc>'
+
+# 5 · the app links the same URLs the sitemap lists
+curl -s $SITE/ | grep -o 'href="[^"]*browse/[^"]*"' | sort -u
+```
+
+If (1) returns an empty `<title>` or a `noindex`, the deploy is stale — rebuild.
+If (5) shows a shape the sitemap does not, that is a drift bug; `npm run verify`
+has a check for exactly that comparison, so run it in the repo and read the line
+that fails.
+
+In Search Console itself, after submitting the sitemap: **Pages → Indexed** should
+grow from "1 page" to roughly `1 + categories + videos`; **Pages → Crawled –
+currently not indexed** is the list to read weekly, and its cause is described in
+section 9.
+
+## 9 · Realistic expectations for an adult site
 
 - Google's SafeSearch filters adult content out of most mainstream queries and
   excludes adult sites from Video rich results. Ranking effort pays off in:
   brand searches, long-tail page titles, **Image Search** (where the sitemap
-  and `max-image-preview:large` pull their weight), and the fact that indexed
-  pages double as permanent, previewable share links.
+  and `max-image-preview:large` pull their weight), the category pages for
+  mid-tail phrases, and the fact that indexed pages double as permanent,
+  previewable share links.
+- The site labels itself twice, in the shell: `rating=adult` (what a crawler
+  reads) and the RTA-5042 label (what filters read). That is not decoration. An
+  unlabelled adult site gets classified from image and text signals alone, and
+  the outcome is a coin toss between being buried host-wide and appearing in
+  queries where it triggers a manual action. Say what it is, and Google keeps the
+  rest of the pages it is willing to show.
 - Bing, DuckDuckGo and Startpage apply much less filtering — after GSC, press
   **Submit site** in Bing Webmaster Tools too (it can import from GSC).
 - New sites take **days-to-weeks** to index and *months* before positions
@@ -182,7 +259,20 @@ the duplicate-content problem described in the next section.
   number there after a sitemap submit means titles/descriptions are competing
   with the hundreds of near-identical clips on tube sites — the fix is richer
   unique descriptions per video (the AI caption agent exists for exactly
-  that), not more markup.
-- If GSC warns “Sitemap contains URLs we couldn’t crawl”, it is almost always
+  that), not more markup. The markup in sections 5-7 is what makes the pages
+  *findable and legible*; it does not make a thin page rank. Two things raise a
+  page's ceiling, and neither is in this repo: an original clip, and a page that
+  says something the tube sites do not.
+- - Structured data is only a claim. Every block this site writes has a matching
+  page: `VideoObject` on a page that embeds that video, `CollectionPage` +
+  `ItemList` on a listing that really links those clips, `BreadcrumbList` on a
+  page that shows the trail, `SearchAction` on the search form that already works
+  at `/results?q=`. A check in `scripts/verify.mjs` re-parses each one from the
+  built HTML, so a claim cannot outlive the thing it describes.
+- Do not add `BreadcrumbList` to the watch page: `DirectVideoPage` deliberately
+  renders no breadcrumb, no menu and no related rail. Its `VideoObject` is what
+  earns it a rich result.
+
+If GSC warns “Sitemap contains URLs we couldn’t crawl”, it is almost always
   `VITE_SITE_URL` not matching the host actually deployed — fix it, rebuild,
   resubmit.

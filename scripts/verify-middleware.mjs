@@ -97,6 +97,13 @@ console.log('— public mode never redirects')
   check('home passes through', home.status === 200 && !home.headers.get('location'), `${home.status}`)
   const browse = await run('/browse/POV', { settings })
   check('category page passes through', browse.status === 200)
+  // /browse/<slug>/ is the exact form the sitemap and the category pages use
+  // (scripts/seo.mjs: categoryPageUrl). If the middleware ever decided to redirect
+  // or 404 that shape, the sitemap would point at a broken URL.
+  const slashed = await run('/browse/pov/', { settings })
+  check('the sitemap form of a category URL (/browse/<slug>/) answers 200', slashed.status === 200, `${slashed.status}`)
+  const missingCategory = await run('/browse/never-built/', { settings })
+  check('a category published after the build still reaches the app', missingCategory.status === 200, `${missingCategory.status}`)
 }
 
 // ---------------------------------------------------------------- direct ----
@@ -109,7 +116,7 @@ console.log('— direct mode + redirect URL')
   check('302 is not cacheable', (home.headers.get('cache-control') || '').includes('no-store'))
   check('302 varies on Accept', (home.headers.get('vary') || '').includes('Accept'))
 
-  for (const path of ['/browse/POV', '/explore', '/trending', '/results?q=x', '/nonsense']) {
+  for (const path of ['/browse/POV', '/browse/pov/', '/explore', '/trending', '/results?q=x', '/nonsense']) {
     const response = await run(path, { settings })
     check(`${path} redirects too`, response.status === 302, `${response.status}`)
   }

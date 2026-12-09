@@ -12,12 +12,13 @@
  * - "/" and the unknown-path shell list no videos and are noindex
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadCatalogue } from './load-catalogue.mjs'
+import { loadCatalogue, loadCatalogueModule } from './load-catalogue.mjs'
+import { escapeHtml } from './seo.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'dist')
@@ -37,13 +38,18 @@ const catalogue = await loadCatalogue()
 const sitemap = await read('sitemap.xml')
 const robots = await read('robots.txt')
 const allLocs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1])
-// The catalogue page is listed as well as every video, so the numbers below are
-// about video entries only; `homeLoc` is checked on its own.
-const homeLoc = allLocs.find((loc) => !/\/v\//.test(loc)) || ''
-const locs = allLocs.filter((loc) => loc !== homeLoc)
+// The sitemap lists three kinds of URL: the catalogue page, the category
+// listings, and one entry per video. Everything below counts video entries only,
+// so the other two are pulled out first — a category URL is not a video, and
+// reading it as one would invent a video called "pov".
+const categoryLocs = allLocs.filter((loc) => /\/browse\//.test(loc))
+const homeLoc = allLocs.find((loc) => !/\/(v|browse)\//.test(loc)) || ''
+const locs = allLocs.filter((loc) => loc !== homeLoc && !categoryLocs.includes(loc))
 const lastmods = [...sitemap.matchAll(/<lastmod>([^<]+)<\/lastmod>/g)].map((match) => match[1])
 
-const siteUrl = (locs[0] || '').replace(/\/v\/[^/]+\/$/, '')
+const siteUrl = homeLoc
+  ? homeLoc.replace(/\/+$/, '')
+  : (locs[0] || '').replace(/\/v\/[^/]+\/$/, '')
 const ids = locs.map((loc) => decodeURIComponent(loc.replace(/^.*\/v\//, '').replace(/\/$/, '')))
 const videos = ids.map((id) => catalogue.find((video) => video.id === id) || { id, title: id })
 
@@ -517,6 +523,313 @@ console.log('— what the next build may copy instead of fetch')
     /no preview cards/.test(docs) && /only pays once a build actually wrote/.test(docs))
   check('the docs say which reductions happen by themselves',
     /Which of these shrink on their own/.test(docs) && /One `\/api\/videos` per page load|api\/videos` per page load/.test(docs))
+}
+
+console.log('— the player a chat app is told about')
+{
+  const { mediaMetaTags } = await import('./seo.mjs')
+  const proxyOf = (id) => `/api/videos/${id}/stream.mp4`
+
+  check('a streamable clip declares a video/mp4 player', (() => {
+    const tags = mediaMetaTags('https://s.test', { id: 'a', videoUrl: 'https://cdn.test/x/stream.mp4' })
+    return (
+      tags.length === 3 &&
+      tags.some((tag) => tag.includes('og:video:secure_url') && tag.includes('https://cdn.test/x/stream.mp4')) &&
+      tags.some((tag) => tag.includes('og:video:type') && tag.includes('video/mp4'))
+    )
+  })(), JSON.stringify(mediaMetaTags('https://s.test', { id: 'a', videoUrl: 'https://cdn.test/x/stream.mp4' })))
+  check('the tags advertise the file the page actually streams, never a path this host does not serve',
+    !mediaMetaTags('https://s.test', { id: 'a', videoUrl: 'https://cdn.test/x.mp4' }).some((tag) => tag.includes('s.test/api/')))
+  check('an embed or a page link declares no player (it is not an mp4)',
+    mediaMetaTags('https://s.test', { id: 'a', videoUrl: 'https://t.me/chan/9' }).length === 0 &&
+      mediaMetaTags('https://s.test', { id: 'a', videoUrl: 'https://example.com/watch' }).length === 0 &&
+      mediaMetaTags('https://s.test', { id: 'a', videoUrl: '' }).length === 0)
+  check('no pixel size is invented for the clip itself',
+    !mediaMetaTags('https://s.test', { id: 'a', videoUrl: 'https://cdn.test/x.mp4' }).some((tag) => /og:video:(width|height)/.test(tag)))
+
+  let declared = 0
+  for (const video of videos) {
+    let html
+    try {
+      html = await read(`v/${video.id}/index.html`)
+    } catch {
+      continue
+    }
+    const urls = [...html.matchAll(/<meta property="og:video(?::secure_url)?" content="([^"]+)"/g)].map((match) => match[1])
+    const types = html.match(/og:video:type/g) || []
+    const ld = JSON.parse((html.match(/ld\+json">([\s\S]*?)<\/script>/)?.[1] || '{}').replace(/\\u003c/g, '<'))
+    if (urls.length) {
+      declared += 1
+      // One pair, one URL, and it must be the file this page streams: a second or
+      // a disagreeing URL is how an unfurl ends up showing nothing.
+      check(`${video.id}: one player declaration, over https, said once`,
+        urls.length === 2 && urls[0] === urls[1] && /^https:\/\//.test(urls[0]) && types.length === 1,
+        JSON.stringify({ urls, types: types.length }))
+      // The claim and the data must be the same file. This is the check that
+      // caught the earlier version advertising a Pages /api/ path that does not
+      // exist on this host.
+      check(`${video.id}: the structured data points at the identical file`, ld.contentUrl === urls[0], `${ld.contentUrl} vs ${urls[0]}`)
+      check(`${video.id}: the stream URL ends in .mp4 like the declared type`, /\.mp4(\?|$)/i.test(urls[0]), urls[0])
+    } else {
+      check(`${video.id}: no player tag, so no contentUrl claim either`, !('contentUrl' in ld), JSON.stringify(ld).slice(0, 70))
+    }
+  }
+  console.log(`  · ${declared}/${videos.length} video page(s) declare a fetchable player for link unfurls`)
+
+  // Only a video page may claim a player. The catalogue embeds nothing, and a page
+  // advertising a video it does not hold is a false rich-result signal.
+  check('the catalogue page declares no player', !/og:video/.test(await read('index.html')))
+  {
+    const admin = await read('admin/index.html')
+    check('the dashboard declares no player and stays out of the index',
+      !/og:video/.test(admin) && /noindex/.test(admin))
+  }
+}
+
+console.log('— category pages (the indexable ones)')
+{
+  const seo = await import('./seo.mjs')
+  const { CATEGORY_NAMES, categoryPages, categoryPageUrl, matchesCategory, seoTitle, categorySlug } = seo
+
+  // The build cannot import TypeScript, so it carries its own copy of the
+  // category vocabulary. If the two drift, a category the app can open would have
+  // no page — and an invisible page is worse than none, because the sitemap lies.
+  const seedSource = await readFile(join(root, 'src', 'data', 'seed.ts'), 'utf8')
+  const app = await loadCatalogueModule()
+
+  // The app's own URL builder, run rather than described: /browse/<slug>/ is the
+  // address the sitemap, the canonical tag and the prerendered file all use, so a
+  // link that produces /browse/Big%20Tits points Google at a URL nothing serves.
+  for (const name of CATEGORY_NAMES.slice(0, 6)) {
+    const fromApp = app.browsePath(name)
+    check(`${name}: the app links exactly where the build writes`,
+      fromApp === `/browse/${categorySlug(name)}/` && fromApp === categoryPageUrl('', name),
+      `app ${fromApp} vs build /browse/${categorySlug(name)}/`)
+  }
+  check('the app resolves its own links back to a real category',
+    CATEGORY_NAMES.every((name) => app.CATEGORIES.some((item) => app.categorySlug(item) === categorySlug(name))),
+    '')
+  check('"All" is not a page of its own (it is the catalogue)',
+    app.browsePath('All') === '/', app.browsePath('All'))
+
+  // The link the app renders must be the file the build wrote, or a click and a
+  // crawl land on different documents.
+  const unbuilt = categoryPages(videos, { minVideos: 2 })
+    .map((page) => page.name)
+    .filter((name) => !existsSync(join(dist, app.browsePath(name).replace(/^\/+/, ''), 'index.html')))
+  check('every category the app can link to has a prerendered page behind it',
+    unbuilt.length === 0, unbuilt.join(' '))
+
+  const seedList = (RegExp('export const CATEGORIES = \\[([\\s\\S]*?)\\]').exec(seedSource) || [ '', '' ])[1]
+    .split(',')
+    .map((line) => /'([^']+)'/.exec(line)?.[1])
+    .filter(Boolean)
+  const missing = CATEGORY_NAMES.filter((name) => !seedList.includes(name))
+  check('every category the build pages exists in the app category bar', missing.length === 0, missing.join(' '))
+  const unhandled = seedList.filter((name) => name !== 'All' && !CATEGORY_NAMES.includes(name))
+  check('every category the app bar offers can get a page', unhandled.length === 0, unhandled.join(' '))
+
+  // Same rule the app uses: category field OR a matching tag, case-insensitive.
+  check('matchesCategory follows the app rule (category or tag, any case)',
+    matchesCategory({ category: 'POV', tags: [] }, 'pov')
+      && matchesCategory({ category: 'Amateur', tags: ['Big Tits'] }, 'Big Tits')
+      && !matchesCategory({ category: 'Amateur', tags: ['POV'] }, 'MILF')
+      && matchesCategory({ category: 'Anything', tags: [] }, 'All'))
+
+  // The title rule: brand only while it fits.
+  check('seoTitle keeps the brand while the title fits 60 characters',
+    seoTitle('Short title') === 'Short title — AfterDark', seoTitle('Short title'))
+  check('seoTitle drops the brand rather than cutting the searched words',
+    seoTitle('POV MILF Slut With Huge Watermelons Takes On A Huge Cock [Kat Mar10]').length <= 60
+      && !seoTitle('POV MILF Slut With Huge Watermelons Takes On A Huge Cock [Kat Mar10]').includes('AfterDark'),
+    seoTitle('POV MILF Slut With Huge Watermelons Takes On A Huge Cock [Kat Mar10]'))
+  check('category slugs are URL-safe and stable', categorySlug('4K Ultra HD') === '4k-ultra-hd'
+    && categorySlug('Big  Ass!!') === 'big-ass', categorySlug('Big  Ass!!'))
+
+  const catPages = categoryPages(videos, { minVideos: 2 })
+  check('at least one category has enough clips for a page (a build with none means the catalogue is tiny, not broken)',
+    catPages.length > 0, `${catPages.length}`)
+  const thin = categoryPages(videos, { minVideos: 1 }).filter(
+    (page) => !catPages.some((kept) => kept.slug === page.slug),
+  )
+  console.log(`  · ${thin.length} category(s) with a single clip stay unindexed on purpose (a one-clip listing is a copy of that clip's page)`)
+
+  // The floor is only real if nothing ships below it. A file built for a
+  // one-clip category would be indexed from the sitemap as a doorway page.
+  {
+    const built = existsSync(join(dist, 'browse'))
+      ? (await readdir(join(dist, 'browse'), { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name)
+      : []
+    const counts = new Map(CATEGORY_NAMES.map((name) => [categorySlug(name), videos.filter((video) => matchesCategory(video, name)).length]))
+    const tooThin = built.filter((slug) => (counts.get(slug) ?? 0) < 2)
+    check('no page exists for a category with fewer than two clips', tooThin.length === 0, tooThin.join(' '))
+    check('every built page is one the sitemap lists',
+      built.every((slug) => allLocs.some((loc) => loc.endsWith(`/browse/${slug}/`))),
+      built.filter((slug) => !allLocs.some((loc) => loc.endsWith(`/browse/${slug}/`))).join(' '))
+  }
+
+  const seenDescriptions = new Map()
+  for (const page of catPages) {
+    let html
+    try {
+      html = await read(`browse/${page.slug}/index.html`)
+    } catch {
+      check(`${page.slug}: a page was built for it`, false, 'dist/browse/… missing')
+      continue
+    }
+    check(`${page.slug}: canonical is its own URL`,
+      html.includes(`<link rel="canonical" href="${categoryPageUrl(siteUrl, page.name)}" />`),
+      /<link rel="canonical" href="([^"]+)"/.exec(html)?.[1])
+    const robotsClaim = ((html.match(/<meta name="robots"[^>]*/) || [''])[0].match(/content="([^"]*)"/) || [, '?'])[1]
+    check(`${page.slug}: indexable, and labelled adult exactly once`,
+      robotsClaim === 'index, follow, max-image-preview:large'
+        && (html.match(/name="rating"/g) || []).length === 1
+        && (html.match(/name="RATING"/g) || []).length === 1,
+      `robots="${robotsClaim}" rating=$((html.match(/name="rating"/g) || []).length) RATING=$((html.match(/name="RATING"/g) || []).length)`)
+    check(`${page.slug}: a heading names the category`,
+      html.includes(`<h1>${page.name}</h1>`) || html.includes(`<h1>${escapeHtml(page.name)}</h1>`))
+    const title = /<title>([^<]*)<\/title>/.exec(html)?.[1] || ''
+    check(`${page.slug}: title fits a search result`, title.length > 0 && title.length <= 60, `${title.length} "${title}"`)
+    const desc = /<meta name="description" content="([^"]*)"/.exec(html)?.[1] || ''
+    check(`${page.slug}: description fits, and is a finished sentence`,
+      desc.length > 20 && desc.length <= 158 && /[.!]$/.test(desc), `${desc.length} "${desc.slice(-24)}"`)
+    const dupe = seenDescriptions.get(desc)
+    check(`${page.slug}: description is not another category's`, !dupe, dupe || '')
+    if (!dupe) seenDescriptions.set(desc, page.slug)
+    // /v/ with a real path boundary: "pages.dev/browse/pov/" contains "v/br" and
+    // would otherwise be read as a video called "browse".
+    const linked = [...html.matchAll(/href="[^"]*\/v\/([^/"#]+)\//g)].map((match) => decodeURIComponent(match[1]))
+    check(`${page.slug}: links its own clips, and only its own`,
+      linked.length >= 2
+        && linked.every((id) => page.videos.some((video) => String(video.id) === id))
+        && page.videos.every((video) => linked.includes(String(video.id))),
+      `${linked.length} link(s) of ${page.videos.length}`)
+    const jsonLd = JSON.parse((/ld\+json">([\s\S]*?)</.exec(html)?.[1] || '{}').replace(/\\u003c/g, '<'))
+    const graph = jsonLd['@graph'] || []
+    const collection = graph.find((item) => item['@type'] === 'CollectionPage')
+    const crumbs = graph.find((item) => item['@type'] === 'BreadcrumbList')
+    check(`${page.slug}: declares itself a CollectionPage`,
+      Boolean(collection) && collection.url === categoryPageUrl(siteUrl, page.name), JSON.stringify(jsonLd).slice(0, 60))
+    check(`${page.slug}: ItemList counts and lists exactly the clips on the page`,
+      collection?.mainEntity?.['@type'] === 'ItemList'
+        && collection.mainEntity.numberOfItems === page.videos.length
+        && collection.mainEntity.itemListElement.length === page.videos.length
+        && collection.mainEntity.itemListElement.every((item) => item.url && item.position > 0),
+      JSON.stringify({ n: collection?.mainEntity?.numberOfItems, l: collection?.mainEntity?.itemListElement?.length }))
+    check(`${page.slug}: breadcrumb puts it under the site root`,
+      crumbs?.itemListElement?.length === 2 && String(crumbs.itemListElement[1].item).endsWith(`/browse/${page.slug}/`),
+      JSON.stringify(crumbs?.itemListElement || []).slice(0, 80))
+    check(`${page.slug}: no Worker hostname is baked into the page`,
+      !/workers\.dev/.test(html), (html.match(/https:\/\/[a-z0-9.-]*workers\.dev/i) || [])[0])
+  }
+
+  // Sitemap must carry what was actually built, no more and no less.
+  const browseLocs = allLocs.filter((loc) => loc.includes('/browse/'))
+  check('the sitemap lists every category page and no ghost',
+    browseLocs.length === catPages.length
+      && catPages.every((page) => browseLocs.includes(categoryPageUrl(siteUrl, page.name))),
+    `${browseLocs.length} listed vs ${catPages.length} built`)
+  check('the sitemap holds exactly the video pages, the category pages and the catalogue',
+    allLocs.length === locs.length + categoryLocs.length + 1 && locs.length === videos.length,
+    `${allLocs.length} = ${locs.length} clips + ${categoryLocs.length} categories + 1 root`)
+
+  // The catalogue page is the only thing linking to a category, so check the link
+  // exists in raw HTML — Google does not click a React bar to find a page.
+  const homeHtml = await read('index.html')
+  const navFromHome = [...homeHtml.matchAll(/href="[^"]*browse\/([^/"#]+)\//g)].map((match) => match[1])
+  const notLinked = catPages.map((page) => page.slug).filter((slug) => !navFromHome.includes(slug))
+  check('the catalogue page links every category page without needing JavaScript',
+    notLinked.length === 0, notLinked.join(' '))
+  const homeJson = JSON.parse((homeHtml.match(/ld\+json">([\s\S]*?)</)?.[1] || '{}').replace(/\\u003c/g, '<'))
+  check('the root declares the WebSite and its search, which is a page that exists',
+    homeJson['@type'] === 'WebSite'
+      && homeJson.potentialAction?.['@type'] === 'SearchAction'
+      && String(homeJson.potentialAction.target?.urlTemplate).endsWith('/results?q={search_term_string}'),
+    JSON.stringify(homeJson).slice(0, 90))
+  check('the root is labelled adult, once, like every page here',
+    (homeHtml.match(/name="rating"/g) || []).length === 1 && (homeHtml.match(/name="RATING"/g) || []).length === 1,
+    `${(homeHtml.match(/name="rating"/g) || []).length}/${(homeHtml.match(/name="RATING"/g) || []).length}`)
+}
+
+console.log('— the SEO surface is documented, not just shipped')
+{
+  const gsc = await readFile(join(root, 'docs', 'google-search-console.md'), 'utf8')
+  check('the GSC doc lists the category pages and how to prove them',
+    /## 7 · Category pages/.test(gsc) && /## 8 · Proving it/.test(gsc) && /browsePath/.test(gsc))
+  check('it says what a category page costs, instead of hiding it',
+    /one Pages Functions invocation per visit/.test(gsc))
+  check('the adult label is explained, not just emitted',
+    /RTA-5042/.test(gsc) && /name="rating"/.test(gsc))
+  check('the two-clip floor is written down with its reason',
+    /at least \*\*two\*\* clips/.test(gsc) && /doorway/.test(gsc))
+  // A prerendered /browse/<slug>/ file is only half of a page: the app has to
+  // claim that URL too, or a visitor who reaches it (from a search result, or a
+  // pasted link) lands on the hash router with nothing in the pathname to read and
+  // sees the home grid instead of the category.
+  const rootSource = await readFile(join(root, 'src', 'Root.tsx'), 'utf8')
+  check('the app recognises a category URL as a page of its own',
+    /'browse'/.test(rootSource) && /startsWith\('browse\/'\)/.test(rootSource), 'no browse route kind')
+  check('and takes that visitor to the listing rather than the home grid',
+    /#\/browse\//.test(rootSource) && /window\.location\.replace/.test(rootSource), 'no hop to the hash route')
+
+  check('the doc still says markup does not make a thin page rank',
+    /does not make a thin page rank/.test(gsc))
+}
+
+console.log('— crawler-visible text on video pages')
+{
+  const withBody = videos.filter((video) => {
+    const file = join(dist, 'v', video.id, 'index.html')
+    if (!existsSync(file)) return false
+    // The shell's empty mount point means no text was written for this page.
+    return !/id="root"><\/div>/.test(readFileSync(file, 'utf8'))
+  })
+  check('every prerendered video page carries its own heading and caption in the raw HTML',
+    withBody.length === videos.length, `${withBody.length}/${videos.length}`)
+  let anchors = 0
+  let placeholders = 0
+  let wrongTitle = 0
+  for (const video of videos) {
+    let html = ''
+    try {
+      html = await read(`v/${video.id}/index.html`)
+    } catch {
+      continue
+    }
+    const body = /<div id="root">([\s\S]*?)\n  <\/div>/.exec(html)?.[1] || ''
+    if (!body) continue
+    if (!body.includes(`<h1>${escapeHtml(String(video.title).trim())}</h1>`)) wrongTitle += 1
+    anchors += (body.match(/<a\s/g) || []).length
+    if (/·\s*—|—\s*·|>\s*—\s*</.test(body)) placeholders += 1
+    const caption = String(video.description || '').replace(/\s+/g, ' ').trim()
+    if (caption && !body.includes(escapeHtml(caption))) placeholders += 1000
+  }
+  check('the heading is the page title the metadata claims', wrongTitle === 0, `${wrongTitle} page(s)`)
+  {
+    // One adult label per document, coming from the shell — a page that adds its
+    // own second copy is the kind of thing nobody notices until a crawler ignores
+    // both.
+    const offenders = []
+    const browseDirs = existsSync(join(dist, 'browse'))
+      ? (await readdir(join(dist, 'browse'), { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => `browse/${entry.name}/index.html`)
+      : []
+    for (const file of ['index.html', '404.html', ...browseDirs, ...videos.map((video) => `v/${video.id}/index.html`)]) {
+      let html = ''
+      try {
+        html = await read(file)
+      } catch {
+        continue
+      }
+      const rating = (html.match(/name="rating"/g) || []).length
+      const rta = (html.match(/name="RATING"/g) || []).length
+      if (rating !== 1 || rta !== 1) offenders.push(`${file}:${rating}/${rta}`)
+    }
+    check('every page in the build carries exactly one adult label pair', offenders.length === 0, offenders.slice(0, 4).join(' '))
+  }
+  check('no navigation links are added to a video page (the player stays a dead end, by design)',
+    anchors === 0, `${anchors} anchor(s)`)
+  check('no placeholder dashes and the caption in full, on every video page',
+    placeholders === 0, `${placeholders} problem(s)`)
 }
 
 console.log('— video pages')

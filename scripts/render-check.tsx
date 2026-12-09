@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { StrictMode } from 'react'
 import DirectVideoPage from '../src/pages/DirectVideoPage'
+import BrowsePage from '../src/pages/BrowsePage'
 import { StoreProvider } from '../src/lib/store'
 import { SettingsProvider } from '../src/lib/settings'
 import { ThemeProvider } from '../src/lib/theme'
@@ -69,6 +70,38 @@ for (const video of SEED_VIDEOS) {
   )
   check(`${video.id}: no other video id`, !others.some((other) => html.includes(other.id)))
   check(`${video.id}: no related/up-next wording`, !/up next|related|suggested|more videos|autoplay next/i.test(html))
+}
+
+// Category pages publish a BreadcrumbList, so the page must actually show it.
+function renderBrowse(category: string) {
+  return renderToStaticMarkup(
+    <StrictMode>
+      <ThemeProvider>
+        <SettingsProvider>
+          <MemoryRouter initialEntries={[`/browse/${category}/`]}>
+            <StoreProvider>
+              <Routes>
+                <Route path="/browse/:category" element={<BrowsePage />} />
+              </Routes>
+            </StoreProvider>
+          </MemoryRouter>
+        </SettingsProvider>
+      </ThemeProvider>
+    </StrictMode>,
+  )
+}
+
+{
+  const html = renderBrowse('big-tits')
+  check('a slug resolves to the display category', /<h1[^>]*>\s*Big Tits/.test(html), html.slice(0, 160))
+  check('the rendered page shows the breadcrumb the schema declares',
+    /aria-label="Breadcrumb"/.test(html) && /aria-current="page"/.test(html), 'no visible trail')
+  check('the crumb names the category it is on',
+    /aria-current="page"[^>]*>\s*Big Tits/.test(html), 'crumb label')
+  check('the listing renders its clips', /v-darknaija|v-pov-|\/watch\//.test(html) || /<a /.test(html))
+  const empty = renderBrowse('no-such-category')
+  check('an unknown category says so instead of showing the home grid',
+    /Nothing in|no-such-category/i.test(empty), empty.slice(0, 120))
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed')

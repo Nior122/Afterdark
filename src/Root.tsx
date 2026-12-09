@@ -13,6 +13,9 @@ import { useSiteSettings } from './lib/settings'
  * Picks the app for the URL. Exactly one router is mounted at a time.
  *
  *   /v/<id>/   own prerendered file → path router → standalone video page
+ *   /browse/<slug>/  own prerendered file → path router → hops into the app's
+ *                   category route, so a visit from Google or a shared link
+ *                   lands on the listing rather than on the home grid
  *   /admin/    own prerendered file → path router → owner dashboard
  *   anything else → the catalogue's hash routes, or the neutral 404 when the
  *                   owner has switched the site to direct-link mode
@@ -21,7 +24,7 @@ import { useSiteSettings } from './lib/settings'
  * The age gate is therefore mounted inside each branch, not above this
  * component (it renders the wordmark, which links home).
  */
-type RouteKind = 'video' | 'admin' | 'site'
+type RouteKind = 'video' | 'admin' | 'browse' | 'site'
 
 function routeKind(): RouteKind {
   const base = deployBase()
@@ -29,6 +32,7 @@ function routeKind(): RouteKind {
   const relative = (path.startsWith(base) ? path.slice(base.length) : path).replace(/^\/+/, '')
   if (relative === 'v' || relative.startsWith('v/')) return 'video'
   if (relative === 'admin' || relative.startsWith('admin/')) return 'admin'
+  if (relative === 'browse' || relative.startsWith('browse/')) return 'browse'
   return 'site'
 }
 
@@ -68,6 +72,25 @@ function VideoRoute() {
   return <DirectVideoPage />
 }
 
+/**
+ * A category URL is written by the build (scripts/prerender.mjs) so a crawler can
+ * index `/browse/pov/` at all — but the catalogue's own routes live behind the
+ * hash router, and a category page rendered by the hash branch would show the
+ * home grid at a category address. So the clean URL hands the visitor to the real
+ * listing, the same way a shared /v/<id>/ link hands over to the watch view.
+ */
+function BrowseRoute() {
+  const { category = '' } = useParams()
+  useEffect(() => {
+    window.location.replace(`${deployBase()}#/browse/${encodeURIComponent(category)}`)
+  }, [category])
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center bg-surface text-[13px] text-muted" aria-busy="true">
+      Opening this category on the site…
+    </div>
+  )
+}
+
 /** The catalogue, gated by the site mode. */
 function CatalogueRoot() {
   const { mode } = useSiteSettings()
@@ -96,6 +119,19 @@ export default function Root() {
           <Routes>
             <Route path="/v/:id" element={<AgeGate><VideoRoute /></AgeGate>} />
             <Route path="*" element={<AgeGate><NotFoundPage /></AgeGate>} />
+          </Routes>
+        </BrowserRouter>
+      </ErrorBoundary>
+    )
+  }
+
+  if (kind === 'browse') {
+    return (
+      <ErrorBoundary>
+        <BrowserRouter basename={basename()}>
+          <Routes>
+            <Route path="/browse/:category" element={<BrowseRoute />} />
+            <Route path="*" element={<BrowseRoute />} />
           </Routes>
         </BrowserRouter>
       </ErrorBoundary>

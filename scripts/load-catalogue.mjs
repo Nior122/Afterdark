@@ -33,3 +33,24 @@ export async function loadCatalogue() {
   await rm(outfile, { force: true })
   return module.SEED_VIDEOS
 }
+
+/**
+ * The same bundle, but the whole module: the URL/`categorySlug`/`browsePath`
+ * helpers, so a check can run the app's real code instead of a description of it.
+ */
+export async function loadCatalogueModule() {
+  const outfile = join(root, 'node_modules/.tmp/catalogue-api.cjs')
+  await mkdir(dirname(outfile), { recursive: true })
+  await build({
+    entryPoints: [join(root, 'scripts/catalogue-entry.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    outfile,
+    logLevel: 'warning',
+    define: { 'import.meta.env': JSON.stringify({ BASE_URL: '/', VITE_TELEGRAM_FEED_URL: undefined }) },
+  })
+  const module = await import(`${outfile}?v=${Date.now()}`)
+  await rm(outfile, { force: true })
+  return module
+}
