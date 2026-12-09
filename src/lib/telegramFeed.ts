@@ -54,8 +54,65 @@ function formatDurationSec(totalSec?: number): string {
     : `${m}:${String(sec).padStart(2, '0')}`
 }
 
+/**
+ * Grid images without the Worker.
+ *
+ * The Worker's `/api/videos/:id/thumb.jpg` is what a card shows, so a grid of 24
+ * clips used to cost 24 Worker requests per page view — by far the largest
+ * request line on a visit, and the free plan's 100,000/day is an account-wide
+ * ceiling the bot shares. `scripts/preview-card.mjs` now cuts the same poster into
+ * a small static file at build time (`/thumbs/<id>.jpg`), which Cloudflare serves
+ * as a free, unlimited, edge-cached asset. `dist/thumbs/index.json` says which ids
+ * got one; the feed maps those ids to the static file and leaves every other video
+ * on the Worker exactly as before. One extra asset request per browser session,
+ * zero Worker requests.
+ */
+const THUMB_INDEX_KEY = 'afterdark.thumbs.v1'
+
+let staticThumbs: Set<string> | null = null
+
+async function loadStaticThumbs(): Promise<Set<string>> {
+  if (staticThumbs) return staticThumbs
+  try {
+    const stored = window.sessionStorage.getItem(THUMB_INDEX_KEY)
+    if (stored) {
+      const parsed: unknown = JSON.parse(stored)
+      if (Array.isArray(parsed)) {
+        staticThumbs = new Set(parsed.filter((id): id is string => typeof id === 'string'))
+        return staticThumbs
+      }
+    }
+  } catch {
+    /* storage blocked or an old shape — fall through and read the build's index */
+  }
+  try {
+    const response = await fetch(asset('thumbs/index.json'))
+    if (!response.ok) throw new Error(String(response.status))
+    const list: unknown = await response.json()
+    const ids = Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : []
+    staticThumbs = new Set(ids)
+    try {
+      window.sessionStorage.setItem(THUMB_INDEX_KEY, JSON.stringify(ids))
+    } catch {
+      /* nothing to persist — the in-memory set still covers this page load */
+    }
+    return staticThumbs
+  } catch {
+    // No index (an older build, a preview without cards, offline): every video
+    // keeps the Worker thumb, which is the behaviour this site had before.
+    staticThumbs = new Set()
+    return staticThumbs
+  }
+}
+
+/** The grid image for one video: static file when the build made one. */
+function thumbFor(id: string, workerThumb: string | null | undefined, thumbs: Set<string> | null): string {
+  if (thumbs?.has(id)) return asset(`thumbs/${encodeURIComponent(id)}.jpg`)
+  return workerThumb || asset('/thumbnails/placeholder.svg')
+}
+
 /** Exported for the feed-contract check in scripts/feed-check.mjs. */
-export function mapFeedVideo(v: FeedVideo): Video {
+export function mapFeedVideo(v: FeedVideo, thumbs: Set<string> | null = null): Video {
   const declaredCategory =
     v.category && v.category !== 'All' && (CATEGORIES as readonly string[]).includes(v.category)
       ? v.category
@@ -78,7 +135,7 @@ export function mapFeedVideo(v: FeedVideo): Video {
   return {
     id: v.id,
     title: v.title?.trim() || 'Telegram video',
-    thumbnail: v.thumbUrl || asset('/thumbnails/placeholder.svg'),
+    thumbnail: thumbFor(v.id, v.thumbUrl, thumbs),
     duration,
     views: counted !== null ? formatViews(counted) : deriveViews(v.id, v.createdAt),
     publishedAt: v.createdAt ? timeAgo(v.createdAt) : 'Just now',
@@ -102,12 +159,25 @@ export function mapFeedVideo(v: FeedVideo): Video {
 export async function fetchTelegramFeed(): Promise<Video[]> {
   if (!FEED_BASE) return []
   try {
-    const response = await fetch(`${FEED_BASE}/api/videos`)
+    // Both are cheap and independent: the feed from the Worker (1 request per page
+    // load, it IS the site), the thumb index from Pages (free, and cached in
+    // sessionStorage so a session reads it once).
+    const [response, thumbs] = await Promise.all([
+      fetch(`${FEED_BASE}/api/videos`),
+      loadStaticThumbs(),
+    ])
     if (!response.ok) return []
     const data = (await response.json()) as { videos?: FeedVideo[] }
     if (!Array.isArray(data.videos)) return []
-    return data.videos.filter((v) => v?.id && (v.streamUrl || v.sourceUrl)).map(mapFeedVideo)
+    return data.videos
+      .filter((v) => v?.id && (v.streamUrl || v.sourceUrl))
+      .map((v) => mapFeedVideo(v, thumbs))
   } catch {
     return []
   }
+}
+
+/** Test seam: forget the session's thumb index (the suites run many mounts). */
+export function resetStaticThumbIndex(): void {
+  staticThumbs = null
 }

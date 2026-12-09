@@ -412,15 +412,33 @@ out to be the culprit:
    never answered (offline, or a 5xx), the id is un-remembered so a later load can
    still count it.
 3. **Bots scanning a public hostname.** `rawclips.pages.dev` and
-   `afterdark-bot.<you>.workers.dev` are guessable, so scanners walk
-   `/wp-login.php`, `/xmlrpc.php`, `/.env`, `/cgi-bin/`, and — once they read the
-   bundle — `/api/admin/videos`. Analytics never shows these as visitors. Each
-   extensionless path still costs a Functions invocation, and each `/api/*` guess a
-   Worker request. Kill them without code: **Security → WAF → rate limiting** on
-   each hostname (e.g. >60 requests from one IP in 60 s → block 10 min), a custom
-   rule for `pathname starts with "/api/admin"` → **Block**, and **Bot Fight
-   Mode** on (it leaves Googlebot and the chat unfetchers alone, which the preview
-   cards and the sitemap need).
+   `afterdark-bot.<you>.workers.dev` are guessable, so `/wp-login.php`, `/.env`,
+   `/xmlrpc.php` and — after reading the bundle — `/api/admin/videos` get probed
+   around the clock. Analytics never shows these as visitors, which is exactly why
+   the request count looks like it is moving by itself.
+
+   **The limit to know first:** the WAF is a *zone* feature, and you do not own the
+   zone of a `*.pages.dev` or `*.workers.dev` hostname — Cloudflare does. So there
+   is **no rate limit, custom rule or Bot Fight Mode you can switch on for these two
+   addresses**: an earlier draft of this section said otherwise, and that was wrong.
+   What the Free plan does offer, on a domain you own, is 5 WAF custom rules and
+   **1** rate-limit rule — per-IP only, with a fixed 10-second counting window and a
+   10-second block ([custom rules](https://developers.cloudflare.com/waf/custom-rules/),
+   [rate limiting rules](https://developers.cloudflare.com/waf/rate-limiting-rules/)).
+   That blunts a scan, not a siege, and the layer only exists once the site is on
+   your own domain (~$10/yr).
+
+   Until then the only defence is the one in this repo. `public/_routes.json` now
+   excludes the scanner shapes outright — `/*.php`, `/*.asp`, `/*.aspx`, `/*.jsp`,
+   `/*.sql`, `/*.bak`, `/*.log`, `/*.conf`, `/*.env`, `/*.yml`, `/cgi-bin/*`,
+   `/wp-*`, `/xmlrpc*`, `/phpmyadmin*`, `/vendor/*`, `/server-status*`, `/.git*`,
+   `/.env*`, `/.aws*`, `/.well-known/*`. No asset lives at those paths and the
+   middleware never acted on them either, so each probe is now a **free static miss
+   instead of a paid Pages Functions invocation**. On the Worker a guess still counts
+   as one request whatever the code answers, so read the route chart first: if
+   `/api/admin/*` guesses dominate your number, that is the day a custom domain
+   earns its price.
+
 4. **Telegram retrying your webhook.** If the Worker answers non-2xx to an update,
    Telegram re-delivers it for hours. It looks exactly like traffic. Ask the bot
    API directly: `GET https://api.telegram.org/bot<TOKEN>/getWebhookInfo` and read
@@ -439,6 +457,24 @@ open site tab; `/api/admin/views/daily` at 1/minute = the dashboard; 4xx floods 
 paths that do not exist = scanners; 401/500 concentrated on
 `/telegram/webhook` = retries. Then the Pages project's own **Functions
 invocations** chart tells you whether the `_routes.json` above is doing its job.
+
+### What to switch off if the number is still too high
+
+Everything here is a build variable on the Pages project (Settings → Environment
+variables → **redeploy**). None of it needs a Worker re-paste, and nothing else
+about the site changes. Ranked by what each one actually buys:
+
+| switch | set it to | requests saved | what you lose |
+| --- | --- | --- | --- |
+| **View counts** | `VITE_VIEWS=off` | 1 Worker request + 3 KV ops per play | "Views today" and the dashboard history stop growing. Counts already stored stay on the pages (`UserPlays`) and in the dashboard |
+| **Build-time poster fetches** | `VITE_PREVIEW_LIMIT=300` | one Worker request per card/thumb the build makes — paid again on *every* build: each publish, and the nightly backstop | clips older than the newest 300 keep the Worker thumb and whatever card an earlier build made |
+| **Grid images** | already shipped, nothing to set | **~1 Worker request per visible card** — the largest line in a page view. `/thumbs/<id>.jpg` is a free static asset and the browser caches it for a day | nothing: a clip with no build-time thumb falls back to the Worker, exactly as before |
+| **The mode read** | already shipped, nothing to set | one `/api/settings` per repeat load in the same tab (a fresh answer is reused for 10 minutes) | a mode you flip shows up to 10 minutes later on a reload — and instantly in a tab that is already open |
+
+What **not** to cut, and why: `/api/videos` (one request per page load — it *is* the
+site), the preview cards (a shared link without a picture is a link nobody opens),
+the prerendered pages and `sitemap.xml` (the only reason Google indexes you), and
+`/previews/` + `/thumbs/` (static assets: free, so keeping them costs nothing).
 
 ### Set fail-open before you need it
 
@@ -462,6 +498,8 @@ requests still count.
 | `/health` says `ok` with no `build …` after it, or an old date | You are still running the previous code: the paste did not deploy. Re-paste the file, then press **Deploy** (the editor saves a draft silently) |
 | Bot answers `/start` with "not the owner" | Someone else already claimed it. Send `/start` from that account, or delete the `cfg:owner` key in KV (Storage → KV → `afterdark-videos` → `cfg:owner` → Delete) and send `/start` again |
 | `/mode` says the switch is unavailable | The Worker is running old code. Re-paste the latest `worker/worker.js` and Deploy |
+| I switched view counting off and the dashboard still shows numbers | Expected — `VITE_VIEWS=off` stops the site *reporting* new views; counts already in KV stay visible and the pages keep publishing them as `UserPlays` |
+| Thumbnails stopped appearing after a build | The card step is optional by design: `⚠️ no preview cards …` in the build log means the posters were unreachable (or `VITE_PREVIEW_LIMIT` cut them off), so those clips use the Worker thumb again. Nothing is broken |
 | `/videos` works but the site shows nothing new | Part 7 step 1–3: the `VITE_TELEGRAM_FEED_URL` variable, then re-run the deploy workflow |
 | Dashboard says "admin-disabled" | `ADMIN_TOKEN` secret missing on the Worker → add it and Deploy |
 | Dashboard says "Wrong token" | Typo, or a trailing space when pasting. Paste again carefully |

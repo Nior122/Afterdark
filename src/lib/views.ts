@@ -3,6 +3,7 @@ import { FEED_ORIGIN } from './settings'
 /**
  * View reporting for the Worker's counter (`POST /api/videos/:id/view`).
  *
+ * Off by default on free plans only if the owner asks for it (see VIEWS_DISABLED).
  * The page fires once per video id per BROWSER SESSION (the ids it already
  * reported are remembered in sessionStorage); the Worker dedupes per
  * browser session using a random id kept in sessionStorage — a reload counts
@@ -14,6 +15,18 @@ import { FEED_ORIGIN } from './settings'
  * exactly as before — the counter is fire-and-forget either way: a failure
  * must never disturb the player.
  */
+
+/**
+ * `VITE_VIEWS=off` (a Pages/GitHub build variable, no Worker change and no
+ * re-paste) stops the site from reporting views at all: no POST, so no Worker
+ * request and no KV write per play. Counts already in KV stay there and keep
+ * showing up in the pages' `UserPlays` — the switch only stops the meter, which
+ * is the point on a free plan where every request is a budget line. Anything
+ * else about the site is untouched: feeds, pages, previews, the dashboard.
+ */
+const VIEWS_DISABLED = /^(?:0|off|false|no|none)$/i.test(
+  String((import.meta.env.VITE_VIEWS as string | undefined) ?? '').trim(),
+)
 
 const SESSION_KEY = 'afterdark.session.v1'
 
@@ -80,6 +93,7 @@ function markCounted(id: string, keep: boolean): void {
 }
 
 export function reportVideoView(id: string): void {
+  if (VIEWS_DISABLED) return
   if (!FEED_ORIGIN || !id || reported.has(id)) return
   if (countedThisSession(id)) {
     reported.add(id)

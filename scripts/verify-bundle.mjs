@@ -853,6 +853,102 @@ const scenarios = [
     ],
   },
   {
+    name: 'a settings answer is reused inside the same session',
+    path: '/',
+    accepted: true,
+    // Fresh entry from an earlier page load in this tab: the boot read is served
+    // from sessionStorage, so a reload costs the Worker nothing.
+    session: { 'afterdark.settings.v2': `${Date.now()}|{"mode":"public","redirectUrl":"","ads":{}}` },
+    fetch: okWorker('public'),
+    expect: (text) => /AfterDark/i.test(text),
+    probe: (calls) => [
+      ['no /api/settings request for a load inside the TTL window',
+        !calls.some((call) => call.url.includes('/api/settings'))],
+    ],
+  },
+  {
+    name: 'an expired settings answer is refetched, not trusted',
+    path: '/',
+    accepted: true,
+    session: { 'afterdark.settings.v2': `${Date.now() - 11 * 60 * 1000}|{"mode":"public","redirectUrl":"","ads":{}}` },
+    fetch: okWorker('public'),
+    expect: (text) => /AfterDark/i.test(text),
+    probe: (calls) => [
+      ['the stale entry triggers exactly one read',
+        calls.filter((call) => call.url.includes('/api/settings')).length === 1],
+    ],
+  },
+  {
+    name: 'a build-time grid thumb means the Worker is not asked for the image',
+    path: '/',
+    accepted: true,
+    fetch: (input) => {
+      const url = String(input)
+      if (url.includes('/thumbs/index.json')) {
+        return Promise.resolve(new Response(JSON.stringify(['tg-thumbtest']), { status: 200 }))
+      }
+      if (url.endsWith('/api/settings')) {
+        return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: { ...adsFixture_ } }), { status: 200 }))
+      }
+      if (url.endsWith('/api/videos')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          videos: [{
+            id: 'tg-thumbtest', title: 'Thumb Test Clip', description: 'caption', category: 'POV',
+            tags: ['POV'], durationSec: 60, kind: 'telegram',
+            streamUrl: 'https://worker.test/api/videos/tg-thumbtest/stream.mp4',
+            thumbUrl: 'https://worker.test/api/videos/tg-thumbtest/thumb.jpg',
+            createdAt: Date.now(), updatedAt: null,
+          }],
+        }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    },
+    expect: (text) => /Thumb Test Clip/.test(text),
+    probes: (window) => {
+      const srcs = [...window.document.querySelectorAll('img')].map((img) => img.getAttribute('src') || '')
+      return [
+        ['the card image points at the static thumb', srcs.some((src) => /\/thumbs\/tg-thumbtest\.jpg$/.test(src)), srcs.join(' ')],
+        ['and not at the Worker', !srcs.some((src) => src.includes('/api/videos/')), srcs.join(' ')],
+      ]
+    },
+  },
+  {
+    name: 'with no thumb index the card keeps the Worker image, unbroken',
+    path: '/',
+    accepted: true,
+    fetch: (input) => {
+      const url = String(input)
+      if (url.includes('/thumbs/index.json')) return Promise.resolve(new Response('nope', { status: 404 }))
+      if (url.endsWith('/api/settings')) {
+        return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: { ...adsFixture_ } }), { status: 200 }))
+      }
+      if (url.endsWith('/api/videos')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          videos: [{
+            id: 'tg-thumbtest', title: 'Thumb Test Clip', description: 'caption', category: 'POV',
+            tags: ['POV'], durationSec: 60, kind: 'telegram',
+            streamUrl: 'https://worker.test/api/videos/tg-thumbtest/stream.mp4',
+            thumbUrl: 'https://worker.test/api/videos/tg-thumbtest/thumb.jpg',
+            createdAt: Date.now(), updatedAt: null,
+          }],
+        }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    },
+    expect: (text) => /Thumb Test Clip/.test(text),
+    probes: (window) => {
+      const srcs = [...window.document.querySelectorAll('img')].map((img) => img.getAttribute('src') || '')
+      return [
+        [
+          'nothing is guessed at under this build\'s /thumbs/',
+          !srcs.some((src) => /(^|\/)thumbs\/tg-thumbtest\.jpg$/.test(src)),
+          srcs.filter((src) => src.includes('tg-thumbtest')).join(' '),
+        ],
+        ['the Worker thumb still renders', srcs.some((src) => /\/api\/videos\/.+\/thumb\.jpg/.test(src)), srcs.join(' ')],
+      ]
+    },
+  },
+  {
     name: 'a backgrounded tab stops asking the Worker anything',
     path: '/',
     accepted: true,

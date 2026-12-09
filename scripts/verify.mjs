@@ -178,10 +178,26 @@ console.log('— preview cards (the big image a chat app shows)')
     const built = await buildPreviewCards({
       videos: [{ id: 'unit-card', thumbnail: dataUri }, { id: 'no-poster', thumbnail: '' }],
       outDir: dir,
+      thumbDir: join(dir, 'thumbs'),
       fetchImpl: async (url) => (String(url).startsWith('data:')
         ? new Response(Buffer.from(String(url).split(',')[1], 'base64'))
         : Promise.reject(new Error('only data: URLs in this check'))),
     })
+    // The whole point of building them here: a grid image becomes a free static
+    // asset instead of one Worker request per visible card.
+    check('the same poster also yields a grid thumb, and only one poster fetch',
+      JSON.stringify(built.thumbs) === JSON.stringify(['unit-card']) && built.thumbCount === 1,
+      JSON.stringify({ thumbs: built.thumbs, thumbCount: built.thumbCount, made: built.made }))
+    {
+      const thumbFile = join(dir, 'thumbs', 'unit-card.jpg')
+      const thumbSize = jpegSize(await readFile(thumbFile))
+      const thumbBytes = (await stat(thumbFile)).size
+      check('a grid thumb is small in pixels and in bytes',
+        thumbSize && thumbSize.width <= 320 && thumbBytes > 0 && thumbBytes <= 40_000,
+        `${JSON.stringify(thumbSize)} ${thumbBytes}B`)
+      check('and it keeps the poster aspect ratio instead of padding to a square',
+        thumbSize && thumbSize.height > thumbSize.width, JSON.stringify(thumbSize))
+    }
     const file = join(dir, 'unit-card.jpg')
     const size = jpegSize(await readFile(file))
     check('a poster becomes a square card of the declared size',
@@ -204,8 +220,9 @@ console.log('— preview cards (the big image a chat app shows)')
     check('a build that runs out of time skips the cards instead of failing',
       starved.made === 0 && starved.skipped === 1 && starved.timedOut === true,
       JSON.stringify({ made: starved.made, skipped: starved.skipped, timedOut: Boolean(starved.timedOut) }))
-    const { composeCard } = await import('./preview-card.mjs')
+    const { composeCard, composeThumb } = await import('./preview-card.mjs')
     check('unreadable bytes produce no card rather than a broken one', (await composeCard(sharp, Buffer.from('not an image'))) === null)
+    check('unreadable bytes produce no thumb either', (await composeThumb(sharp, Buffer.from('not an image'))) === null)
     await rm(dir, { recursive: true, force: true })
   }
 
@@ -300,6 +317,36 @@ console.log('— new-video fallback')
   check('fallback shell is not in the sitemap', !sitemap.includes('_shell'))
 }
 
+console.log('— grid thumbs served as static files instead of Worker requests')
+{
+  let index = null
+  try {
+    index = JSON.parse(await read('thumbs/index.json'))
+  } catch {
+    index = null
+  }
+  check('the build writes dist/thumbs/index.json (empty is a valid answer)', Array.isArray(index),
+    index === null ? 'file missing or not JSON' : typeof index)
+  if (Array.isArray(index) && index.length) {
+    const missing = []
+    for (const id of index) {
+      try {
+        await stat(join(dist, 'thumbs', `${id}.jpg`))
+      } catch {
+        missing.push(id)
+      }
+    }
+    check('the manifest never names a thumb that was not written', missing.length === 0, missing.slice(0, 4).join(' '))
+    check('every thumb id is a video the sitemap lists',
+      index.every((id) => locs.some((loc) => loc.endsWith(`/v/${id}/`))), index.slice(0, 4).join(' '))
+  } else {
+    console.log('  · no cards in this build (posters unreachable or sharp missing) — the empty manifest is the fallback signal')
+  }
+  const app = await readFile(join(root, 'src', 'lib', 'telegramFeed.ts'), 'utf8')
+  check('the feed maps a listed id to the static thumb', app.includes('thumbFor(v.id, v.thumbUrl, thumbs)'))
+  check('and an unlisted one keeps the Worker thumb', app.includes('return workerThumb || asset('))
+}
+
 console.log('— Pages Functions quota (public/_routes.json)')
 {
   // Cloudflare, on Pages Functions routing: "once you add Functions on a Pages
@@ -350,7 +397,11 @@ console.log('— Pages Functions quota (public/_routes.json)')
     '/assets/inter-latin-wght-normal-Dx4kXJAl.woff2', '/thumbnails/clip.jpg',
     '/avatars/sender.jpg', '/previews/tg-example.jpg', '/favicon.svg', '/favicon.ico',
     '/robots.txt', '/sitemap.xml', '/404.html', '/site.webmanifest', '/og-cover.jpg',
-    '/apple-touch-icon.png',
+    '/apple-touch-icon.png', '/thumbs/unit-card.jpg', '/thumbs/index.json',
+    // Scanners walk any public hostname. None of these has an asset, and the
+    // middleware never acted on them either, so a Function here was pure cost.
+    '/wp-login.php', '/xmlrpc.php', '/.env', '/.git/config', '/cgi-bin/test.cgi',
+    '/vendor/autoload.js', '/phpmyadmin/index.php', '/server-status',
   ]) {
     check(`${path} is served without a Function`, excluded(path))
   }
@@ -395,6 +446,18 @@ console.log('— Pages Functions quota (public/_routes.json)')
     const missingFiles = files.filter((file) => !exclude.includes(file) && !excluded(file))
     check('the crawler/dashboard files the middleware skips are skipped cheaper', missingFiles.length === 0, missingFiles.join(' '))
   }
+}
+
+console.log('— free-plan switches the owner can turn without a Worker re-paste')
+{
+  const env = await readFile(join(root, '.env.example'), 'utf8')
+  const docs = await readFile(join(root, 'docs', 'cloudflare-setup-walkthrough.md'), 'utf8')
+  const views = await readFile(join(root, 'src', 'lib', 'views.ts'), 'utf8')
+  check('VITE_VIEWS (stop reporting views) is in .env.example, the docs and the code',
+    env.includes('VITE_VIEWS') && docs.includes('VITE_VIEWS') && views.includes('VITE_VIEWS'))
+  check('VITE_PREVIEW_LIMIT (cap the poster fetches a build makes) likewise',
+    env.includes('VITE_PREVIEW_LIMIT') && docs.includes('VITE_PREVIEW_LIMIT')
+      && (await readFile(join(root, 'scripts', 'prerender.mjs'), 'utf8')).includes('VITE_PREVIEW_LIMIT'))
 }
 
 console.log('— deploy stamp (the Worker is pasted into a dashboard, so it needs a marker)')
