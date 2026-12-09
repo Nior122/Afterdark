@@ -12,7 +12,7 @@
  * - "/" and the unknown-path shell list no videos and are noindex
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -223,7 +223,148 @@ console.log('— preview cards (the big image a chat app shows)')
     const { composeCard, composeThumb } = await import('./preview-card.mjs')
     check('unreadable bytes produce no card rather than a broken one', (await composeCard(sharp, Buffer.from('not an image'))) === null)
     check('unreadable bytes produce no thumb either', (await composeThumb(sharp, Buffer.from('not an image'))) === null)
+
+    // Reuse is what makes the *build* stop spending quota: an unchanged clip's card
+    // is copied out of the CDN instead of re-composed from the Worker's poster.
+    const { cardStamp } = await import('./preview-card.mjs')
+    const cdnCard = await sharp({ create: { width: 640, height: 360, channels: 3, background: { r: 11, g: 43, b: 37 } } }).jpeg().toBuffer()
+    const cdnThumb = await sharp({ create: { width: 320, height: 200, channels: 3, background: { r: 16, g: 42, b: 67 } } }).jpeg().toBuffer()
+    const seenClip = { id: 'unit-card', thumbnail: dataUri, updatedAt: '2026-11-01' }
+    const state = { 'unit-card': { u: cardStamp(seenClip), w: 1200, h: 630, t: 1 } }
+    {
+      const hits = []
+      const builtAgain = await buildPreviewCards({
+        videos: [seenClip],
+        outDir: dir,
+        thumbDir: join(dir, 'thumbs'),
+        prevCards: state,
+        reuseBase: 'https://live.test',
+        deadlineMs: 5000,
+        fetchImpl: async (url) => {
+          hits.push(String(url))
+          if (String(url) === 'https://live.test/previews/unit-card.jpg') return { ok: true, status: 200, arrayBuffer: async () => cdnCard }
+          if (String(url) === 'https://live.test/thumbs/unit-card.jpg') return { ok: true, status: 200, arrayBuffer: async () => cdnThumb }
+          if (String(url) === dataUri) return { ok: true, status: 200, arrayBuffer: async () => poster }
+          throw new Error('unexpected')
+        },
+      })
+      check('an unchanged clip is copied from the live site, not re-fetched from the Worker',
+        builtAgain.reused === 1 && builtAgain.made === 0 && !hits.includes(dataUri),
+        JSON.stringify({ reused: builtAgain.reused, made: builtAgain.made, hits: hits.length }))
+      const shipped = await readFile(join(dir, 'unit-card.jpg'))
+      const shippedThumb = await readFile(join(dir, 'thumbs', 'unit-card.jpg'))
+      check('the shipped card is the CDN bytes, so nothing visibly changed',
+        shipped.equals(cdnCard) && shippedThumb.equals(cdnThumb))
+      check('and it is still declared at the size the previous build recorded',
+        builtAgain.covers.get('unit-card')?.width === 1200 && builtAgain.covers.get('unit-card')?.height === 630,
+        JSON.stringify(builtAgain.covers.get('unit-card')))
+      check('a reused thumb counts in the manifest too',
+        JSON.stringify(builtAgain.thumbs) === JSON.stringify(['unit-card']))
+    }
+    {
+      const hits = []
+      const rebuilt = await buildPreviewCards({
+        videos: [{ ...seenClip, updatedAt: '2026-11-02' }],
+        outDir: dir,
+        thumbDir: join(dir, 'thumbs'),
+        prevCards: state,
+        reuseBase: 'https://live.test',
+        deadlineMs: 5000,
+        fetchImpl: async (url) => {
+          hits.push(String(url))
+          return String(url) === dataUri
+            ? { ok: true, status: 200, arrayBuffer: async () => poster }
+            : { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) }
+        },
+      })
+      check('a new publish invalidates the copy and the card is composed from source',
+        rebuilt.made === 1 && rebuilt.reused === 0 && hits.includes(dataUri),
+        JSON.stringify({ made: rebuilt.made, reused: rebuilt.reused }))
+    }
+    {
+      const rebuilt = await buildPreviewCards({
+        videos: [seenClip],
+        outDir: dir,
+        thumbDir: join(dir, 'thumbs'),
+        prevCards: state,
+        reuseBase: 'https://live.test',
+        deadlineMs: 5000,
+        fetchImpl: async (url) => (String(url) === dataUri
+          ? { ok: true, status: 200, arrayBuffer: async () => poster }
+          : { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) }
+        ),
+      })
+      check('a missing CDN copy falls back to the poster instead of shipping nothing',
+        rebuilt.made === 1 && rebuilt.reused === 0,
+        JSON.stringify({ made: rebuilt.made, reused: rebuilt.reused }))
+    }
+    {
+      const dead = await buildPreviewCards({
+        videos: [seenClip],
+        outDir: dir,
+        thumbDir: join(dir, 'thumbs'),
+        prevCards: state,
+        reuseBase: 'https://live.test',
+        deadlineMs: 5000,
+        fetchImpl: async () => { throw new Error('network is down') },
+      })
+      check('a build that can reach neither still finishes',
+        dead.made === 0 && dead.reused === 0 && dead.covers.size === 0,
+        JSON.stringify({ made: dead.made, reused: dead.reused, covers: dead.covers.size }))
+    }
     await rm(dir, { recursive: true, force: true })
+  }
+
+  // sharp-free half of the same promise: what invalidates a copy, and what a
+  // partial CDN answer means. Both decide request counts without touching images.
+  {
+    const { cardStamp, reuseCard } = await import('./preview-card.mjs')
+    const base = { id: 'x', thumbnail: 'https://w.test/api/videos/x/thumb.jpg', updatedAt: '2026-11-01' }
+    check('cardStamp is stable for a clip nobody touched',
+      cardStamp(base) === cardStamp({ ...base }), cardStamp(base))
+    check('a publish (new updatedAt) invalidates the card',
+      cardStamp(base) !== cardStamp({ ...base, updatedAt: '2026-11-02' }))
+    check('a replaced poster invalidates the card',
+      cardStamp(base) !== cardStamp({ ...base, thumbnail: 'https://w.test/api/videos/y/thumb.jpg' }))
+    check('a video with no stamp still gets a usable stamp',
+      typeof cardStamp({}) === 'string')
+
+    const bytes = (n) => { const buf = new ArrayBuffer(4); new Uint8Array(buf).set([1, 2, 3, n]); return buf }
+    const fake = (answers) => async (url) => {
+      const hit = answers[String(url)]
+      if (!hit) throw new Error('404')
+      return { ok: true, status: 200, arrayBuffer: async () => hit }
+    }
+    check('a reused card is only offered when both the stamp and the geometry survived',
+      cardStamp(base) === cardStamp({ ...base, description: 'typo fixed' }))
+    const both = await reuseCard({
+      fetchImpl: fake({
+        'https://live.test/previews/x.jpg': bytes(9),
+        'https://live.test/thumbs/x.jpg': bytes(8),
+      }),
+      base: 'https://live.test', id: 'x', needThumb: true,
+    })
+    check('reuseCard pulls the card and its thumb from the static host',
+      Boolean(both) && both.card.length === 4 && both.card[3] === 9 && both.thumb[3] === 8,
+      JSON.stringify(both && { card: both.card.length, thumb: both.thumb && both.thumb.length }))
+    const cardOnly = await reuseCard({
+      fetchImpl: fake({ 'https://live.test/previews/x.jpg': bytes(7) }),
+      base: 'https://live.test', id: 'x', needThumb: false,
+    })
+    check('a clip that never had a thumb is not asked for one',
+      Boolean(cardOnly) && cardOnly.thumb === null, JSON.stringify(cardOnly))
+    const partial = await reuseCard({
+      fetchImpl: fake({ 'https://live.test/previews/x.jpg': bytes(6) }),
+      base: 'https://live.test', id: 'x', needThumb: true,
+    })
+    check('a half-answer is refused: no thumb means recompose, do not ship a hole',
+      partial === null, JSON.stringify(partial))
+    check('an empty or unreachable answer is refused',
+      (await reuseCard({ fetchImpl: async () => ({ ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) }), base: 'https://live.test', id: 'x', needThumb: false })) === null
+        && (await reuseCard({ fetchImpl: async () => { throw new Error('down') }, base: 'https://live.test', id: 'x', needThumb: false })) === null)
+    check('reuseCard does nothing without a live host to copy from',
+      (await reuseCard({ fetchImpl: async () => { throw new Error('never') }, base: '', id: 'x', needThumb: true })) === null
+        && (await reuseCard({ fetchImpl: async () => { throw new Error('never') }, base: 'https://live.test', id: '', needThumb: true })) === null)
   }
 
   // The real build output: every page must claim exactly what its file holds.
@@ -258,6 +399,124 @@ console.log('— preview cards (the big image a chat app shows)')
     }
   }
   console.log(`  · ${sized}/${videos.length} video page(s) carry a composed preview card`)
+}
+
+console.log('— what the build remembers for the next build')
+{
+  // Reuse only works if the previous build left a usable ledger next to the cards
+  // it shipped. A missing or lying state.json means every future build pays the
+  // Worker for posters again, and nothing on the site would ever show it.
+  const catalogueIds = new Set(videos.map((video) => String(video.id)))
+  let state = null
+  try {
+    state = JSON.parse(await read('previews/state.json'))
+  } catch {
+    state = null
+  }
+  check('the build ships previews/state.json, the memory the next build reads',
+    state !== null && typeof state === 'object' && !Array.isArray(state),
+    state === null ? 'missing or unparsable' : typeof state)
+  let thumbManifest = []
+  try {
+    thumbManifest = JSON.parse(await read('thumbs/index.json'))
+  } catch {
+    thumbManifest = []
+  }
+  const stateIds = state ? Object.keys(state) : []
+  if (state) {
+    const bad = stateIds.filter((id) => {
+      const row = state[id] || {}
+      return typeof row.u !== 'string' || !row.u || !Number.isInteger(row.w) || row.w <= 0
+        || !Number.isInteger(row.h) || row.h <= 0 || ![0, 1].includes(row.t)
+    })
+    check('every remembered card carries its stamp, its size and whether it has a thumb',
+      bad.length === 0, bad.slice(0, 3).map((id) => `${id}:${JSON.stringify(state[id])}`).join(' '))
+    check('the ledger only describes clips that exist in the catalogue',
+      stateIds.every((id) => catalogueIds.has(id)), stateIds.filter((id) => !catalogueIds.has(id)).slice(0, 3).join(' '))
+    const orphan = stateIds.filter((id) => {
+      try {
+        return !statSync(join(dist, 'previews', `${id}.jpg`)).size
+      } catch {
+        return true
+      }
+    })
+    check('a remembered card without a file is not remembered',
+      orphan.length === 0, orphan.slice(0, 3).join(' '))
+    check('a thumb claimed in the ledger is a thumb on disk and in the manifest',
+      stateIds.filter((id) => state[id].t === 1).every((id) => {
+        try {
+          return statSync(join(dist, 'thumbs', `${id}.jpg`)).size > 0 && thumbManifest.includes(id)
+        } catch {
+          return false
+        }
+      }))
+    // Non-vacuous even for a build that made no cards at all.
+    check('the thumb manifest and the ledger agree about having nothing to say',
+      (thumbManifest.length === 0) === (stateIds.filter((id) => state[id].t === 1).length === 0),
+      `manifest ${thumbManifest.length}, ledger ${stateIds.filter((id) => state[id].t === 1).length}`)
+  }
+  if (thumbManifest.length) {
+    check('a build that wrote thumbs wrote the ledger too', stateIds.length > 0,
+      `${thumbManifest.length} thumb(s), ${stateIds.length} ledger row(s)`)
+  }
+
+  let stamp = null
+  try {
+    stamp = JSON.parse(await read('publish-stamp.json'))
+  } catch {
+    stamp = null
+  }
+  check('the build ships publish-stamp.json so a quiet night can skip the next build',
+    Boolean(stamp) && typeof stamp.build === 'string' && !Number.isNaN(Date.parse(stamp.at)),
+    JSON.stringify(stamp))
+  if (stamp && stamp.build) {
+    check('the stamp is the Worker build format (YYYY-MM-DD.N), matching /health',
+      /^\d{4}-\d{2}-\d{2}\.\d+$/.test(stamp.build), stamp.build)
+  }
+  // The build has to say whether its own saving shipped, so nobody has to trust a
+  // changelog to know if grid images are free now or still on the Worker.
+  const prerenderSrc = await readFile(join(root, 'scripts', 'prerender.mjs'), 'utf8')
+  check('the build logs whether the grid-thumb saving is live in this deployment',
+    /grid images are free static files/.test(prerenderSrc) && /is not live yet/.test(prerenderSrc)
+      && /inert until the build runs with the feed configured/.test(prerenderSrc),
+    'no self-report in scripts/prerender.mjs')
+  console.log(`  · ${stateIds.length} card(s) remembered, stamp ${stamp?.build || 'unknown'}`)
+}
+
+console.log('— a deploy that has nothing to do')
+{
+  const workflow = await readFile(join(root, '.github', 'workflows', 'deploy.yml'), 'utf8')
+  check('the nightly backstop asks before it builds', /id:\s*fresh/.test(workflow) && /event_name == 'schedule'/.test(workflow))
+  check('it compares the live Worker build with the deployed stamp',
+    /\/health/.test(workflow) && /publish-stamp\.json/.test(workflow))
+  check('a matching stamp is what makes the step report no change',
+    /echo "changed=false" >> "\$GITHUB_OUTPUT"/.test(workflow), 'the skip decision is not wired to the output')
+  const gated = workflow.split('\n      - name: ').slice(1)
+  const mustGate = gated.filter((step) => /Build|Install dependencies|Upload artifact/.test(step.split('\n')[0]))
+  check('the build and its upload are both skipped, not just the probe',
+    mustGate.length === 3 && mustGate.every((step) => /if: github.event_name != 'schedule' \|\| steps\.fresh\.outputs\.changed == 'true'/.test(step.split('\n')[1] || '')),
+    `${mustGate.length} step(s) found`)
+  check('and the release is skipped with it, so a quiet night is not a red run',
+    /needs: build/.test(workflow) && /if: needs\.build\.outputs\.changed != 'false'/.test(workflow))
+  check('pushes and manual runs can never be skipped by this gate',
+    !/if:[^\n]*fresh[^\n]*checkout/i.test(workflow) && /changed != 'false'/.test(workflow))
+  check('the gate fails open: a Worker that will not answer still builds',
+    /\|\| true/.test(workflow) && /nothing published/.test(workflow))
+}
+
+console.log('— what the next build may copy instead of fetch')
+{
+  const docs = await readFile(join(root, 'docs', 'cloudflare-setup-walkthrough.md'), 'utf8')
+  const envExample = await readFile(join(root, '.env.example'), 'utf8')
+  check('VITE_CARD_REUSE is documented as a switch',
+    docs.includes('VITE_CARD_REUSE=off') && envExample.includes('# VITE_CARD_REUSE=off'))
+  check('the copy source is a static route, not a Function',
+    JSON.parse(await read('_routes.json')).exclude.some((rule) => rule === '/previews/*')
+      && JSON.parse(await read('_routes.json')).exclude.some((rule) => rule === '/*.json'))
+  check('the honest caveat is in the docs, not only here',
+    /no preview cards/.test(docs) && /only pays once a build actually wrote/.test(docs))
+  check('the docs say which reductions happen by themselves',
+    /Which of these shrink on their own/.test(docs) && /One `\/api\/videos` per page load|api\/videos` per page load/.test(docs))
 }
 
 console.log('— video pages')

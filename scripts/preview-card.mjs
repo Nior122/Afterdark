@@ -108,6 +108,56 @@ export async function composeCard(sharp, bytes) {
 }
 
 /**
+ * What the build must be able to forget: if this string for a video matches what
+ * the previous build recorded, the card it wrote is still correct and can be
+ * copied back from the CDN instead of being rebuilt from the Worker.
+ *
+ * The poster URL is part of it, so a re-scraped or replaced image invalidates the
+ * card; so does any `updatedAt` change (a metadata repair, a re-publish).
+ */
+export function cardStamp(video) {
+  return `${(video && video.updatedAt) || ''}|${(video && video.thumbnail) || ''}`
+}
+
+/**
+ * Copy an already-built card (and its thumb) out of the live deployment.
+ *
+ * Why bother, when rebuilding is simpler: the poster lives behind the Worker
+ * (`/api/videos/<id>/thumb.jpg`), so every card a build composes is one PAID
+ * Worker request — and the build runs on every push, every publish and a nightly
+ * schedule, with nobody visiting the site. Your own CDN is not: `/previews/…` and
+ * `/thumbs/…` are static Pages assets, free, unlimited and fast, and
+ * `public/_routes.json` already keeps them out of Pages Functions. Reusing the
+ * bytes turns the build's largest autonomous request source into free ones.
+ *
+ * Anything less than a complete, readable answer returns false, and the caller
+ * falls back to composing from the poster — so a first build, a preview
+ * deployment, a renamed host or an offline CDN all behave exactly like before.
+ */
+export async function reuseCard({ fetchImpl, base, id, needThumb, timeoutMs = 8_000 }) {
+  if (!fetchImpl || !base || !id) return null
+  const urls = [`${base}/previews/${encodeURIComponent(id)}.jpg`]
+  if (needThumb) urls.push(`${base}/thumbs/${encodeURIComponent(id)}.jpg`)
+  const blobs = []
+  for (const url of urls) {
+    try {
+      const response = await fetchImpl(url, {
+        signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined,
+        headers: { Accept: 'image/*', 'User-Agent': 'afterdark-build' },
+      })
+      if (!response.ok) return null
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      if (!bytes.length) return null
+      blobs.push(bytes)
+    } catch {
+      return null
+    }
+  }
+  return { card: blobs[0], thumb: blobs.length > 1 ? blobs[1] : null }
+
+}
+
+/**
  * One poster → one small grid thumb, from the SAME bytes the card was cut from,
  * so the Worker is asked for the poster exactly once per video per build no
  * matter how many files come out of it. Aspect ratio kept (the grid frames the
@@ -148,21 +198,35 @@ export async function buildPreviewCards({
   deadlineMs = 90_000,
   thumbDir = null,
   thumbPublicDir = '/thumbs',
+  prevCards = null,
+  reuseBase = '',
   log = () => {},
 } = {}) {
   const covers = new Map()
   const thumbs = []
-  const stats = { made: 0, skipped: 0, thumbCount: 0 }
+  const stats = { made: 0, skipped: 0, thumbCount: 0, reused: 0 }
   const sharp = sharpLib || (await loadSharp())
   if (!sharp) {
-    stats.skipped = videos.length
+    // Name the cause. An empty manifest with sharp present means the posters were
+    // unreachable, which is a different fix than a missing native module.
     log('sharp is not installed — video previews keep using the source poster')
-    return { covers, thumbs, ...stats }
+    return { covers, thumbs, ...stats, skipped: videos.length, noSharp: true }
   }
 
   await mkdir(outDir, { recursive: true })
   if (thumbDir) await mkdir(thumbDir, { recursive: true })
-  const queue = videos.filter((video) => SAFE_ID.test(String(video?.id || '')) && fetchable(video.thumbnail))
+  // An id the previous build already carded can be copied from the CDN even when
+  // its poster is unreachable right now — which is the normal state of a poster
+  // host that is slow, rate-limiting us, or simply gone.
+  const reusable = (video) => {
+    const prev = prevCards && prevCards[String(video?.id || '')]
+    return Boolean(
+      prev && reuseBase && prev.u === cardStamp(video) && prev.w && prev.h,
+    )
+  }
+  const queue = videos.filter(
+    (video) => SAFE_ID.test(String(video?.id || '')) && (reusable(video) || fetchable(video.thumbnail)),
+  )
   stats.skipped += videos.length - queue.length
 
   // A build must never be held hostage by somebody else's image host: past the
@@ -183,6 +247,32 @@ export async function buildPreviewCards({
       }
       const video = queue[cursor++]
       const id = String(video.id)
+      // Reuse first: a card the last build already made is copied from the CDN,
+      // which never touches the Worker.
+      const prev = prevCards && prevCards[id]
+      if (prev && reuseBase && prev.u === cardStamp(video) && prev.w && prev.h) {
+        const copied = await reuseCard({
+          fetchImpl,
+          base: reuseBase,
+          id,
+          needThumb: Boolean(thumbDir) && prev.t === 1,
+        })
+        if (copied) {
+          try {
+            await writeFile(join(outDir, `${id}.jpg`), Buffer.from(copied.card))
+            covers.set(id, { path: `${publicDir}/${id}.jpg`, width: prev.w, height: prev.h })
+            stats.reused += 1
+            if (copied.thumb && thumbDir) {
+              await writeFile(join(thumbDir, `${id}.jpg`), Buffer.from(copied.thumb))
+              thumbs.push(id)
+              stats.thumbCount += 1
+            }
+            continue
+          } catch {
+            /* a write that fails is no worse than a card that was never there */
+          }
+        }
+      }
       try {
         const response = await fetchImpl(video.thumbnail, {
           signal: AbortSignal.timeout(timeoutMs),

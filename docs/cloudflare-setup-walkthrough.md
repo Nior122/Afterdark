@@ -445,7 +445,29 @@ out to be the culprit:
    `pending_update_count` + `last_error_message`; a wall of `401` on
    `/telegram/webhook` in the Worker's status-code chart means `WEBHOOK_SECRET`
    and what Telegram was told no longer match (Part 5).
-5. **A leftover trigger or project.** `worker/wrangler.toml` configures no cron
+5. **The build, with nobody visiting.** Every deploy of the Pages project composes
+   the SEO preview cards, and composing one means fetching that clip's poster from
+   the Worker. On top of the per-clip fetch, each build asks `/api/videos` once and
+   `/health` once. Publishes, a push, a manual run and the nightly backstop all pay
+   that — a quiet night used to cost the full catalogue. Two things now stop it:
+   **cards are reused**, and **the nightly run can skip**.
+   - *Reuse* (`scripts/preview-card.mjs`): a build reads `/previews/state.json` off
+     the live site and copies `/<previews|thumbs>/<id>.jpg` back out of the CDN for
+     every clip whose publish stamp and poster URL are unchanged. Those are static
+     Pages assets — free, unlimited, excluded from Functions by `_routes.json` — so
+     the Worker sees zero requests for clips that did not change. Only new and
+     edited clips are composed from source again. Switch it off with the build
+     variable `VITE_CARD_REUSE=off` if you ever suspect a card is stale.
+   - *Skip* (`.github/workflows/deploy.yml`): every build writes
+     `/publish-stamp.json` holding the Worker build it rendered against. The nightly
+     run compares that with the Worker's live `/health`; same stamp ⇒ nothing was
+     published ⇒ no build, no feed fetch, no poster fetches, and the deploy job is
+     skipped with it (otherwise a quiet night reads as a failed run). Pushes and
+     manual runs never skip, and a Worker that does not answer builds anyway — the
+     gate fails open.
+   Cloudflare Pages still rebuilds on every push (that is its own trigger, not this
+   repo's), so the per-clip saving on those builds comes from reuse, not skipping.
+6. **A leftover trigger or project.** `worker/wrangler.toml` configures no cron
    schedule — but a rule added in the dashboard (Worker → Settings → **Triggers**)
    runs all day by itself, and the account-level request chart adds up *every*
    Worker and Pages project, including preview deployments and old experiments.
@@ -468,8 +490,34 @@ about the site changes. Ranked by what each one actually buys:
 | --- | --- | --- | --- |
 | **View counts** | `VITE_VIEWS=off` | 1 Worker request + 3 KV ops per play | "Views today" and the dashboard history stop growing. Counts already stored stay on the pages (`UserPlays`) and in the dashboard |
 | **Build-time poster fetches** | `VITE_PREVIEW_LIMIT=300` | one Worker request per card/thumb the build makes — paid again on *every* build: each publish, and the nightly backstop | clips older than the newest 300 keep the Worker thumb and whatever card an earlier build made |
-| **Grid images** | already shipped, nothing to set | **~1 Worker request per visible card** — the largest line in a page view. `/thumbs/<id>.jpg` is a free static asset and the browser caches it for a day | nothing: a clip with no build-time thumb falls back to the Worker, exactly as before |
+| **Grid images** | already shipped, nothing to set | **up to ~1 Worker request per visible card** — the largest line in a page view. `/thumbs/<id>.jpg` is a free static asset and the browser caches it for a day. Read the qualifier: this only pays once a build actually wrote those files. the deploy log ends with either `✓ N/M grid images are free static files` or `⚠️ 0/M … the saving simply is not live yet` — that line, not this table, is the proof | nothing: a clip with no build-time thumb falls back to the Worker, exactly as before |
+| **Card fetches at build time** | shipped, on by default (`VITE_CARD_REUSE=off` to stop it) | one Worker request per *unchanged* clip per build, which on a 200-clip catalogue is 200 requests paid on every single deploy — including the nightly one | nothing you can see: an unchanged card is byte-identical, only its origin changes from Worker to your own CDN |
+| **The nightly deploy itself** | shipped, automatic | the whole build when nothing was published: the feed fetch, every poster fetch, the Pages build minutes | nothing: there was nothing new to render. A Worker that will not answer forces the build anyway |
 | **The mode read** | already shipped, nothing to set | one `/api/settings` per repeat load in the same tab (a fresh answer is reused for 10 minutes) | a mode you flip shows up to 10 minutes later on a reload — and instantly in a tab that is already open |
+
+#### Which of these shrink on their own, and which wait for you
+
+Being straight about the difference, because it is the whole question:
+
+- **By itself, on the next deploy, with nothing for you to touch.** Card reuse
+  (`/previews` + `/thumbs` copied from the CDN instead of the Worker), the nightly
+  skip, the settings cache, `/thumbs/*` + `/previews/*` + the scanner paths staying
+  out of Pages Functions. These need only a deploy of the code that already has them.
+- **Only after you set one build variable and redeploy.** `VITE_VIEWS=off` (kills the
+  play meter entirely) and `VITE_PREVIEW_LIMIT=300` (caps how many clips the build
+  card-ifies). Both are opt-in on purpose: each one costs you a feature or coverage.
+- **Never.** One `/api/videos` per page load is the catalogue itself — that request
+  scales with visitors and no setting changes it. Scanner guesses still count as one
+  request each on the Worker (the `_routes.json` trick only moves them off paid Pages
+  Functions), and real traffic is what you are paying nothing for. There is no switch
+  that makes live traffic stop counting; the free ceiling is 100,000 Worker requests a
+  day and the only lever on that number is how many requests each visit generates.
+
+How to watch one of them actually fall, rather than trusting this page: Workers &
+Pages → `rawclips` → **Metrics → Functions invocations** and `afterdark-bot` →
+Analytics → requests **by route**. Redeploy, then compare the same hour the next
+day. `/api/settings` and the `*.php`-shaped 404s should drop without you doing
+anything; the card lines only drop if the deploy log says cards were composed.
 
 What **not** to cut, and why: `/api/videos` (one request per page load — it *is* the
 site), the preview cards (a shared link without a picture is a link nobody opens),
@@ -508,7 +556,9 @@ requests still count.
 | New video is missing from `sitemap.xml` | Sitemaps are rebuilt at build time. Press **Rebuild site** in the dashboard (Part 4 GitHub secrets needed) or re-run the deploy workflow |
 | "Too large" when forwarding a video | Telegram bots cannot download files over 20 MB. Compress it, or post a `t.me` link instead |
 | Images/JS stop loading or pages 404 around the same time every day | The daily Functions allowance ran out: Part 10. Set **fail open**, confirm `public/_routes.json` still excludes the asset folders, and check invocations in the project's Metrics |
-| Requests climbing while the site has no visitors | One of the five generators in Part 10 — an open tab (now gated on visibility), repeat view POSTs (now remembered per session), scanners, Telegram webhook retries, or a leftover cron. Route + status-code charts say which |
+| Requests climbing while the site has no visitors | One of the six generators in Part 10 — an open tab (now gated on visibility), repeat view POSTs (now remembered per session), scanners, Telegram webhook retries, **the build itself** (poster fetches, now reused from the CDN), or a leftover cron. Route + status-code charts say which |
+| A card looks stale after I edited a clip | It should not: reuse is keyed on `updatedAt` **and** the poster URL, so an edit invalidates it. If one survived, check that the Worker actually reports a changed `updatedAt`, or set `VITE_CARD_REUSE=off` for one deploy to force a full rebuild |
+| The nightly deploy skipped and a clip is missing from the sitemap | The gate only skips when the Worker's `/health` build equals the stamp the deployed site was built against, so an unchanged stamp means no publishes. Force a run with **Actions → Deploy to GitHub Pages → Run workflow** (manual runs never skip) |
 | `npm run verify` fails on "every one of the … static files in `dist/` is excluded" | You added a folder under `public/` (or a new asset extension). Add one `exclude` rule to `public/_routes.json` — that is the whole fix |
 
 ---

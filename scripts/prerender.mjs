@@ -272,25 +272,103 @@ async function main() {
   // exactly as before, and their pages keep whatever card a previous build made.
   const CARD_LIMIT = Math.max(0, Number(process.env.VITE_PREVIEW_LIMIT || process.env.PREVIEW_CARD_LIMIT || 0) || 0)
   const cardVideos = CARD_LIMIT > 0 ? videos.slice(-CARD_LIMIT) : videos
-  const { covers, thumbs, made, skipped } = await buildPreviewCards({
+  // The previous build's cards, read from the live site (free static asset).
+  // Reusing them is the difference between "every build asks the Worker for one
+  // request per clip" and "only clips that actually changed do" — and a build runs
+  // on every push, every publish and a nightly schedule, with nobody visiting.
+  // `VITE_CARD_REUSE=off` (Pages/GitHub build variable) disables it entirely.
+  const reuseOn = !/^(?:0|off|false|no)$/i.test(String(process.env.VITE_CARD_REUSE || '').trim())
+  let prevCards = null
+  if (reuseOn) {
+    try {
+      const stateUrl = `${String(SITE_URL).replace(/\/+$/, '')}/previews/state.json`
+      const seen = await fetch(stateUrl, {
+        signal: AbortSignal.timeout(8000),
+        headers: { Accept: 'application/json', 'User-Agent': 'afterdark-build' },
+      })
+      if (seen.ok) {
+        const parsed = await seen.json()
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) prevCards = parsed
+      }
+    } catch {
+      /* no previous state (first build, a preview host, offline CI): build them all */
+    }
+  }
+  const { covers, thumbs, made, skipped, reused, noSharp } = await buildPreviewCards({
     videos: cardVideos,
     outDir: join(dist, 'previews'),
     thumbDir: join(dist, 'thumbs'),
+    prevCards,
+    reuseBase: reuseOn ? SITE_URL : '',
     log: (message) => console.warn(`    ${message}`),
   })
   // Which ids got a small grid thumb. The app reads this once per session BEFORE
   // it maps the feed, so a listed video's <img> points at the static file (free,
   // unlimited, never a Worker request) and an unlisted one keeps the Worker's
   // thumb. Absent or unreadable is a normal state: it means "behave as before".
+  // What this build shipped, so the next one can copy it from the CDN instead of
+  // asking the Worker again. Site-relative on purpose, like the covers map.
+  const thumbSet = new Set(thumbs)
+  const cardState = {}
+  const stampOf = (video) => `${video.updatedAt || ''}|${video.thumbnail || ''}`
+  for (const [id, cover] of covers) {
+    const video = videos.find((item) => String(item.id) === id)
+    cardState[id] = {
+      u: video ? stampOf(video) : '',
+      w: cover.width,
+      h: cover.height,
+      t: thumbSet.has(id) ? 1 : 0,
+    }
+  }
+  await writeFile(join(dist, 'previews', 'state.json'), JSON.stringify(cardState), 'utf8')
   await mkdir(join(dist, 'thumbs'), { recursive: true })
   await writeFile(join(dist, 'thumbs', 'index.json'), JSON.stringify(thumbs), 'utf8')
+
+  // The stamp the site was built against, as a plain static file. The nightly
+  // deploy reads this off the live site and compares it with the Worker's own
+  // /health: if nothing was published in between, there is nothing to rebuild.
+  // Without it a scheduled deploy costs the same as a publish.
+  let shippedBuild = ''
+  if (FEED_URL) {
+    try {
+      const health = await fetch(`${FEED_URL}/health`, {
+        signal: AbortSignal.timeout(8000),
+        headers: { 'User-Agent': 'afterdark-build' },
+      })
+      if (health.ok) shippedBuild = (/build\s+([\d.\-]+)/.exec(await health.text()) || [])[1] || ''
+    } catch {
+      /* an unreachable Worker means an empty stamp, i.e. "build again tomorrow" */
+    }
+  }
+  await writeFile(
+    join(dist, 'publish-stamp.json'),
+    JSON.stringify({ build: shippedBuild, at: new Date().toISOString() }),
+    'utf8',
+  )
+  if (reused) console.log(`✓ reused ${reused} card(s) from the live site — free asset requests, 0 Worker requests for those clips`)
   if (made) {
     console.log(`✓ composed ${made} preview card(s) (1200×630, or 1000×1000 for vertical clips) + ${thumbs.length} grid thumb(s) — chat previews, and the grid loads without the Worker`)
   } else if (skipped) {
-    console.warn(`⚠️  no preview cards (${skipped} poster(s) unusable or sharp missing) — video previews keep the source poster`)
+    console.warn(noSharp
+      ? `⚠️  no preview cards: sharp did not install in this build environment — previews keep the source poster`
+      : `⚠️  no preview cards: ${skipped} poster(s) unreachable or too small, ${reused || 0} reused — previews keep the source poster`)
   }
   if (CARD_LIMIT > 0 && videos.length > cardVideos.length) {
     console.log(`· cards capped at the newest ${CARD_LIMIT}: ${videos.length - cardVideos.length} older clip(s) keep the Worker thumb`)
+  }
+
+  // Say out loud whether the grid-thumb saving is actually in this deployment.
+  // Without these files the site behaves exactly as before (every grid image is a
+  // Worker request), and the deploy log is the only place that truth appears.
+  {
+    const total = videos.length
+    if (!FEED_URL) {
+      console.warn('⚠️  VITE_TELEGRAM_FEED_URL is not set in this build: no Worker poster was fetched, so this deployment ships no grid thumbs. Every card image still costs a Worker request per view — that saving is inert until the build runs with the feed configured.')
+    } else if (thumbs.length === 0) {
+      console.warn(`⚠️  0/${total} grid images are free static files — every card image still costs a Worker request per view. Nothing is broken; the saving simply is not live yet.`)
+    } else {
+      console.log(`✓ ${thumbs.length}/${total} grid images are free static files in this deployment; ${total - thumbs.length} still fall back to the Worker per view`)
+    }
   }
 
   for (const video of videos) {

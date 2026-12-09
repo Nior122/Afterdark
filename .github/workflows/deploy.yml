@@ -23,6 +23,10 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      # Empty for pushes and manual runs (the check step does not run there), which
+      # is not 'false', so those always deploy.
+      changed: ${{ steps.fresh.outputs.changed }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -33,10 +37,45 @@ jobs:
           node-version: 20
           cache: npm
 
+      # The nightly run is a backstop for SEO freshness, so it only has a job when
+      # something was actually published. The build is not free: it asks the Worker
+      # for the feed and, for anything new, one poster fetch per clip. A deploy with
+      # no publish behind it spends that quota and changes nothing.
+      #
+      # How it knows: every build writes dist/publish-stamp.json holding the Worker
+      # build it rendered against (`GET <worker>/health` → `ok · build 2026-11-11.1`).
+      # Compare that with the Worker today. Same stamp ⇒ nothing was published ⇒
+      # nothing to re-render. Pushes and manual runs never skip; a Worker that does
+      # not answer, or a site with no stamp file, always builds (fail open).
+      - name: Check whether anything was published since the last build
+        if: github.event_name == 'schedule'
+        id: fresh
+        env:
+          WORKER_URL: ${{ vars.VITE_TELEGRAM_FEED_URL }}
+          SITE_URL: ${{ vars.VITE_SITE_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WORKER_URL:-}" ]; then
+            echo "no worker configured; building anyway"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          live=$(curl -fsS --max-time 20 "$WORKER_URL/health" | sed -n 's/.*build \([0-9][0-9.-]*\).*/\1/p' || true)
+          shipped=$(curl -fsS --max-time 20 "${SITE_URL:-https://rawclips.pages.dev}/publish-stamp.json" | sed -n 's/.*"build":"\([^"]*\)".*/\1/p' || true)
+          echo "worker build: ${live:-unknown} · deployed build: ${shipped:-none}"
+          if [ -n "$live" ] && [ "$live" = "$shipped" ]; then
+            echo "nothing published since the deployed build — skipping this nightly deploy"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install dependencies
+        if: github.event_name != 'schedule' || steps.fresh.outputs.changed == 'true'
         run: npm ci
 
       - name: Build
+        if: github.event_name != 'schedule' || steps.fresh.outputs.changed == 'true'
         run: npm run build
         env:
           # Public origin the site is served from (no trailing slash) — used for
@@ -49,12 +88,16 @@ jobs:
           VITE_TELEGRAM_FEED_URL: ${{ vars.VITE_TELEGRAM_FEED_URL }}
 
       - name: Upload artifact
+        if: github.event_name != 'schedule' || steps.fresh.outputs.changed == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: dist
 
   deploy:
     needs: build
+    # Without a dist/ artifact deploy-pages fails, so a skipped build must skip the
+    # release too — otherwise a quiet night shows up as a red run every morning.
+    if: needs.build.outputs.changed != 'false'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
