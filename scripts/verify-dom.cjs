@@ -393,6 +393,79 @@ async function run() {
   adminVideos = []
   adminDrafts = []
 
+  // — the <head> the app writes for itself
+  {
+    const headDom = mountApp('/v/v-seo/', 'public')
+    const { applyVideoMeta, applyNeutralMeta, pageTitleFor, isoDuration, videoJsonLd } = require(bundle)
+    const head = headDom.window.document.head
+    const long = {
+      id: 'v-long',
+      title: 'POV MILF Slut With Huge Watermelons Takes On A Huge Cock [Kat Mar10]',
+      thumbnail: 'https://worker.test/api/videos/v-long/thumb.jpg',
+      duration: '30:59',
+      views: '1.2M',
+      channelId: 'c',
+      category: 'POV',
+      tags: ['Blowjob', 'Naija porn'],
+      description: 'A long caption with several sentences.\nSecond line that must not appear.',
+      addedAt: '2026-10-30',
+    }
+    check('a title that fits keeps the brand', pageTitleFor({ ...long, title: 'Short one' }) === 'Short one — AfterDark',
+      pageTitleFor({ ...long, title: 'Short one' }))
+    check('a title that does not drops the brand instead of cutting words',
+      pageTitleFor(long).length <= 60 && !pageTitleFor(long).includes('AfterDark'), pageTitleFor(long))
+    check('isoDuration reads mm:ss and hh:mm:ss', isoDuration('30:59') === 'PT30M59S' && isoDuration('1:02:03') === 'PT1H2M3S',
+      `${isoDuration('30:59')} ${isoDuration('1:02:03')}`)
+    check('a placeholder duration is no duration at all', isoDuration('—') === undefined && isoDuration('') === undefined)
+    check('the structured data describes the clip the way the build does', (() => {
+      const ld = videoJsonLd(long)
+      return ld.genre === 'POV' && String(ld.keywords).includes('Naija porn') && ld.contentRating === 'XXX'
+        && ld.duration === 'PT30M59S' && ld.isFamilyFriendly === false
+    })(), JSON.stringify(videoJsonLd(long)).slice(0, 120))
+    check('display-only view counts are never published as a measurement',
+      videoJsonLd(long).interactionStatistic === undefined, JSON.stringify(videoJsonLd(long).interactionStatistic))
+    check('a real count from the feed is published',
+      videoJsonLd({ ...long, views: '4300' }).interactionStatistic?.userInteractionCount === 4300)
+
+    applyVideoMeta(long)
+    const meta = (attr, key) => head.querySelector(`meta[${attr}="${key}"]`)?.getAttribute('content') || ''
+    check('the browser page is indexable with the large image preview',
+      meta('name', 'robots') === 'index, follow, max-image-preview:large', meta('name', 'robots'))
+    check('canonical points at the /v/ page, not the /watch/ URL the app is on',
+      /\/v\/v-long\/$/.test(head.querySelector('link[rel="canonical"]')?.href || ''),
+      head.querySelector('link[rel="canonical"]')?.href)
+    check('the JSON-LD the browser writes parses and is a VideoObject', (() => {
+      const raw = head.querySelector('script[type="application/ld+json"]')?.textContent || '{}'
+      const parsed = JSON.parse(raw)
+      return parsed['@type'] === 'VideoObject' && parsed.genre === 'POV'
+    })(), head.querySelector('script[type="application/ld+json"]')?.textContent?.slice(0, 80))
+    check('the description is one line, under 158 characters, and ends in a full stop or ellipsis', (() => {
+      const value = meta('name', 'description')
+      return value.length > 20 && value.length <= 158 && !value.includes('\n') && /[.!…]$/.test(value)
+    })(), meta('name', 'description'))
+    check('the first description line is used, the rest is not',
+      meta('name', 'description').includes('A long caption with several sentences.')
+        && !meta('name', 'description').includes('Second line'))
+
+    // A tag list that grows on every navigation would describe two clips at once.
+    applyVideoMeta({ ...long, id: 'v-second', category: 'Amateur', tags: ['Homemade'] })
+    const tags = [...head.querySelectorAll('meta[property="og:video:tag"]')].map((node) => node.getAttribute('content'))
+    check('switching clips replaces the video tags instead of stacking them',
+      tags.includes('Amateur') && tags.includes('Homemade') && !tags.includes('Naija porn'), tags.join(','))
+    applyNeutralMeta()
+    check('a neutral page clears canonical, structured data and video tags',
+      !head.querySelector('link[rel="canonical"]')
+        && !head.querySelector('script[type="application/ld+json"]')
+        && !head.querySelector('meta[property="og:video:tag"]')
+        && meta('name', 'robots') === 'noindex, nofollow', meta('name', 'robots'))
+    // The adult label belongs to the shell (index.html) and to nothing else: if the
+    // browser added its own copy, every SPA navigation would ship a duplicate
+    // label, and two labels in one document is how one of them gets ignored.
+    const added = [...head.querySelectorAll('meta[name="rating"], meta[name="RATING"]')].length
+    check('the browser never writes its own adult label (the shell owns it)',
+      added === 0, `${added} tag(s) added`)
+  }
+
   console.log(failures ? `\n${failures} check(s) failed` : '\nall DOM checks passed')
   process.exit(failures ? 1 : 0)
 }

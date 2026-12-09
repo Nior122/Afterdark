@@ -34,8 +34,36 @@ export function metaDescriptionFor(video: Video): string {
   return text.length > 158 ? `${text.slice(0, 155).trimEnd()}…` : text
 }
 
+/**
+ * Tab title, same rule as `seoTitle` in scripts/seo.mjs: keep the brand while it
+ * fits the ~60 characters a search result shows, and when it does not, drop the
+ * brand rather than cut the words someone searched for. The build and the browser
+ * must agree, or the same page has two titles depending on how it was loaded.
+ */
 export function pageTitleFor(video: Video): string {
-  return `${video.title} — ${SITE_NAME}`
+  const plain = (video.title ?? '').trim().replace(/\s+/g, ' ')
+  const full = `${plain} — ${SITE_NAME}`
+  if (full.length <= 60) return full
+  return plain.length <= 60 ? plain : `${plain.slice(0, 59).trimEnd()}…`
+}
+
+/** `30:59` or `1:02:03` → `PT30M59S` / `PT1H2M3S`; anything else is no duration. */
+export function isoDuration(value?: string): string | undefined {
+  const parts = String(value ?? '')
+    .split(':')
+    .map((part) => Number(part))
+  if (parts.length < 2 || parts.some((part) => !Number.isFinite(part) || part < 0)) return undefined
+  const [h, m, sec] = parts.length === 3 ? parts : [0, parts[0], parts[1]]
+  if (!h && !m && !sec) return undefined
+  return `PT${h ? `${h}H` : ''}${m ? `${m}M` : ''}${sec ? `${sec}S` : ''}`
+}
+
+/** Category first, then the clip's own tags — the build's `tagListOf`, mirrored. */
+function tagListFor(video: Video): string[] {
+  const tags = [video.category, ...(video.tags ?? [])]
+    .map((tag) => String(tag ?? '').trim())
+    .filter(Boolean)
+  return [...new Set(tags)]
 }
 
 /** schema.org VideoObject for a video, as a plain object. */
@@ -53,7 +81,24 @@ export function videoJsonLd(video: Video): Record<string, unknown> {
     url: pageUrl,
     isFamilyFriendly: false,
     inLanguage: 'en',
+    // Same fields scripts/seo.mjs writes, so the raw HTML and the rendered DOM of
+    // the same page tell schema.org the same story.
+    genre: video.category || undefined,
+    keywords: tagListFor(video).join(', ') || undefined,
+    contentRating: 'XXX',
     publisher: { '@type': 'Organization', name: SITE_NAME },
+  }
+  const duration = isoDuration(video.duration)
+  if (duration) data.duration = duration
+  // Only a real count: the seeded catalogue carries display strings like "1.2M",
+  // which are not measurements and must never be published as structured data.
+  const views = Number(video.views)
+  if (Number.isFinite(views) && views > 0) {
+    data.interactionStatistic = {
+      '@type': 'InteractionCounter',
+      interactionType: 'https://schema.org/WatchAction',
+      userInteractionCount: views,
+    }
   }
   if (source.kind === 'file') data.contentUrl = source.src
   else if (source.src) data.embedUrl = source.src
@@ -102,7 +147,7 @@ export function applyVideoMeta(video: Video): void {
 
   document.title = title
   upsertMeta('name', 'description', description)
-  upsertMeta('name', 'robots', 'index, follow')
+  upsertMeta('name', 'robots', 'index, follow, max-image-preview:large')
   upsertCanonical(canonical)
 
   upsertMeta('property', 'og:type', 'video.other')
@@ -112,6 +157,16 @@ export function applyVideoMeta(video: Video): void {
   upsertMeta('property', 'og:description', description)
   upsertMeta('property', 'og:image', image)
   upsertMeta('property', 'og:url', canonical)
+  // The clip's own tags, so a share card and a crawler see the same words the page
+  // is about (build side: buildHead writes the identical list). Rewritten whole
+  // each time, because navigating between clips must not stack two videos' tags.
+  document.head.querySelectorAll('meta[property="og:video:tag"]').forEach((node) => node.remove())
+  for (const tag of tagListFor(video).slice(0, 12)) {
+    const element = document.createElement('meta')
+    element.setAttribute('property', 'og:video:tag')
+    element.content = tag
+    document.head.appendChild(element)
+  }
 
   upsertMeta('name', 'twitter:card', 'summary_large_image')
   upsertMeta('name', 'twitter:title', video.title)
@@ -142,5 +197,6 @@ export function applyNeutralMeta(): void {
   ] as const) {
     removeMeta(attribute, key)
   }
+  document.head.querySelectorAll('meta[property="og:video:tag"]').forEach((node) => node.remove())
   document.head.querySelector('script[type="application/ld+json"]')?.remove()
 }

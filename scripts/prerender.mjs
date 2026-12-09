@@ -42,11 +42,17 @@ import { buildPreviewCards } from './preview-card.mjs'
 import {
   SITE_NAME,
   applyHead,
+  buildCategoryHead,
   buildHead,
+  categoryBody,
+  categoryNavHtml,
+  categoryPages,
   escapeHtml,
   feedToSeoVideo,
   robotsTxt,
   sitemapXml,
+  videoBody,
+  webSiteJsonLd,
 } from './seo.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -155,12 +161,22 @@ const SITE_CARD = [
  * So the root is a page like any other now: canonical, indexable, and carrying
  * real links (below).
  */
+/**
+ * The home page declares the site itself: name, URL, and the search the app
+ * already runs at `/results?q=`. That is what makes a sitelinks search box
+ * possible, and it belongs on one page only — the root.
+ */
+const HOME_JSONLD = `<script type="application/ld+json">${JSON.stringify(
+  webSiteJsonLd(SITE_URL),
+).replace(/</g, '\\u003c')}</script>`
+
 const HOME_HEAD = [
   `<title>${SITE_NAME} — short clips, each with its own page</title>`,
   `<meta name="robots" content="index, follow, max-image-preview:large" />`,
   `<link rel="canonical" href="${escapeHtml(`${SITE_URL}/`)}" />`,
   ...SITE_CARD,
   ...(VERIFICATION ? [`<meta name="google-site-verification" content="${escapeHtml(VERIFICATION)}" />`] : []),
+  HOME_JSONLD,
 ].join('\n    ')
 
 /** Unknown paths: the same card, kept out of the index. */
@@ -207,12 +223,36 @@ function crawlLinks(videos) {
   ].join('\n    ')
 }
 
-/** Put the crawl links inside the mount point, leaving the app in charge after. */
-function withCrawlLinks(html, videos) {
-  const inner = crawlLinks(videos)
+/**
+ * Server-written markup inside the mount point, app in charge afterwards. React
+ * replaces the root's children on mount, so a visitor never sees it: it is there
+ * for the crawler reading the raw document, and for the moment before the bundle
+ * runs. Every block written this way is content the app itself renders at the
+ * same URL — never a second version of the page for machines only.
+ */
+function withStaticBody(html, inner) {
   if (!inner) return html
   return html.replace(/<div id="root"><\/div>/, `<div id="root">\n    ${inner}\n  </div>`)
 }
+
+/** Crawl links + the category index, on the catalogue page. */
+function withCrawlLinks(html, videos, categories = []) {
+  const inner = [crawlLinks(videos), categoryNavHtml(categories, { basePath })].filter(Boolean).join('\n    ')
+  return withStaticBody(html, inner)
+}
+
+/** A video page's own heading and caption, the two blocks DirectVideoPage shows. */
+function withVideoBody(html, video) {
+  return withStaticBody(html, videoBody(video))
+}
+
+/**
+ * A category gets a page only if it has enough clips to answer a search on its
+ * own terms — a one-clip listing is a copy of that clip's page, and a run of
+ * those reads as doorway pages, which costs the host standing rather than the
+ * weak page's. The route already exists in the app (`/browse/:category`).
+ */
+const MIN_CATEGORY_CLIPS = 2
 
 /**
  * Bot-published videos, so they get their own page and sitemap entry too.
@@ -374,7 +414,25 @@ async function main() {
   for (const video of videos) {
     const dir = join(dist, 'v', video.id)
     await mkdir(dir, { recursive: true })
-    await writeFile(join(dir, 'index.html'), withHead(shell, headFor(video, covers)), 'utf8')
+    await writeFile(
+      join(dir, 'index.html'),
+      withVideoBody(withHead(shell, headFor(video, covers)), video),
+      'utf8',
+    )
+  }
+
+  const categories = categoryPages(videos, { minVideos: MIN_CATEGORY_CLIPS })
+  for (const page of categories) {
+    const dir = join(dist, 'browse', page.slug)
+    await mkdir(dir, { recursive: true })
+    await writeFile(
+      join(dir, 'index.html'),
+      withStaticBody(
+        withHead(shell, buildCategoryHead(SITE_URL, page, { verification: VERIFICATION })),
+        categoryBody(page, { basePath }),
+      ),
+      'utf8',
+    )
   }
 
   // The owner dashboard gets its own file so /admin/ is a 200, not a 404.
@@ -385,12 +443,12 @@ async function main() {
     'utf8',
   )
 
-  await writeFile(join(dist, 'sitemap.xml'), sitemapXml(SITE_URL, videos, covers), 'utf8')
+  await writeFile(join(dist, 'sitemap.xml'), sitemapXml(SITE_URL, videos, covers, { categories }), 'utf8')
   await writeFile(join(dist, 'robots.txt'), robotsTxt(SITE_URL), 'utf8')
 
   // The catalogue page is the crawl path; the unknown-path fallback stays
   // neutral — noindex (but follow), listing nothing.
-  await writeFile(join(dist, 'index.html'), withCrawlLinks(withHead(shell, HOME_HEAD), videos), 'utf8')
+  await writeFile(join(dist, 'index.html'), withCrawlLinks(withHead(shell, HOME_HEAD), videos, categories), 'utf8')
   await writeFile(join(dist, '404.html'), withHead(shell, NOT_FOUND_HEAD), 'utf8')
 
   // A video page for an id that has no prerendered file (posted after this
@@ -401,7 +459,11 @@ async function main() {
   await writeFile(join(dist, 'v', '_shell.html'), withHead(shell, SHELL_HEAD), 'utf8')
 
   console.log(
-    `✓ prerendered ${videos.length} video page(s) + the catalogue page, admin page, sitemap.xml (${videos.length + 1} URL${videos.length === 0 ? '' : 's'}) and robots.txt for ${SITE_URL}`,
+    `✓ prerendered ${videos.length} video page(s) + ${categories.length} category page(s) (${categories
+      .map((page) => page.name)
+      .join(', ') || 'none with 2+ clips'}) + the catalogue page, admin page, sitemap.xml (${
+      videos.length + categories.length + 1
+    } URL${videos.length === 0 ? '' : 's'}) and robots.txt for ${SITE_URL}`,
   )
 }
 

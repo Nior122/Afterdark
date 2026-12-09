@@ -9,6 +9,14 @@ import { msUntilNextBucket, reshuffleBucket, seededShuffle } from '../src/lib/re
 import { SettingsProvider } from '../src/lib/settings'
 import { StoreProvider } from '../src/lib/store'
 import { ThemeProvider } from '../src/lib/theme'
+import {
+  applyNeutralMeta,
+  applyVideoMeta,
+  isoDuration,
+  metaDescriptionFor,
+  pageTitleFor,
+  videoJsonLd,
+} from '../src/lib/meta'
 
 export function mount(container: HTMLElement) {
   const root = createRoot(container)
@@ -29,3 +37,8 @@ export function mount(container: HTMLElement) {
 // Used directly by scripts/verify-dom.cjs — checks exercise the same code the
 // store imports, so the harness can never drift from shipped behaviour.
 export { msUntilNextBucket, reshuffleBucket, seededShuffle }
+
+// The head the browser writes for itself. The build writes the same tags into the
+// raw HTML (scripts/seo.mjs), and a page that disagrees between those two is a
+// page a crawler has to choose between — so the DOM check exercises them here.
+export { applyVideoMeta, applyNeutralMeta, pageTitleFor, isoDuration, videoJsonLd, metaDescriptionFor }

@@ -13,6 +13,39 @@
  */
 
 export const SITE_NAME = 'AfterDark'
+
+/**
+ * The category bar's vocabulary, mirrored from `CATEGORIES` in src/data/seed.ts
+ * (a verify check fails if the two drift apart). Kept here because the build
+ * cannot import TypeScript.
+ */
+export const CATEGORY_NAMES = [
+  'POV',
+  'Amateur',
+  'MILF',
+  'Blowjob',
+  'Big Tits',
+  'Big Ass',
+  'Latina',
+  'Brunette',
+  'Pornstar',
+  'Hardcore',
+  'Anal',
+  'Homemade',
+  'Mature',
+  'Big Dick',
+  'Cumshot',
+  'Creampie',
+  'Threesome',
+  'Lesbian',
+  'Ebony',
+  'Interracial',
+  'Hotwife',
+  'Webcam',
+  'ASMR',
+  'Toys',
+  '4K Ultra HD',
+]
 /** Stable fallback so repeated builds don't churn every <lastmod>. */
 export const LAUNCH_DATE = '2026-01-01'
 const MAX_DESCRIPTION = 158
@@ -57,20 +90,20 @@ export function metaDescription(video) {
 /** Mirrors src/lib/video.ts for the two fields the JSON-LD needs. */
 export function sourceOf(url) {
   const raw = String(url || '').trim()
-  if (!raw) return { kind: 'none', src: '' }
+  if (!raw) return { kind: 'none', src: '', host: '' }
   try {
     const parsed = new URL(raw)
     const host = parsed.hostname.replace(/^www\./, '').toLowerCase()
-    if (host === 't.me' || host === 'telegram.me' || host === 'telegram.dog') return { kind: 'telegram', src: raw }
-    if (host === 'youtu.be' || host.endsWith('youtube.com')) return { kind: 'youtube', src: raw }
-    if (host === 'vimeo.com' || host.endsWith('.vimeo.com')) return { kind: 'vimeo', src: raw }
-    if (/\.(mp4|webm|ogg|ogv|mov|m4v)(\?.*)?$/i.test(parsed.pathname)) return { kind: 'file', src: raw }
+    if (host === 't.me' || host === 'telegram.me' || host === 'telegram.dog') return { kind: 'telegram', src: raw, host }
+    if (host === 'youtu.be' || host.endsWith('youtube.com')) return { kind: 'youtube', src: raw, host }
+    if (host === 'vimeo.com' || host.endsWith('.vimeo.com')) return { kind: 'vimeo', src: raw, host }
+    if (/\.(mp4|webm|ogg|ogv|mov|m4v)(\?.*)?$/i.test(parsed.pathname)) return { kind: 'file', src: raw, host }
     if (/\/(?:embed|e|player)(?:\/|$)/i.test(parsed.pathname) || host.startsWith('embed.') || host.startsWith('player.')) {
-      return { kind: 'embed', src: raw }
+      return { kind: 'embed', src: raw, host }
     }
-    return { kind: 'page', src: raw }
+    return { kind: 'page', src: raw, host }
   } catch {
-    return { kind: 'none', src: '' }
+    return { kind: 'none', src: '', host: '' }
   }
 }
 
@@ -96,6 +129,141 @@ export function isoDuration(duration) {
   return `PT${h ? `${h}H` : ''}${m ? `${m}M` : ''}${s ? `${s}S` : ''}`
 }
 
+/**
+ * How the browser tab / search snippet labels a clip.
+ *
+ * Google cuts a title around 60 characters, and a cut mid-sentence teaches
+ * nothing. So: keep the brand when it fits, and when it does not, drop the brand
+ * rather than the words someone actually searched for.
+ */
+export function seoTitle(title, limit = 60) {
+  const plain = String(title || '').replace(/\s+/g, ' ').trim()
+  const full = `${plain} — ${SITE_NAME}`
+  if (full.length <= limit) return full
+  return plain.length <= limit ? plain : `${plain.slice(0, limit - 1).trimEnd()}…`
+}
+
+/**
+ * An adult site has to say so, or Google decides for it: `rating=adult` is what
+ * crawlers read and the RTA-5042 label is what filters read. Without them
+ * SafeSearch classifies the pages from image and text signals alone — a switch
+ * nobody controls — and a misclassification either buries the whole host or
+ * surfaces it where it does not belong.
+ *
+ * Both live ONCE, in the shell (index.html), because every page in this build is
+ * made from that shell — a prerendered video page, a category page, the fallback
+ * the middleware injects, and the app itself. Repeating them per page would put
+ * two disagreeing-looking labels in one document, which is how metadata gets
+ * ignored. `ADULT_META` is exported so a check can prove the shell still holds
+ * both and no page adds a third.
+ */
+export const ADULT_META = ['<meta name="rating" content="adult" />', '<meta name="RATING" content="RTA-5042-1996-1400-1577-RTA" />']
+
+/** `Big Tits` → `big-tits`. Same shape the in-app route uses. */
+export function categorySlug(name) {
+  return String(name || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+}
+
+/** The URL of a category's own page. Mirrors `/browse/:category` in src/App.tsx. */
+export function categoryPageUrl(siteUrl, name) {
+  return `${String(siteUrl || '').replace(/\/+$/, '')}/browse/${categorySlug(name)}/`
+}
+
+/** Mirrors `videoMatchesCategory` in src/data/seed.ts: category OR a matching tag. */
+export function matchesCategory(video, name) {
+  const needle = String(name || '').trim().toLowerCase()
+  if (!needle || needle === 'all') return true
+  if (String(video?.category || '').trim().toLowerCase() === needle) return true
+  return (video?.tags || []).some((tag) => String(tag).trim().toLowerCase() === needle)
+}
+
+/**
+ * Categories worth a page of their own.
+ *
+ * A listing with one clip in it is a duplicate of that clip's page, and Google
+ * reads a run of those as thin doorway pages — which costs the whole host
+ * standing, not just the weak page. So a category only ships when it has enough
+ * of its own content to answer a search on its own terms.
+ */
+export function categoryPages(videos, { minVideos = 2, names = CATEGORY_NAMES } = {}) {
+  const out = []
+  for (const name of names) {
+    if (!name || name === 'All') continue
+    const slug = categorySlug(name)
+    if (!slug) continue
+    const list = videos.filter((video) => matchesCategory(video, name))
+    if (list.length < minVideos) continue
+    const lastmod = list.reduce((best, video) => {
+      const day = isoDate(video.updatedAt || video.addedAt).slice(0, 10)
+      return day > best ? day : best
+    }, LAUNCH_DATE)
+    out.push({ name, slug, videos: list, lastmod })
+  }
+  return out
+}
+
+/**
+ * Page <title> / description for a category, phrased around what is actually on
+ * the page (count, the newest clips' own words) so twenty-six listings do not
+ * become twenty-six copies of one sentence.
+ */
+export function categoryMeta(page) {
+  const count = page.videos.length
+  const noun = count === 1 ? 'clip' : 'clips'
+  const title = `${page.name} ${count} ${noun} — ${SITE_NAME}`
+  const short =
+    title.length <= 60 ? title : `${page.name} ${count} ${noun}`.slice(0, 60)
+  // Deliberately no source domains: naming pornhub.com/eporner.com here ties these
+  // pages to the aggregators Google already treats as redundant copies of this
+  // same footage, which is the fastest way to be filed under duplicate content.
+  // Built in priority order and dropped whole, never cut mid-phrase: a snippet
+  // that ends in "Watermelons Takes On A Huge Cock [Kat…" is worse than a shorter
+  // sentence that finishes. Titles are clipped on a word boundary for the same reason.
+  const lead = `${count} ${page.name} ${noun} on ${SITE_NAME}, with their own page, preview and age gate. 18+.`
+  // A factual differentiator per page: how long the clips run. Category pages
+  // otherwise read as one sentence with a word swapped, which is what a doorway
+  // page looks like to a human and to a crawler.
+  const seconds = page.videos
+    .map((video) => video.duration)
+    .map((value) => {
+      const [m, s] = String(value || '').split(':').map(Number)
+      return Number.isFinite(m) && Number.isFinite(s) ? m * 60 + s : 0
+    })
+    .filter((value) => value > 0)
+    .sort((a, b) => a - b)
+  const clock = (value) => (value >= 60 ? `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}` : `0:${String(value).padStart(2, '0')}`)
+  const span = seconds.length ? ` Runs ${clock(seconds[0])}${seconds.length > 1 && seconds[0] !== seconds[seconds.length - 1] ? `–${clock(seconds[seconds.length - 1])}` : ''}.` : ''
+  const newest = page.videos
+    .slice()
+    .reverse()
+    .slice(0, 2)
+    .map((video) => {
+      const title = String(video.title).trim().replace(/\s+/g, ' ')
+      return `“${title.length > 38 ? `${title.slice(0, 37).trimEnd()}…` : title}”`
+    })
+    .join(' and ')
+  const tail = newest ? ` Newest: ${newest}.` : ''
+  // Drop whole clauses from the end until it fits; never cut mid-word.
+  const description = [`${lead}${span}${tail}`, `${lead}${span}`, lead, `${count} ${page.name} ${noun} on ${SITE_NAME}. 18+.`]
+    .find((text) => text.length <= MAX_DESCRIPTION) || `${count} ${page.name} ${noun}. 18+.`
+  return {
+    title: short,
+    description:
+      description.length > MAX_DESCRIPTION
+        ? `${description.slice(0, MAX_DESCRIPTION - 3).trimEnd()}…`
+        : description,
+  }
+}
+
+/** Category first, then the clip's own tags, deduped, no blanks. */
+export function tagListOf(video) {
+  return [...new Set([video?.category, ...(video?.tags || [])].map((tag) => String(tag || '').trim()).filter(Boolean))]
+}
+
 export function videoJsonLd(siteUrl, video) {
   const duration = isoDuration(video.duration)
   const views = Number(video.views)
@@ -111,6 +279,12 @@ export function videoJsonLd(siteUrl, video) {
     ...playerUrls(video),
     isFamilyFriendly: false,
     inLanguage: 'en',
+    // genre/keywords are how a clip gets matched to a search phrase rather than
+    // only to its own title; contentRating states in data what the page's
+    // `rating` meta states in markup, so the two cannot drift apart silently.
+    ...(video.category ? { genre: video.category } : {}),
+    ...(tagListOf(video).length ? { keywords: tagListOf(video).join(', ') } : {}),
+    contentRating: 'XXX',
     ...(Number.isFinite(views) && views > 0
       ? {
           interactionStatistic: {
@@ -122,6 +296,38 @@ export function videoJsonLd(siteUrl, video) {
       : {}),
     publisher: { '@type': 'Organization', name: SITE_NAME },
   }
+}
+
+/**
+ * The video itself, as Open Graph sees it.
+ *
+ * A chat app fetching `/v/<id>/` chooses between a *player* card and a plain link
+ * on exactly these tags — and the page already publishes this stream as the
+ * JSON-LD `contentUrl`, so the tags repeat a URL the page is committed to rather
+ * than inventing one. Only a clip with a direct file source qualifies: an iframe
+ * of somebody else's embed page is not a video/mp4 you can hand a preview bot,
+ * and promising one is how a card ends up broken.
+ *
+ * `functions/_middleware.ts` builds its heads with `buildHead`, so runtime
+ * fallback pages get the same tags from the same code path — one definition, no
+ * way for the two to drift.
+ */
+export function mediaMetaTags(siteUrl, video) {
+  // The URL is taken from the page's own structured data, not constructed here.
+  // That is the whole point: `og:video` and `contentUrl` describe one file, so the
+  // tags can never advertise an endpoint this deployment does not serve (a
+  // same-origin /api/… path would be exactly that — Pages has no such route), and
+  // an embed or a page link yields nothing because it is not a video file.
+  const { contentUrl } = playerUrls(video)
+  if (!contentUrl || !/^https:\/\//i.test(contentUrl)) return []
+  // No og:video:width/height: the build knows the *card's* pixels, never the
+  // clip's. A vertical clip declared as 1200x630 unfurls wrong, which is worse
+  // than saying nothing.
+  return [
+    `<meta property="og:video" content="${escapeHtml(contentUrl)}" />`,
+    `<meta property="og:video:secure_url" content="${escapeHtml(contentUrl)}" />`,
+    `<meta property="og:video:type" content="video/mp4" />`,
+  ]
 }
 
 /**
@@ -138,8 +344,9 @@ export function videoJsonLd(siteUrl, video) {
  * no preview at all.
  */
 export function buildHead(siteUrl, video, { verification = '', cover = null } = {}) {
-  const title = `${video.title} — ${SITE_NAME}`
+  const title = seoTitle(video.title)
   const description = metaDescription(video)
+  const tagList = [...new Set([video.category, ...(video.tags || [])].map((tag) => String(tag || '').trim()).filter(Boolean))]
   const coverPath = cover && cover.path ? String(cover.path) : ''
   const image = absoluteUrl(siteUrl, coverPath || video.thumbnail)
   const url = videoPageUrl(siteUrl, video.id)
@@ -166,6 +373,14 @@ export function buildHead(siteUrl, video, { verification = '', cover = null } = 
     `<meta property="og:image" content="${escapeHtml(image)}" />`,
     ...sized,
     `<meta property="og:url" content="${escapeHtml(url)}" />`,
+    ...mediaMetaTags(siteUrl, video),
+    ...tagList.slice(0, 12).map((tag) => `<meta property="og:video:tag" content="${escapeHtml(tag)}" />`),
+    ...(video.duration
+      ? [`<meta name="twitter:label1" content="Length" />`, `<meta name="twitter:data1" content="${escapeHtml(String(video.duration))}" />`]
+      : []),
+    ...(video.category
+      ? [`<meta name="twitter:label2" content="Category" />`, `<meta name="twitter:data2" content="${escapeHtml(String(video.category))}" />`]
+      : []),
     `<meta name="twitter:card" content="summary_large_image" />`,
     `<meta name="twitter:title" content="${escapeHtml(video.title)}" />`,
     `<meta name="twitter:description" content="${escapeHtml(description)}" />`,
@@ -194,6 +409,165 @@ export function applyHead(shell, head, { basePath = '/', preconnect = '' } = {})
 }
 
 /**
+ * The home page's `WebSite` entry, with the in-app search declared.
+ *
+ * `SearchAction` is what makes Google eligible to put a search box under the
+ * result. It only pays if the target really runs the query: `/results?q=` is the
+ * route the app already serves (src/pages/ResultsPage.tsx reads `q`), so this is
+ * a pointer to a page that exists, not a promise the site cannot keep.
+ */
+export function webSiteJsonLd(siteUrl) {
+  const root = `${String(siteUrl || '').replace(/\/+$/, '')}/`
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'WebSite',
+    name: SITE_NAME,
+    url: root,
+    inLanguage: 'en',
+    contentRating: 'XXX',
+    potentialAction: {
+      '@type': 'SearchAction',
+      target: { '@type': 'EntryPoint', urlTemplate: `${root}results?q={search_term_string}` },
+      'query-input': 'required name=search_term_string',
+    },
+  }
+}
+
+/**
+ * A category page's data: a CollectionPage (so Google reads this URL as a
+ * listing rather than one clip), a BreadcrumbList (the category bar IS the site
+ * hierarchy, and it is shown in the app on exactly these pages), and an ItemList
+ * of the clip pages inside it.
+ */
+export function collectionJsonLd(siteUrl, page) {
+  const url = categoryPageUrl(siteUrl, page.name)
+  const home = `${String(siteUrl || '').replace(/\/+$/, '')}/`
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'CollectionPage',
+        name: `${page.name} — ${SITE_NAME}`,
+        description: categoryMeta(page).description,
+        url,
+        isPartOf: { '@type': 'WebSite', name: SITE_NAME, url: home },
+        mainEntity: {
+          '@type': 'ItemList',
+          numberOfItems: page.videos.length,
+          itemListElement: page.videos
+            .slice()
+            .reverse()
+            .map((video, index) => ({
+              '@type': 'ListItem',
+              position: index + 1,
+              url: videoPageUrl(siteUrl, video.id),
+              name: video.title,
+            })),
+        },
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: SITE_NAME, item: home },
+          { '@type': 'ListItem', position: 2, name: page.name, item: url },
+        ],
+      },
+    ],
+  }
+}
+
+/**
+ * Crawler-visible body for a video page: this page's own heading and caption,
+ * the same two blocks DirectVideoPage renders after hydration
+ * (src/pages/DirectVideoPage.tsx prints the identical `<h1>` and description).
+ * Nothing invented, nothing shown only to a crawler — React simply replaces it.
+ */
+export function videoBody(video) {
+  const caption = String(video.description || '').replace(/\s+/g, ' ').trim()
+  // "—" is the UI's placeholder for "unknown", not a fact to publish.
+  const real = (value) => String(value ?? '').trim().replace(/^[\s\u2013\u2014-]+|[\s\u2013\u2014-]+$/g, '')
+  const bits = [video.category, video.duration].map(real).filter((bit) => bit && bit !== 'All')
+  return [
+    `<h1>${escapeHtml(String(video.title || '').trim())}</h1>`,
+    caption ? `<p>${escapeHtml(caption)}</p>` : '',
+    bits.length ? `<p>${bits.map((bit) => escapeHtml(bit)).join(' · ')}</p>` : '',
+  ]
+    .filter(Boolean)
+    .join('\n    ')
+}
+
+/** The per-category <head>, same shape as buildHead so the checks are shared. */
+export function buildCategoryHead(siteUrl, page, { verification = '' } = {}) {
+  const meta = categoryMeta(page)
+  const url = categoryPageUrl(siteUrl, page.name)
+  const jsonLd = JSON.stringify(collectionJsonLd(siteUrl, page)).replace(/</g, '\\u003c')
+  return [
+    `<title>${escapeHtml(meta.title)}</title>`,
+    `<meta name="description" content="${escapeHtml(meta.description)}" />`,
+    `<meta name="robots" content="index, follow, max-image-preview:large" />`,
+    `<link rel="canonical" href="${escapeHtml(url)}" />`,
+    `<meta property="og:type" content="website" />`,
+    `<meta property="og:site_name" content="${SITE_NAME}" />`,
+    `<meta property="og:locale" content="en_US" />`,
+    `<meta property="og:title" content="${escapeHtml(`${page.name} — ${SITE_NAME}`)}" />`,
+    `<meta property="og:description" content="${escapeHtml(meta.description)}" />`,
+    `<meta property="og:url" content="${escapeHtml(url)}" />`,
+    `<meta name="twitter:card" content="summary" />`,
+    `<meta name="twitter:title" content="${escapeHtml(`${page.name} — ${SITE_NAME}`)}" />`,
+    `<meta name="twitter:description" content="${escapeHtml(meta.description)}" />`,
+    ...(verification ? [`<meta name="google-site-verification" content="${escapeHtml(verification)}" />`] : []),
+    `<script type="application/ld+json">${jsonLd}</script>`,
+  ].join('\n    ')
+}
+
+/**
+ * Crawler-visible body for a category page — the same list BrowsePage renders
+ * after hydration, as plain links. This is what turns a category from a client
+ * route nobody can crawl into an index of clips with real inlinks.
+ */
+export function categoryBody(page, { basePath = '/' } = {}) {
+  const meta = categoryMeta(page)
+  const items = page.videos
+    .slice()
+    .reverse()
+    .map((video) => {
+      const bits = [video.duration, video.category].filter(Boolean).map((bit) => String(bit).trim()).join(' · ')
+      return `      <li><a href="${basePath}v/${encodeURIComponent(video.id)}/">${escapeHtml(String(video.title).trim())}</a>${
+        bits ? `<span> — ${escapeHtml(bits)}</span>` : ''
+      }</li>`
+    })
+    .join('\n')
+  if (!items) return ''
+  return [
+    `<h1>${escapeHtml(page.name)}</h1>`,
+    `<p>${escapeHtml(meta.description)}</p>`,
+    `<nav aria-label="Clips in ${escapeHtml(page.name)}">`,
+    '    <ol>',
+    items,
+    '    </ol>',
+    '  </nav>',
+    `  <p><a href="${basePath}">All clips on ${escapeHtml(SITE_NAME)}</a></p>`,
+  ].join('\n    ')
+}
+
+/**
+ * The category bar as links, inside the catalogue page's raw HTML. The app
+ * renders the same bar (components/CategoryBar.tsx); this is the copy a crawler
+ * reads without executing script, and the reason a category page has inlinks.
+ */
+export function categoryNavHtml(pages, { basePath = '/', limit = 24 } = {}) {
+  const picks = pages.slice(0, limit)
+  if (!picks.length) return ''
+  const items = picks
+    .map(
+      (page) =>
+        `      <li><a href="${basePath}browse/${page.slug}/">${escapeHtml(page.name)}</a> <span>(${page.videos.length})</span></li>`,
+    )
+    .join('\n')
+  return ['<nav aria-label="Categories">', '    <h2>Categories</h2>', '    <ul>', items, '    </ul>', '  </nav>'].join('\n    ')
+}
+
+/**
  * sitemap.xml with the Google image extension: the catalogue root first, then
  * every video page. Every video page carries its
  * poster so Image Search can attribute it, and <lastmod> follows the newest
@@ -204,7 +578,7 @@ export function applyHead(shell, head, { basePath = '/', preconnect = '' } = {})
  * hotlink-blocked or slow, and Google treats a sitemap image it cannot read as
  * noise.
  */
-export function sitemapXml(siteUrl, videos, covers = new Map(), { includeHome = true } = {}) {
+export function sitemapXml(siteUrl, videos, covers = new Map(), { includeHome = true, categories = [] } = {}) {
   const entries = videos.map((video) => {
     // Only a real image gets an <image:image> block: the placeholder is a
     // stand-in for the UI, never something to advertise to Image Search.
@@ -236,10 +610,24 @@ export function sitemapXml(siteUrl, videos, covers = new Map(), { includeHome = 
   const homeEntry = includeHome
     ? ['  <url>', `    <loc>${escapeXml(`${root}/`)}</loc>`, `    <lastmod>${newest}</lastmod>`, '  </url>'].join('\n')
     : ''
+  // Category listings are indexable pages with their own content, so they belong
+  // in the sitemap: a page reachable only from a JavaScript-rendered bar is a
+  // page Google has to guess exists.
+  const categoryEntries = categories
+    .filter((page) => page && page.slug && page.videos && page.videos.length)
+    .map((page) =>
+      [
+        '  <url>',
+        `    <loc>${escapeXml(categoryPageUrl(siteUrl, page.name))}</loc>`,
+        `    <lastmod>${page.lastmod || isoDate().slice(0, 10)}</lastmod>`,
+        '  </url>',
+      ].join('\n'),
+    )
+    .join('\n')
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">',
-    [homeEntry, entries].filter(Boolean).join('\n'),
+    [homeEntry, categoryEntries, entries].filter(Boolean).join('\n'),
     '</urlset>',
     '',
   ].join('\n')

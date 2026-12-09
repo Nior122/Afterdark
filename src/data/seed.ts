@@ -322,8 +322,27 @@ export function channelPath(channelId: string): string {
 }
 
 /** Encoded browse route for a category, including names with spaces. */
+/**
+ * The URL form of a category: lowercase, hyphenated, trailing slash.
+ *
+ * `scripts/seo.mjs` writes this exact shape into the sitemap, the canonical tag
+ * and every prerendered page (`/browse/big-tits/`). The app has to link to the
+ * SAME string: `/browse/Big%20Tits` is a different URL to Google, it has no
+ * prerendered file behind it, and a category the crawler cannot reach at the
+ * address the sitemap advertises is a category that does not exist.
+ */
+export function categorySlug(category: string): string {
+  return String(category || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+}
+
 export function browsePath(category: string): string {
-  return category === 'All' ? '/' : `/browse/${encodeURIComponent(category)}`
+  if (!category || category === 'All') return '/'
+  const slug = categorySlug(category)
+  return slug ? `/browse/${slug}/` : '/'
 }
 
 /**

@@ -878,6 +878,48 @@ const scenarios = [
         calls.filter((call) => call.url.includes('/api/settings')).length === 1],
     ],
   },
+  (() => {
+    // The category bar is the site's only navigation to a category page, so the
+    // string it puts in the href decides whether the prerendered page and the
+    // sitemap entry are the URL a visitor can reach. Captured after React has
+    // replaced the server-written list, so this is the app's own output.
+    let hrefs = []
+    return {
+      name: 'the category bar links exactly the pages the build writes',
+      path: '/',
+      accepted: true,
+      fetch: okWorker('public'),
+      expect: () => true,
+      poke: async (window) => {
+        await wait(400) // the grid and the category bar mount after the feed resolves
+        // The catalogue runs under the hash router, so the app writes `#/browse/…`.
+        // What matters is the path behind it: the slug form the prerendered page,
+        // the canonical tag and the sitemap all use (Root.tsx turns that clean URL
+        // back into this one).
+        hrefs = [...window.document.querySelectorAll('a[href*="browse/"]')].map((a) => {
+          // jsdom reports an absolute URL here; the part that decides whether the
+          // link matches the built file is the path after the hash.
+          const raw = String(a.getAttribute('href') || '')
+          const hash = raw.includes('#') ? raw.slice(raw.indexOf('#') + 1) : raw
+          return hash.replace(/^https?:\/\/[^/]+/, '')
+        })
+      },
+      probe: () => [
+        ['the app renders category links at all', hrefs.length > 0, `${hrefs.length} link(s)`],
+        [
+          'they are category paths, not something else wearing the word',
+          hrefs.every((href) => /^\/browse\//.test(href)),
+          hrefs.filter((href) => !/^\/browse\//.test(href)).slice(0, 3).join(' '),
+        ],
+        [
+          'every one is the lowercase slug the build writes a file for',
+          hrefs.every((href) => /^\/browse\/[a-z0-9][a-z0-9-]*\/?$/.test(href)),
+          hrefs.filter((href) => !/^\/browse\/[a-z0-9][a-z0-9-]*\/?$/.test(href)).slice(0, 3).join(' '),
+        ],
+        ['no %20 or capitals leak into a category URL', !hrefs.some((href) => /%20|[A-Z]/.test(href)), hrefs.slice(0, 3).join(' ')],
+      ],
+    }
+  })(),
   {
     name: 'a build-time grid thumb means the Worker is not asked for the image',
     path: '/',
