@@ -279,6 +279,11 @@ should see **Owner sign-in**.
 | `https://afterdark-bot.<you>.workers.dev/health` | Worker alive check **+ which build is running** (the stamp) |
 | `https://afterdark-bot.<you>.workers.dev/api/settings` | what mode is currently on |
 
+**Bought a domain for this site?** The order of the clicks matters more than the
+clicks: [docs/domain-migration.md](domain-migration.md) — registrar rules, Pages
+custom domains, the one build variable, retiring `rawclips.pages.dev` with a `301`,
+and the Search Console property you have to create.
+
 > **Sharing a link.** Every video page carries the tags chat apps read for a
 > preview, so `.../v/<id>/` shows up as a big card with the thumbnail and the
 > caption in WhatsApp, Telegram, iMessage and Discord. The address the app itself

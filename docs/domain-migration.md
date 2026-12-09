@@ -1,0 +1,360 @@
+# Buying a domain and putting this site on it
+
+The question this file answers: *I bought (or am about to buy) a domain and I want
+it hosted on Cloudflare like the site already is — what do I actually do after the
+purchase?*
+
+Short answer: **one build variable, then a handful of clicks.** Nothing in this
+codebase hardcodes a hostname — not the pages, not the sitemap, not the admin
+dashboard, not the Worker. `VITE_SITE_URL` is the only place the outside world's
+address is written down, and everything else (canonicals, `og:url`,
+`sitemap.xml`, `robots.txt`, JSON-LD `url` fields, and now the redirect that
+catches the old hostname) is derived from it. The parts you have to do by hand are
+the Cloudflare dashboard, the Search Console property, and the links you have
+already sent out.
+
+The click-order matters more than the clicks themselves. Done out of order, a
+Pages custom domain returns **522** for twenty minutes and people conclude the
+domain is broken.
+
+---
+
+## 0 · What changes, and what does not
+
+| Follows `VITE_SITE_URL` automatically | Must be re-entered by you |
+| --- | --- |
+| `<link rel=canonical>` on all 27 built pages | `VITE_SITE_URL` itself, on the Pages project |
+| `og:url` / `twitter:` block on every page | the *other* Pages build variables (they do not migrate between projects) |
+| `sitemap.xml` (every `<loc>`) + `robots.txt`'s `Sitemap:` line | `SITE_URL` in the **Worker**'s environment — a different dashboard, a different box |
+| The live SEO head the middleware builds for videos published after a build | a Search Console property for the new host |
+| The `301` that moves any *other* hostname onto the canonical one | nothing in the bot: its links are `/watch/<id>` and they keep working (see §6) |
+
+`worker/worker.js` keeps its `*.workers.dev` address and its Telegram webhook.
+Moving the website does **not** move the Worker, and it should not — the Worker's
+host is what the video player and the Telegram feed already know. If you ever
+rename it, that is a second, separate migration.
+
+---
+
+## 1 · Before the purchase takes
+
+Cloudflare Registrar will refuse a registration unless the account is ready, and
+the reasons are dull rather than technical:
+
+1. **Your account email is verified.** ICANN requires registrant verification. If
+   the verification mail sits unread, the registration either fails or — worse —
+   the domain is put on a **clientHold with parking nameservers** and the site
+   stops resolving until you click the link. Do this step first, before you start
+   shopping for names.
+2. **A valid payment method is on file.** Not "add it later at checkout".
+3. **Contact details that are real.** Registrant first/last name (≥2 letters),
+   email, phone with country code, street address, city, state/province, country,
+   postal code. ASCII only. Organisation is optional for most TLDs. Cloudflare
+   redacts this from public WHOIS where the registry allows it, but inaccurate
+   contact data is a suspension reason, not a cosmetic one.
+4. **Decide the TLD before you search.** Cloudflare does not carry every ending,
+   and it never lists an internationalised (non-ASCII) domain. The dashboard shows
+   the exact price per TLD — Cloudflare charges the registry fee with no markup,
+   which is why a `.com` costs noticeably less there than at a promotional
+   registrar and why a `.org` or a new gTLD does not. Look at the **renewal**
+   number in that list, not the intro number you would see elsewhere.
+
+### What you are agreeing to
+
+* **Auto-renew is ON by default** for every registration. Leave it on. Cloudflare
+  charges the card roughly 30 days before expiry and retries three times; a failed
+  renewal is almost always a dead card. If it lapses anyway there is a ~40-day
+  grace window, then a ~30-day redemption period with a restore fee, then deletion.
+* **Cloudflare must be your DNS.** A domain registered at Cloudflare Registrar has
+  to run on Cloudflare nameservers for its whole life — you cannot keep DNS at
+  another provider while registered there. For this site that is a feature (the
+  apex domain works with Pages because of it), but it is a lock-in to decide about
+  knowingly.
+* **You cannot move it away for 60 days.** ICANN blocks any transfer of a domain
+  registered within the last 60 days — and a change to the registrant name,
+  organisation or email restarts that clock. Do all your contact edits in one go.
+* **Registration is a purchase of a year, not a trial.** Cloudflare's registration
+  docs describe no refund window, so budget the name as spent the moment you
+  confirm it.
+* There is no separate WHOIS-privacy product to switch on: redaction is the default
+  behaviour where the registry allows it.
+
+---
+
+## 2 · Attach the domain to the Pages project
+
+Do this **from the Pages project**, not by hand in DNS. This is the step people
+skip, and it is exactly what produces the 522: a CNAME you typed yourself, pointing
+at `rawclips.pages.dev`, for a hostname Pages has never heard of.
+
+1. **Workers & Pages → `rawclips` (your project) → Custom domains → Set up a domain.**
+2. Type the **apex** — `yourdomain.com`, no `https://`, no `www`, no trailing
+   slash. Continue.
+3. The zone for a domain you just registered at Cloudflare Registrar already exists
+   and already points at Cloudflare's nameservers, so the screen offers to create
+   the DNS record itself. Accept it. **You do not write a record, an A/AAAA pair, a
+   CAA entry, or an IP address.** For an apex, Cloudflare uses CNAME flattening,
+   which is what makes a root domain work with Pages at all.
+4. **Activate domain.** It sits at *Verifying* for a minute or two, then goes
+   *Active*. If it is still verifying after ~15 minutes, the blockers are: a Worker
+   route or Cloudflare Access policy already on that hostname (remove it), a
+   hand-made conflicting record, or a CAA record that excludes the CA Cloudflare
+   picked (each custom domain gets its own certificate; observed issuers include
+   Google Trust Services, so `pki.goog`, `letsencrypt.org` and `ssl.com` are the
+   names a CAA allow-list has to contain).
+5. **Add `www.yourdomain.com` the same way.** A wildcard (`*.yourdomain.com`) is not
+   supported as a Pages custom domain, so each hostname you want is added by name.
+
+The certificate is issued automatically. You never upload, paste, or renew one.
+
+### If you bought it somewhere else instead
+
+Nothing here depends on Cloudflare being your registrar — but an **apex** domain on
+Pages does depend on Cloudflare running your DNS. So either move the nameservers, or
+accept a subdomain.
+
+**Move the nameservers (this is what makes `yourdomain.com` itself work):**
+
+1. **Turn off DNSSEC at your current registrar first**, if it is on. Signatures tied
+   to the old provider will not validate once Cloudflare answers, and the symptom is
+   a domain that simply stops resolving. Cloudflare's own guidance is to wait ~24
+   hours after disabling it before changing nameservers; you can switch DNSSEC back
+   on with one click once the zone is Active.
+2. **Websites → Add a site** (onboard a domain) → type the apex → pick the **Free**
+   plan. Cloudflare scans the old zone and imports records — and warns the scan is
+   not guaranteed to find everything, so compare MX/TXT yourself if the domain
+   carries mail.
+3. Cloudflare shows you **two nameservers**. Copy them exactly, paste them into your
+   registrar's domain control panel replacing the old pair, save.
+4. Wait for the zone to go **Pending → Active** (minutes, officially up to 24 hours;
+   there is an email when it flips). You cannot add the custom domain in Pages before
+   this, and the Pages screen will not let you.
+5. Now run §2 from step 1 — `Custom domains → Set up a domain` — exactly as above.
+
+**Keep the nameservers where they are:** only a **subdomain** works. Add
+`www.yourdomain.com` in Pages first, then create the CNAME it tells you to create at
+your DNS provider pointing at `rawclips.pages.dev`. Doing it in the other order —
+the record before the Pages association — is the documented cause of a **522**. The
+apex (`yourdomain.com` with no `www`) is not available this way on Pages, because
+an apex cannot legally hold a CNAME and Cloudflare's flattening needs the zone.
+
+### SSL/TLS mode
+
+Leave the zone's encryption mode at **Full**. **Flexible** is the one setting that
+genuinely breaks this site: Pages answers on HTTPS, so Flexible asks Cloudflare to
+talk HTTP to it, and the result is an endless `ERR_TOO_MANY_REDIRECTS` loop that
+looks like the middleware's fault. (It is not — the middleware's redirects are
+`301`/`302` with an explicit `Location`, and it never emits a loop.)
+
+---
+
+## 3 · Tell the build who you are
+
+**Pages project → Settings → Environment variables (Production) → `VITE_SITE_URL`:**
+
+```
+VITE_SITE_URL = https://yourdomain.com
+```
+
+Bare origin. No trailing slash (the build strips it anyway), no path, no `www`.
+If it carries a path, the canonical-host redirect in `functions/_middleware.ts`
+deliberately does nothing — it refuses to invent path arithmetic — so the hostname
+would be duplicated rather than moved. `npm run verify` now catches the drift
+between the variable and the URLs the build publishes.
+
+Then redeploy so the variable reaches the prerender step (a build variable changes
+nothing until a build runs with it).
+
+**Everything else you had set has to be re-checked, not re-created** — as long as
+you attach the domain to the *same* Pages project, which is what §2 does. Build
+variables live on the project; they do not migrate. So:
+
+* If you stayed on one project: `VITE_TELEGRAM_FEED_URL`, `VITE_DIRECT_MODE`,
+  `VITE_GOOGLE_SITE_VERIFICATION`, `VITE_PREVIEW_LIMIT`, `VITE_VIEWS` are all still
+  there. Only `VITE_SITE_URL` changes.
+* If you made a *new* Pages project for the new domain: every one of those is
+  missing on the new project, including the ones you set months ago. That is how a
+  migrated site quietly loses its grid thumbs and starts spending Worker requests
+  again. Copy them across, then read the build log — it prints whether the thumbs
+  shipped.
+* **The Worker's own `SITE_URL` is a different setting in a different place**
+  (Workers & Pages → the Worker → Settings → Variables). It is what the player page
+  and the admin "open in Telegram" links are built from. Leaving it at the old host
+  is not fatal — the feed and the bot still work — but the player pages will name
+  the old hostname, and that is the kind of half-migration that costs the new domain
+  its share of trust.
+
+---
+
+## 4 · Prove it before you tell Google
+
+Local, with the same variable the build will get:
+
+```bash
+VITE_SITE_URL=https://yourdomain.com VITE_TELEGRAM_FEED_URL=https://afterdark-bot.<you>.workers.dev \
+  npm run build && npm run verify
+```
+
+Then look at the output rather than trusting it:
+
+```bash
+head -c 400 dist/sitemap.xml                       # every <loc> on the new host
+grep -o 'rel="canonical" href="[^"]*"' dist/v/*/index.html | head
+```
+
+`npm run verify` fails the build if any canonical, `og:url`, `<loc>` or `robots.txt`
+entry names a hostname other than the one it was told to use, and if a leftover
+preview hostname (`pages.dev`, `workers.dev`, `github.io`) survives anywhere the
+crawler is pointed.
+
+Live, after the deploy:
+
+```bash
+curl -sI https://yourdomain.com/            | head -3   # 200, and the canonical inside says yourdomain.com
+curl -s  https://yourdomain.com/robots.txt              # Sitemap: https://yourdomain.com/sitemap.xml
+curl -sI https://rawclips.pages.dev/v/<id>/ | head -4   # 301 → https://yourdomain.com/v/<id>/
+curl -sI https://www.yourdomain.com/        | head -4   # 301 → https://yourdomain.com/
+```
+
+Those two `301`s are `canonicalHop()` in `functions/_middleware.ts`: once
+`VITE_SITE_URL` names a host, *every other host that answers is treated as a copy
+of the site* and is moved to the original — permanently, with the path and query
+intact, and without spending a Worker request or a database read to decide. That is
+also what makes `www` behave: add both hostnames to Pages (§2 step 5), set the apex
+as `VITE_SITE_URL`, and `www` redirects itself. No Cloudflare rule, no extra
+hostname plumbing, and it survives a move to a third domain later.
+
+Two deliberate exceptions, both there to protect *you*:
+
+* **`/admin` is never moved.** The dashboard branch runs first, so you can always
+  reach the control panel from the Pages hostname — including the day you forget
+  why the new domain is not answering yet.
+* **A `301` outlives its headers.** The response is only cacheable for an hour
+  (`public, max-age=3600`, so a mistake heals on its own), but the *status code* is
+  the permanent one: browsers and Google remember the move long after that. So be
+  sure of `VITE_SITE_URL` before publishing — and if you change your mind, the rule
+  follows the variable on the next deploy, while visitors who already learned the old
+  hop may keep coming to the host they were sent to.
+
+---
+
+## 5 · Google: this part is a new property, not a setting
+
+Search Console does not "move" a site. A hostname is the unit of verification, so:
+
+1. <https://search.google.com/search-console> → **Add property** →
+   **Domain** property → `yourdomain.com`. This one property covers `www` and every
+   subdomain forever. It asks for a single `TXT` record — add it in **yourdomain.com
+   → DNS** in the Cloudflare dashboard (Cloudflare's DNS propagates in seconds, not
+   hours) and click *Verify*.
+2. Also add the **URL prefix** property `https://yourdomain.com/` if you want the
+   sitemap and most reports in their usual shape.
+3. **Sitemaps** → submit `https://yourdomain.com/sitemap.xml`.
+4. **URL Inspection** on `https://yourdomain.com/` and three video pages →
+   *Request indexing*. Do not request hundreds at once; the queue is not a boost.
+5. **Change of Address** tool (Settings → Change of address, *in the old property*)
+   — this is the one case it is built for: a whole host moving to a different domain,
+   with `301`s already live. Its rules, from Google's own page:
+   * you must be an **owner** of both properties, under the **same** Google account;
+   * the **source** must be a **domain-level** property — `https://rawclips.pages.dev`
+     qualifies, a path like `https://host/Afterdark/` does not;
+   * it does not move subdomains, so if `www` ever carried traffic, run it per host;
+   * it checks for real `301`s before it accepts, which is why §4 comes first.
+   If you never verified the old host, you can: a pages.dev hostname cannot be
+   DNS-verified (you do not own `pages.dev`), but a URL-prefix property accepts the
+   meta tag this repo already emits — set `VITE_GOOGLE_SITE_VERIFICATION` to the
+   token, deploy, and verify `https://rawclips.pages.dev/`. Then submit the move.
+   If that feels like more trouble than it is worth, skip it: the `301`s and the new
+   sitemap are the load-bearing signals, and the tool only speeds up what they
+   already tell Google. Keep the old property either way, so you can watch the
+   impressions fall on `pages.dev` and rise on the new host. **Keep the redirects up
+   for at least 180 days** — past that, Google treats the old host as unrelated.
+6. If the site is still in its first weeks: expect nothing. A new domain starts with
+   zero history, and the `301`s preserve *relative* signals rather than transferring
+   them. Weeks, not days.
+
+---
+
+## 6 · The links you already sent
+
+Everything you pasted into Telegram, WhatsApp or X before the move points at
+`rawclips.pages.dev`. It still works: the first hop is the new `301`, and the chat
+app follows it when it fetches the card. Nothing needs re-sending. The one thing
+that does change retroactively is *appearance* — a bot that shows the resolved URL
+in its preview will start showing the new domain, which is the whole reason to do
+this.
+
+If the site is in **direct mode** (admin → Public mode → redirect): `redirectTarget`
+in the middleware refuses to redirect a visitor onto the site's own origin, so the
+offer URL must be checked by hand on the new host. If you ever point that setting at
+`https://yourdomain.com/...` you have built a loop that the code will politely
+decline to follow — and the visitor sees a page instead of your offer.
+
+---
+
+## 7 · Keep `rawclips.pages.dev`
+
+Do not delete the Pages project, do not "detach" the default hostname (you cannot —
+it is the project's address), and do not buy a redirect for it. Cloudflare's own
+guidance for retiring `*.pages.dev` is Cloudflare Access on the previews or an
+account-level Bulk Redirect; both are unnecessary here because the middleware already
+answers the wrong hostname with a `301`, on the production deployment, for free.
+
+What the preview hostname is still for: branch previews you can click without
+touching production, and the URL in this Arena session. Both keep working, and both
+now bounce to the real domain once `VITE_SITE_URL` is set — which is what you want
+from a crawler's point of view, and mildly annoying when you wanted to look at the
+preview. Set `VITE_SITE_URL` on the **Production** environment only, and preview
+builds keep serving their own host.
+
+---
+
+## 8 · What can still go wrong
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `522` on the new domain | the DNS record was made by hand instead of in Pages → Custom domains | delete the record, run §2 |
+| Redirect loop, `ERR_TOO_MANY_REDIRECTS` | zone encryption mode is **Flexible** | set it to **Full** |
+| Site loads but canonicals/`<loc>` still say the old host | no deploy ran after `VITE_SITE_URL` was added | trigger a build; `verify` will fail loudly |
+| Player page or Telegram link names the old host | the **Worker's** `SITE_URL` variable was not updated | Worker → Settings → Variables |
+| Apex works, `www` does not | `www` was never added as a custom domain | §2 step 5 |
+| Domain resolves to a Cloudflare parking page | the registrant email verification was never completed | click it — the nameservers come back automatically |
+| New domain 404s on `/browse/pov/` | the build ran before the category pages shipped, or a stale cache | rebuild; purge the cache for that URL |
+| Zero impressions after two weeks | normal for a fresh host, and doubly normal for adult content | keep publishing; markup raises legibility, not the ceiling |
+
+---
+
+## 9 · Costs, and the things nobody volunteers
+
+* The domain year is the only money in this runbook. Pages, the zone, the
+  certificates and the redirects are all on the Free plan.
+* **A registrar is not a host and not a DNS manager you can shop around.** Cloudflare
+  Registrar means Cloudflare DNS. If you ever want Cloudflare in front of a site
+  hosted somewhere else, you buy the name elsewhere or transfer it out after 60 days.
+* **Adult content.** Legal adult material is not prohibited by Cloudflare's
+  registrar or hosting terms, and nothing here depends on hiding it — the site
+  self-labels with `rating=adult`, `RTA-5042-1996-1400-1577-RTA` and
+  `isFamilyFriendly: false`. What that honestly costs you: SafeSearch filters those
+  pages from default results, so the head terms in this niche are not yours; the
+  traffic that is winnable is branded and long-tail searches, category pages, image
+  results, and traffic from outside Google. Ad networks and payment processors are a
+  separate problem and Cloudflare does not solve them. Buy the name you can say out
+  loud; do not expect Google to hand you the niche.
+* Do not "SEO" the move: no new `robots.txt` experiments, no `noindex` on the old
+  host (a `noindex` on a page you want redirected *blocks* the signal the `301` is
+  trying to deliver), no mass re-writing of titles at the same time. One change per
+  deploy, so when the numbers move you know which change moved them.
+
+## Where the code agrees
+
+* `src/lib/site.ts` — the origin, read once, `import.meta.env.VITE_SITE_URL`.
+* `scripts/prerender.mjs` — refuses to pretend: it prints a warning naming the
+  fallback host when `VITE_SITE_URL` is unset.
+* `scripts/seo.mjs` — `absoluteUrl()`, `videoPageUrl()`, `categoryPageUrl()`,
+  `sitemapXml()`, `robotsTxt()`: every published URL, from one origin.
+* `functions/_middleware.ts` — `canonicalHop()` (§4) and the live-head branch that
+  uses the same variable for videos published after the last build.
+* `scripts/verify.mjs` — "one hostname" block: the build fails if the URLs it
+  publishes disagree with each other, or if a preview hostname survives.
+* `docs/google-search-console.md` — the index-side half of this: verification,
+  sitemaps, and what markup does and does not buy you.

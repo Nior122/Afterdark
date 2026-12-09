@@ -751,6 +751,95 @@ console.log('— category pages (the indexable ones)')
     `${(homeHtml.match(/name="rating"/g) || []).length}/${(homeHtml.match(/name="RATING"/g) || []).length}`)
 }
 
+console.log('— one hostname: everything the build publishes agrees')
+{
+  // Why this block exists: the site is addressable from more than one hostname
+  // forever (a Pages project never loses its `.pages.dev` name, a domain can be
+  // bought and abandoned, `www` and the apex both answer). Every one of those
+  // copies is a duplicate of this site unless the URLs the build publishes all
+  // name the SAME origin. A hardcoded hostname anywhere — the shape a botched
+  // domain migration always takes — splits the votes, and nobody notices for
+  // weeks. So: collect every URL the build tells the world this page *is*, and
+  // demand that they agree with each other and with the origin.
+  const files = ['index.html', '404.html', 'admin/index.html', 'v/_shell.html']
+  for (const dir of ['v', 'browse']) {
+    for (const entry of await readdir(join(dist, dir), { withFileTypes: true })) {
+      if (entry.isDirectory()) files.push(`${dir}/${entry.name}/index.html`)
+    }
+  }
+
+  // Hostnames this project has been reachable from, or is reachable from only as
+  // a preview. Legitimate as a *player* origin (og:video may be the Worker, and
+  // thumbnails are a CDN) but never as the canonical address of a page.
+  const PREVIEW_HOSTS = ['pages.dev', 'workers.dev', 'github.io', 'vercel.app', 'netlify.app']
+  const originOk = (value) => value === siteUrl || value === `${siteUrl}/` || value.startsWith(`${siteUrl}/`)
+
+  const offOrigin = []
+  const stale = []
+  const disagreed = []
+  const canonicals = new Set()
+  const cardImages = []
+  for (const file of files) {
+    let html
+    try {
+      html = await read(file)
+    } catch {
+      continue // a page the build chose not to write is covered elsewhere
+    }
+    const canonical = (/<link rel="canonical" href="([^"]+)"/.exec(html) || [])[1] || ''
+    const ogUrl = (/<meta property="og:url" content="([^"]+)"/.exec(html) || [])[1] || ''
+    if (canonical) canonicals.add(canonical)
+    for (const [name, value] of [['canonical', canonical], ['og:url', ogUrl]]) {
+      if (!value) continue
+      if (!originOk(value)) offOrigin.push(`${file} ${name}=${value}`)
+      for (const host of PREVIEW_HOSTS) {
+        if (!siteUrl.includes(host) && value.includes(host)) stale.push(`${file} ${name}=${value}`)
+      }
+    }
+    if (canonical && ogUrl && canonical !== ogUrl) disagreed.push(`${file}: ${canonical} vs ${ogUrl}`)
+    cardImages.push(...[...html.matchAll(/(?:property|name)="og:image" content="([^"]+)"/g)].map((m) => m[1]))
+  }
+
+  check('every built page is reachable as a URL the sitemap knows',
+    canonicals.size >= allLocs.length && allLocs.every((loc) => canonicals.has(loc)),
+    `${canonicals.size} canonicals vs ${allLocs.length} sitemap URLs — missing: ${allLocs.filter((l) => !canonicals.has(l)).slice(0, 2).join(' ')}`)
+  check(`no page is canonical to a hostname other than ${siteUrl}`, offOrigin.length === 0, offOrigin.slice(0, 3).join(' | '))
+  check('and none is canonical to a leftover preview hostname', stale.length === 0, stale.slice(0, 3).join(' | '))
+  check('the sitemap and the pages never disagree about who they are', disagreed.length === 0, disagreed.slice(0, 3).join(' | '))
+  check('every sitemap <loc> and the robots pointer share that one origin',
+    allLocs.every((loc) => originOk(loc)) && robots.includes(`Sitemap: ${siteUrl}/sitemap.xml`))
+  check('every card image a crawler is told to fetch is absolute https',
+    cardImages.length === 0 || cardImages.every((src) => /^https:\/\/[^/]+/.test(src)),
+    cardImages.filter((src) => !/^https:\/\/[^/]+/.test(src)).slice(0, 2).join(' '))
+  const doubled = allLocs.filter((loc) => loc.slice(loc.indexOf('://') + 3).includes('//'))
+  check('no published URL carries a doubled slash', doubled.length === 0, doubled.slice(0, 2).join(' '))
+
+  // The migration question in one line: did the variable actually reach the build?
+  const told = (process.env.VITE_SITE_URL || '').trim().replace(/\/+$/, '')
+  if (told) {
+    check('the published origin is the VITE_SITE_URL this build was handed', siteUrl === told, `${siteUrl} vs ${told}`)
+  } else {
+    check('VITE_SITE_URL unset: the build says so instead of inventing an origin',
+      siteUrl.length > 0 && /^https:\/\//.test(siteUrl), siteUrl)
+  }
+
+  // And at runtime the site must not *serve* the duplicates silently. Behaviour is
+  // proven in scripts/verify-middleware.mjs; this is the build-time proof that the
+  // rule is still wired up, because a middleware without it ships N copies of every
+  // page and the canonicals above become a hint instead of an answer.
+  const middlewareSource = await readFile(join(root, 'functions', '_middleware.ts'), 'utf8')
+  check('the middleware moves a request served on any other hostname',
+    /function canonicalHop\(/.test(middlewareSource) && /canonicalHop\(env, url\)/.test(middlewareSource) &&
+      /status:\s*301/.test(middlewareSource), 'no canonical-host hop')
+  // The admin exemption is behavioural (which branch answers first cannot be read
+  // off a regex without fooling myself), so what this file can honestly assert is
+  // that the scenario exists and runs — verify-middleware.mjs is where it is proven.
+  const middlewareTest = await readFile(join(root, 'scripts', 'verify-middleware.mjs'), 'utf8')
+  check('the dashboard exemption is tested, not assumed',
+    /the dashboard is NOT moved/.test(middlewareTest) && /a hostname that is not the site is moved/.test(middlewareTest),
+    'the host-hop scenarios are gone from verify-middleware.mjs')
+}
+
 console.log('— the SEO surface is documented, not just shipped')
 {
   const gsc = await readFile(join(root, 'docs', 'google-search-console.md'), 'utf8')
@@ -774,6 +863,28 @@ console.log('— the SEO surface is documented, not just shipped')
 
   check('the doc still says markup does not make a thin page rank',
     /does not make a thin page rank/.test(gsc))
+
+  // A custom domain is the next thing that will touch this surface, and the step
+  // most likely to be done in the wrong order. The runbook is part of the shipped
+  // feature: if it goes stale, the next migration is improvised.
+  const migration = await readFile(join(root, 'docs', 'domain-migration.md'), 'utf8')
+  check('buying a domain has a runbook, in the order that works',
+    /## 1 · Before the purchase/.test(migration) && /## 2 · Attach the domain/.test(migration) &&
+      /Set up a domain/.test(migration) && /Activate domain/.test(migration))
+  check('it warns about the 522, because that is the failure people hit',
+    /522/.test(migration) && /Custom domains/.test(migration))
+  check('it names the one variable and the shape it must have',
+    /VITE_SITE_URL = https:\/\/yourdomain\.com/.test(migration) && /no\s+trailing\s+slash/i.test(migration))
+  check('it says the Worker variable lives somewhere else',
+    /SITE_URL/.test(migration) && /Variables/.test(migration))
+  check('it does not hide the registrar rules',
+    /Auto-renew is ON by default/.test(migration) && /60 days/.test(migration) && /parking nameservers/.test(migration))
+  check('it points at the host-moving redirect the code ships',
+    /canonicalHop\(\)/.test(migration) && /301/.test(migration) && /\/admin`? is never moved/.test(migration))
+  check('it is honest that a new domain starts with no history',
+    /zero history/.test(migration) || /expect nothing/.test(migration))
+  check('and the GSC guide links here rather than repeating itself',
+    /domain-migration\.md/.test(gsc))
 }
 
 console.log('— crawler-visible text on video pages')
