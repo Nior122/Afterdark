@@ -161,7 +161,13 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       if (document.visibilityState === 'visible') void refresh()
     }
     document.addEventListener('visibilitychange', onVisible)
-    const timer = window.setInterval(() => void refresh(), 5 * 60 * 1000)
+    // A slow heartbeat, and only while the tab is in the foreground: a left-open
+    // background tab would otherwise ask the Worker for the mode every five
+    // minutes all night (288 requests/day per tab) for a page nobody is reading.
+    // `onVisible` already catches a switch the moment the visitor returns.
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh()
+    }, 5 * 60 * 1000)
     return () => {
       document.removeEventListener('visibilitychange', onVisible)
       window.clearInterval(timer)

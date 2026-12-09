@@ -330,7 +330,7 @@ midnight UTC, plus 10 ms of CPU per invocation.
 | Static asset requests (JS, CSS, fonts, images, `sitemap.xml`) | **free and unlimited** — *but only when no Function runs for them* | — |
 | Worker requests (`/api/videos`, `/api/settings`, `/view`, the Telegram webhook) | 100,000/day | the feed and the counters start failing; the site falls back to its built-in catalogue |
 | Workers KV reads | 100,000/day | reads fail → video lists come back empty for those requests |
-| Workers KV **writes** | **1,000/day**, and 1 write/second to the same key | view counters stop advancing. Nothing else breaks — every counter write is best-effort |
+| Workers KV **writes** | **1,000 writes to different keys per day**, plus 1 write/second per key | view counters stop advancing. Nothing else breaks — every counter write is best-effort |
 | Pages builds | 500/month, 1 at a time | the auto-rebuild per publish + the nightly backstop get skipped until the month rolls |
 
 ### Why this repo ships a `_routes.json`
@@ -375,12 +375,70 @@ The middleware's own settings read is cached for 60 s
 (`cf: { cacheTtl }`), so it is ~one call per minute, not per visitor. That puts
 the free ceiling around a few tens of thousands of views/day.
 
-The tightest limit is **KV writes**: an accepted view costs three (`views:<id>`,
-the dedupe marker, `vday:<day>`), so the free plan's 1,000/day is reached at
-roughly **330 real views/day**. It degrades quietly — the counters stop, the site
-keeps serving — and the fix is the same as for everything below: the **Workers
-Paid plan, $5/month**, includes 10M requests and unlimited KV reads and writes for
-the whole account, which covers both the Pages Functions and the bot Worker.
+The limit people hit first is **KV writes**, and the exact maths matter:
+[the cap](https://developers.cloudflare.com/kv/platform/limits/) is *1,000 writes
+to **different keys** per day* (plus 1 write/second to the *same* key). An accepted
+view writes three keys — `views:<id>`, `vday:<day>` and the dedupe marker — but the
+first two are the same keys all day, so they cost throttling, not quota. The
+marker is a new key per viewer-session, so the ceiling is about **1,000 distinct
+new viewer-sessions/day**, not 333 views. A viral minute can also push two writes
+to one counter key inside a second, which Cloudflare rejects — that is why every
+counter write in the Worker is wrapped in a best-effort `try`: the number stops,
+the video never does.
+
+Beyond that the fix is one switch: the **Workers Paid plan, $5/month**, includes
+10M requests and unlimited KV reads and writes for the whole account, which covers
+both the Pages Functions and the bot Worker.
+
+### "But nobody is visiting — why are the numbers moving?"
+
+Five things generate requests without a visitor. In the order they usually turn
+out to be the culprit:
+
+1. **A tab you left open.** Until this build the site asked the Worker for the
+   mode every 5 minutes on *every* page (`src/lib/settings.tsx`), and the
+   dashboard re-read the daily counter every 60 seconds while signed in
+   (`src/pages/AdminPage.tsx`) — 288 and 1,440 requests/day respectively, forever,
+   from a background tab nobody was looking at. **Both ticks are now gated on
+   `document.visibilityState`**: a hidden tab is silent, and coming back
+   re-reads immediately, so the numbers are fresh exactly when you are looking.
+   `verify-bundle` has scenarios that fire the captured interval callbacks three
+   times while hidden and assert the request count does not move.
+2. **Reloads and re-watches.** The view POST used to fire once per video *per page
+   load*, and the Worker answered `{ counted: false }` after reading three KV keys.
+   `src/lib/views.ts` now remembers which ids it already reported for the session
+   (`afterdark.viewed.v1`), so a reload or a second watch costs nothing. The
+   recorded view is identical — dedupe was already the Worker's job. If the Worker
+   never answered (offline, or a 5xx), the id is un-remembered so a later load can
+   still count it.
+3. **Bots scanning a public hostname.** `rawclips.pages.dev` and
+   `afterdark-bot.<you>.workers.dev` are guessable, so scanners walk
+   `/wp-login.php`, `/xmlrpc.php`, `/.env`, `/cgi-bin/`, and — once they read the
+   bundle — `/api/admin/videos`. Analytics never shows these as visitors. Each
+   extensionless path still costs a Functions invocation, and each `/api/*` guess a
+   Worker request. Kill them without code: **Security → WAF → rate limiting** on
+   each hostname (e.g. >60 requests from one IP in 60 s → block 10 min), a custom
+   rule for `pathname starts with "/api/admin"` → **Block**, and **Bot Fight
+   Mode** on (it leaves Googlebot and the chat unfetchers alone, which the preview
+   cards and the sitemap need).
+4. **Telegram retrying your webhook.** If the Worker answers non-2xx to an update,
+   Telegram re-delivers it for hours. It looks exactly like traffic. Ask the bot
+   API directly: `GET https://api.telegram.org/bot<TOKEN>/getWebhookInfo` and read
+   `pending_update_count` + `last_error_message`; a wall of `401` on
+   `/telegram/webhook` in the Worker's status-code chart means `WEBHOOK_SECRET`
+   and what Telegram was told no longer match (Part 5).
+5. **A leftover trigger or project.** `worker/wrangler.toml` configures no cron
+   schedule — but a rule added in the dashboard (Worker → Settings → **Triggers**)
+   runs all day by itself, and the account-level request chart adds up *every*
+   Worker and Pages project, including preview deployments and old experiments.
+
+To find out which one you have, in about five minutes and with no code:
+**Workers & Pages → `afterdark-bot` → Analytics/Metrics**, and break the requests
+down **by route** and **by status code**. `/api/settings` at a steady 12/hour = an
+open site tab; `/api/admin/views/daily` at 1/minute = the dashboard; 4xx floods on
+paths that do not exist = scanners; 401/500 concentrated on
+`/telegram/webhook` = retries. Then the Pages project's own **Functions
+invocations** chart tells you whether the `_routes.json` above is doing its job.
 
 ### Set fail-open before you need it
 
@@ -412,6 +470,7 @@ requests still count.
 | New video is missing from `sitemap.xml` | Sitemaps are rebuilt at build time. Press **Rebuild site** in the dashboard (Part 4 GitHub secrets needed) or re-run the deploy workflow |
 | "Too large" when forwarding a video | Telegram bots cannot download files over 20 MB. Compress it, or post a `t.me` link instead |
 | Images/JS stop loading or pages 404 around the same time every day | The daily Functions allowance ran out: Part 10. Set **fail open**, confirm `public/_routes.json` still excludes the asset folders, and check invocations in the project's Metrics |
+| Requests climbing while the site has no visitors | One of the five generators in Part 10 — an open tab (now gated on visibility), repeat view POSTs (now remembered per session), scanners, Telegram webhook retries, or a leftover cron. Route + status-code charts say which |
 | `npm run verify` fails on "every one of the … static files in `dist/` is excluded" | You added a folder under `public/` (or a new asset extension). Add one `exclude` rule to `public/_routes.json` — that is the whole fix |
 
 ---
@@ -426,6 +485,9 @@ requests still count.
 5. `ADMIN_TOKEN` and `WEBHOOK_SECRET` must be different strings.
 6. A new asset folder in `public/` gets an `exclude` rule in
    `public/_routes.json`, or it is billed as a Function invocation (Part 10).
+7. Nothing may poll on a timer that runs in a hidden tab: read
+   `document.visibilityState` inside the callback (Part 10, "nobody is
+   visiting"). A dashboard tab left open overnight is a request generator.
 
 ---
 
