@@ -268,10 +268,81 @@ console.log('— live SEO head for videos published after the last build')
     feed,
     siteUrl: 'https://afterdark.example',
   })
+  // This used to assert that the *body* carried a canonical pointing elsewhere.
+  // That was the weaker answer: a page served on a hostname that is not the site
+  // is a duplicate no matter what its head claims. The middleware now moves the
+  // request instead, so the check follows the move and proves the canonical is
+  // still pinned once the site answers on its own host.
   check(
-    'VITE_SITE_URL pins the canonical even when served from a preview origin',
-    (await custom.text()).includes('href="https://afterdark.example/v/w-fresh-clip/"'),
+    'a hostname that is not the site is moved rather than duplicated',
+    custom.status === 301 && custom.headers.get('location') === 'https://afterdark.example/v/w-fresh-clip/',
+    `${custom.status} -> ${custom.headers.get('location')}`,
   )
+  const onHome = await run('/v/w-fresh-clip/', { settings, missing: ['/v/w-fresh-clip/'], feed, siteUrl: SITE })
+  check(
+    'VITE_SITE_URL pins the canonical when the site answers on its own host',
+    (await onHome.text()).includes(`href="${SITE}/v/w-fresh-clip/"`),
+  )
+}
+
+// -------------------------------------------------- one hostname ----
+console.log('\n— the site answers on exactly one hostname')
+{
+  const settings = { mode: 'public', redirectUrl: 'https://ads.example.com/offer', ads: { enabled: false } }
+  const CANON = 'https://afterdark.example'
+  const moved = (path, opts = {}) => run(path, { settings, siteUrl: CANON, ...opts })
+
+  const home = await moved('/')
+  check('the free preview hostname is moved to the site hostname', home.status === 301, `${home.status}`)
+  check('the move points at the same path on the canonical host', home.headers.get('location') === `${CANON}/`)
+  check('a move is permanent, so signals carry across', (home.headers.get('cache-control') || '').includes('max-age=3600'), home.headers.get('cache-control') || '')
+
+  const deep = await moved('/v/w-hop-clip/?utm=1')
+  check('path and query survive the move', deep.status === 301 && deep.headers.get('location') === `${CANON}/v/w-hop-clip/?utm=1`,
+    deep.headers.get('location') || `${deep.status}`)
+
+  const card = await moved('/v/w-hop-clip/', { ua: 'WhatsApp/2.23.0', accept: '*/*' })
+  check('a preview bot is moved too — the card lives on the canonical URL', card.status === 301, `${card.status}`)
+
+  let fetches = 0
+  globalThis.fetch = async (input) => {
+    fetches += 1
+    return Response.json(settings)
+  }
+  const cheap = await onRequest(context('/v/w-hop-clip/', { siteUrl: CANON }))
+  globalThis.fetch = realFetch
+  check('the move costs no Worker request', cheap.status === 301 && fetches === 0, `${fetches} fetch(es)`)
+
+  const offline = await moved('/v/w-unknown-9/', { missing: ['/v/w-unknown-9/'] })
+  check('an id nobody knows is moved rather than answered 404', offline.status === 301, `${offline.status}`)
+
+  const admin = await moved('/admin')
+  check('the dashboard is NOT moved — it stays reachable on any host', admin.status === 200 && (admin.headers.get('location') || '') === '', `${admin.status}`)
+
+  const api = await run('/api/scrape', { settings, siteUrl: CANON, method: 'POST' })
+  check('only GET/HEAD moves; a POST reaches its function', api.status !== 301, `${api.status}`)
+
+  const same = await run('/', { settings, siteUrl: SITE })
+  check('the canonical host serves the page itself, no hop', same.status === 200, `${same.status}`)
+
+  const unconfigured = await run('/', { settings })
+  check('with VITE_SITE_URL unset nothing moves (preview builds stay usable)', unconfigured.status === 200, `${unconfigured.status}`)
+
+  const subpath = await moved('/x', { siteUrl: `${CANON}/Afterdark` })
+  check('a sub-path deployment is left alone (no path arithmetic invented)', subpath.status !== 301, `${subpath.status}`)
+
+  const junk = await run('/', { settings, siteUrl: 'not a url' })
+  check('a malformed VITE_SITE_URL cannot break the site', junk.status === 200, `${junk.status}`)
+
+  const insecure = await run('/', { settings, siteUrl: 'http://afterdark.example' })
+  check('an http canonical is honoured, not dropped', insecure.status === 301 && insecure.headers.get('location') === 'http://afterdark.example/',
+    insecure.headers.get('location') || `${insecure.status}`)
+
+  const trailing = await run('/', { settings, siteUrl: `${CANON}/` })
+  check('a trailing slash in the variable is not read as a sub-path', trailing.status === 301, `${trailing.status}`)
+
+  const robots = await moved('/robots.txt')
+  check('robots.txt and the sitemap move with the site', robots.status === 301 && robots.headers.get('location') === `${CANON}/robots.txt`)
 }
 
 

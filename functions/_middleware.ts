@@ -159,6 +159,47 @@ function redirectTarget(settings: Settings | null, requestUrl: URL): string {
   }
 }
 
+/**
+ * One hostname is the site. Every other address that answers is a copy of it —
+ * the free `*.pages.dev` hostname a Pages project keeps serving forever, an old
+ * domain, a stray `www`, a preview alias — and the correct answer from a copy is a
+ * permanent redirect to the original.
+ *
+ * Why this is not a nicety: search signals are per-host. When the site moves,
+ * every share, bookmark and index entry left behind on the old hostname is a
+ * duplicate competing with the new one, and a `<link rel=canonical>` alone still
+ * lets the old URLs get crawled and clicked. A 301 is what tells Google the move
+ * happened, and it is the one migration task nobody can do retroactively.
+ *
+ * Deliberately narrow, because a wrong permanent redirect is a loud failure:
+ *  - only when `VITE_SITE_URL` names a host other than the one answering;
+ *  - only for GET/HEAD (a redirect must not swallow a dashboard form);
+ *  - never when the configured origin carries a path — a sub-directory deploy like
+ *    `host/Afterdark` would need path arithmetic this function refuses to guess at;
+ *  - never for `/admin`: the dashboard branch above runs first, because a cached
+ *    permanent redirect on the owner's control panel is exactly the trap that
+ *    branch exists to prevent;
+ *  - cacheable, but for an hour rather than a month, so a change of mind heals.
+ */
+function canonicalHop(env: Env, url: URL): string {
+  const raw = String(env.VITE_SITE_URL || '').trim()
+  if (!raw) return ''
+  let target: URL
+  try {
+    target = new URL(raw)
+  } catch {
+    return ''
+  }
+  if (target.protocol !== 'https:' && target.protocol !== 'http:') return ''
+  if (target.pathname.replace(/\/+$/, '')) return '' // a sub-path deploy: leave it alone
+  if (target.host === url.host) return ''
+  try {
+    return new URL(`${url.pathname}${url.search}`, target).toString()
+  } catch {
+    return ''
+  }
+}
+
 /** A video page whose file was never prerendered still deserves a 200. */
 async function serveVideo(context: Context, url: URL): Promise<Response> {
   const response = await context.next()
@@ -268,6 +309,17 @@ export async function onRequest(context: Context): Promise<Response> {
         },
       })
     }
+  }
+
+  // A request answered on the wrong hostname is a request for a copy of this
+  // site. Move it, before anything else spends a lookup on it — this branch costs
+  // no Worker request at all, which is the point of putting it here.
+  const moved = canonicalHop(env, url)
+  if (moved) {
+    return new Response(null, {
+      status: 301,
+      headers: { Location: moved, 'Cache-Control': 'public, max-age=3600' },
+    })
   }
 
   // A link preview fetch of the in-app route is answered by the video's own

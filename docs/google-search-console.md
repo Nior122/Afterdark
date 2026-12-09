@@ -21,6 +21,12 @@ VITE_SITE_URL = https://nior122.github.io/Afterdark   # GitHub Pages default
 Wrong or unset → the sitemap points somewhere else and Google splits its votes
 between two URLs. This is the single most common self-inflicted ranking bug.
 
+Moving onto a domain you just bought? `docs/domain-migration.md` is the whole
+runbook in the order that works — the Cloudflare Registrar rules, the Custom
+domains screen (do it there, not by hand in DNS, or you get a 522), which of these
+URLs follow the variable automatically and which you have to re-enter, and the
+`301` that retires the old hostname for you.
+
 ## 2 · Verify the site in Search Console
 
 <https://search.google.com/search-console> → **Add property**.

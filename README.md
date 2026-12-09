@@ -84,6 +84,10 @@ troubleshooting table. Submitting to Google Search Console (verification,
 sitemap, automatic rebuilds): [docs/google-search-console.md](docs/google-search-console.md).
 Request limits on the free plan — what a visit actually costs and why the build
 ships `public/_routes.json`: [docs/cloudflare-setup-walkthrough.md](docs/cloudflare-setup-walkthrough.md#part-10--request-limits-what-costs-quota-and-what-is-free).
+Buying a domain and moving the site onto it — the Cloudflare Registrar rules, the
+Pages **Custom domains** screen, the one build variable that decides every canonical,
+and what Google needs afterwards:
+[docs/domain-migration.md](docs/domain-migration.md).
 
 ## Two site modes (one switch)
 
