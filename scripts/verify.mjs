@@ -13,7 +13,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -298,6 +298,103 @@ console.log('— new-video fallback')
   check('fallback shell exists for videos added after the build', shell.length > 0)
   check('fallback shell is noindex', /<meta name="robots" content="noindex/.test(shell))
   check('fallback shell is not in the sitemap', !sitemap.includes('_shell'))
+}
+
+console.log('— Pages Functions quota (public/_routes.json)')
+{
+  // Cloudflare, on Pages Functions routing: "once you add Functions on a Pages
+  // project, all requests by default will invoke your Function. To continue
+  // receiving unlimited free static requests, exclude your project's static
+  // routes by creating a _routes.json file." This project has Functions
+  // (functions/_middleware.ts) and the free Workers allowance is 100,000
+  // requests/day — so without this file every stylesheet, font and thumbnail a
+  // visitor downloads is billed as an invocation. It must sit in the BUILD
+  // OUTPUT, which is why it lives in public/ rather than at the repo root.
+  let routes = null
+  try {
+    routes = JSON.parse(await read('_routes.json'))
+  } catch {
+    routes = null
+  }
+  check('the build output carries _routes.json (Pages looks in dist, not the repo root)', Boolean(routes))
+  const include = routes?.include || []
+  const exclude = routes?.exclude || []
+  const rules = [...include, ...exclude]
+  // Pages wildcard semantics: "*" matches any characters, slashes included.
+  const ruleRx = (rule) =>
+    new RegExp(`^${rule.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`)
+  const excluded = (path) => exclude.some((rule) => ruleRx(rule).test(path))
+
+  check('_routes.json is version 1 and includes "/*"', routes?.version === 1 && include.includes('/*'))
+  check('at least one include rule — Cloudflare rejects the file without one', include.length > 0)
+  check('no more than 100 rules combined', rules.length > 0 && rules.length <= 100, String(rules.length))
+  check('no rule longer than 100 characters', rules.every((rule) => rule.length <= 100),
+    rules.filter((rule) => rule.length > 100).join(' '))
+  check('exclude is not empty (static traffic is the point)', exclude.length > 0)
+
+  // The middleware decides on these paths; a Function MUST run for them or the
+  // redirect switch, the new-video fallback, the unfurl hop and the dashboard's
+  // "never 308" guarantee all silently stop working.
+  for (const path of [
+    '/', '/index.html', '/v/tg-example/', '/v/tg-example', '/v/tg-example/index.html',
+    '/watch/tg-example', '/admin', '/admin/', '/a/deep/extensionless/path', '/unknown-page',
+  ]) {
+    check(`a Function still runs for ${path}`, !excluded(path))
+  }
+
+  // Everything here has an extension or lives in an asset folder: the middleware
+  // already declines to act on it (isNavigation() rejects any path with a file
+  // extension), so skipping the invocation changes the response not at all.
+  for (const path of [
+    '/assets/index-DN0cAgB-.js', '/assets/index-BVH2GLqW.css',
+    '/assets/inter-latin-wght-normal-Dx4kXJAl.woff2', '/thumbnails/clip.jpg',
+    '/avatars/sender.jpg', '/previews/tg-example.jpg', '/favicon.svg', '/favicon.ico',
+    '/robots.txt', '/sitemap.xml', '/404.html', '/site.webmanifest', '/og-cover.jpg',
+    '/apple-touch-icon.png',
+  ]) {
+    check(`${path} is served without a Function`, excluded(path))
+  }
+
+  // The real guard: walk what the build actually emitted, so a new asset folder
+  // cannot be forgotten. HTML pages are deliberately excluded from this — they
+  // are the paths the middleware exists for.
+  {
+    const walk = async (dir, base = '/') => {
+      const found = []
+      for (const entry of await readdir(join(dist, dir), { withFileTypes: true })) {
+        const rel = `${dir}/${entry.name}`
+        if (entry.isDirectory()) found.push(...(await walk(rel, base)))
+        else found.push(rel)
+      }
+      return found
+    }
+    const files = (await walk('')).filter((file) => {
+      const ext = file.slice(file.lastIndexOf('.') + 1)
+      return !['html', ''].includes(ext) && !file.endsWith('_routes.json')
+    })
+    const missed = files.filter((file) => !excluded(file))
+    check(`every one of the ${files.length} static files in dist/ is excluded from Functions`,
+      files.length > 0 && missed.length === 0, missed.slice(0, 6).join(' '))
+  }
+
+  // The file and the middleware must not drift apart: the prefixes the code
+  // short-circuits on are the same ones the routes file keeps out of Functions.
+  {
+    const source = await readFile(join(root, 'functions/_middleware.ts'), 'utf8')
+    const listed = (name) =>
+      [...(((source.replace(/^\s*\/\/.*$/gm, '').match(new RegExp(`const ${name} = [\\s\\S]*?\\]`)) || [''])[0]
+        .matchAll(/'([^']+)'/g)))].map((match) => match[1])
+    const prefixes = listed('EXCLUDED_PREFIXES')
+    const files = listed('EXCLUDED_FILES')
+    const assetDirs = prefixes.filter((prefix) => prefix.endsWith('/') && prefix !== '/api/')
+    const drift = assetDirs.filter((dir) => !exclude.includes(`${dir}*`))
+    check(`every asset prefix in the middleware is excluded too (${assetDirs.join(' ')})`, drift.length === 0, drift.join(' '))
+    // /api/ is NOT excluded on purpose: nothing on Pages answers /api today, and a
+    // functions/api/*.ts added later must be reachable.
+    check('/api/ stays inside Functions for a future Pages endpoint', !exclude.includes('/api/*'))
+    const missingFiles = files.filter((file) => !exclude.includes(file) && !excluded(file))
+    check('the crawler/dashboard files the middleware skips are skipped cheaper', missingFiles.length === 0, missingFiles.join(' '))
+  }
 }
 
 console.log('— deploy stamp (the Worker is pasted into a dashboard, so it needs a marker)')

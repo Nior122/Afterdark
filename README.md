@@ -82,6 +82,8 @@ as much on page-only entries ("links added from the Create dialog are saved in t
 the same steps as the bot guide, but slower, with checkpoints and a
 troubleshooting table. Submitting to Google Search Console (verification,
 sitemap, automatic rebuilds): [docs/google-search-console.md](docs/google-search-console.md).
+Request limits on the free plan — what a visit actually costs and why the build
+ships `public/_routes.json`: [docs/cloudflare-setup-walkthrough.md](docs/cloudflare-setup-walkthrough.md#part-10--request-limits-what-costs-quota-and-what-is-free).
 
 ## Two site modes (one switch)
 
