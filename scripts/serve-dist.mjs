@@ -44,7 +44,16 @@ async function fileAt(path) {
 }
 
 const server = createServer(async (request, response) => {
-  const url = new URL(request.url || '/', 'http://localhost')
+  // A request line that is not a path (`//`, `*`, a proxied absolute form) threw out
+  // of `new URL` and took the whole server down with it — every later request in that
+  // browser tab then hung. Answer it and stay up.
+  let url
+  try {
+    url = new URL(request.url || '/', 'http://localhost')
+  } catch {
+    response.writeHead(400, { 'Content-Type': 'text/plain' }).end('Bad request')
+    return
+  }
   let pathname = decodeURIComponent(url.pathname)
   if (pathname.includes('..')) {
     response.writeHead(400).end('Bad request')

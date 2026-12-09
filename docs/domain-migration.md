@@ -345,6 +345,82 @@ builds keep serving their own host.
   trying to deliver), no mass re-writing of titles at the same time. One change per
   deploy, so when the numbers move you know which change moved them.
 
+## 10 · This site, concretely: `amateurbae.com`
+
+Measured on 2026-12-09 (Verisign RDAP for `.com`, plus a Google DNS-over-HTTPS lookup of
+the delegation — these are facts about the domain, not guesses from this repo):
+
+| what | value | what it means |
+| --- | --- | --- |
+| registered | 2026-12-09T19:45:26Z, expires 2027-12-09 | bought hours ago; the ICANN **60-day transfer lock** runs until ~2027-02-07 |
+| registrar | **NameSilo, LLC** (IANA 1479) | *not* Cloudflare Registrar → §2's "bought it somewhere else" branch is the one that applies |
+| status | `clientTransferProhibited` | the normal registrar lock; harmless while the domain stays put |
+| DNSSEC | `delegationSigned: false` | **off** — no DS record to remove, so the nameserver switch needs no 24-hour wait |
+| nameservers | `ns1.cloudoon.com`, `ns2.cloudoon.net`, `ns3.cloudoon.org` | pointed at a hosting provider's DNS, not Cloudflare and not NameSilo's defaults |
+| resolution | **SERVFAIL** — "name servers did not respond" (49.12.105.164, 158.69.211.95, 57.128.250.247); `www` → REFUSED | the delegated servers are not answering for the zone, so **the domain does not resolve anywhere yet.** No visitor, no crawler, no certificate |
+
+So today the only thing standing between this domain and the site is step 1 below. Do not
+start at Pages — a custom domain added to Pages while DNS is dead sits at *Verifying* and
+confuses the picture.
+
+### The order for this domain
+
+1. **Replace the nameservers at NameSilo.** Log in → **Domain Manager** → tick
+   `amateurbae.com` → **Change Nameservers** (top bar) → **remove the three Cloudoon
+   entries entirely** (leaving them alongside does not work) → paste the **two**
+   nameservers Cloudflare showed you when you ran **Websites → Add a site →
+   `amateurbae.com` → Free plan** → **Submit**. DNSSEC is already off, so nothing else to
+   disable. NameSilo pushes the change immediately; global propagation is officially up to
+   24–48 h, in practice minutes on Cloudflare.
+2. **Wait for the zone to say Active** in Cloudflare (an email arrives). Until then
+   `dig amateurbae.com` still fails and that is normal.
+3. **Pages → `rawclips` → Custom domains → Set up a domain** → `amateurbae.com` → accept
+   the record Cloudflare proposes → **Activate domain**. Then repeat for
+   **`www.amateurbae.com`** — that second hostname is what the middleware turns into a
+   `301` instead of a duplicate site.
+4. **Set the variable on the Pages project** (Settings → Environment variables →
+   Production, plaintext so it shows in the build log):
+   ```
+   VITE_SITE_URL = https://amateurbae.com
+   ```
+   Then redeploy. Every canonical, `og:url`, `<loc>` and the `robots.txt` pointer become
+   `amateurbae.com`, and `rawclips.pages.dev` starts answering `301`.
+5. **Set the Worker's `SITE_URL` variable** (Workers & Pages → `afterdark-bot` →
+   Settings → Variables) to `https://amateurbae.com` too. This one is easy to forget
+   because it lives in a different screen: it is what the player page and the admin's
+   "open in Telegram" links are built from.
+6. **Confirm the other Pages variables survived** (`VITE_TELEGRAM_FEED_URL`,
+   `VITE_DIRECT_MODE`, `VITE_GOOGLE_SITE_VERIFICATION`, `VITE_PREVIEW_LIMIT`,
+   `VITE_VIEWS`) — they live on the project, and §2 keeps you on the same project, so they
+   should. Read the build log: it prints whether the grid thumbs shipped.
+7. **Prove it, from your own machine:**
+   ```bash
+   node scripts/check-domain.mjs https://amateurbae.com --old https://rawclips.pages.dev
+   ```
+   It fetches the live site and reports, with the observed value next to every line: one
+   hostname across canonical/`og:url`/`<loc>`/robots, a video page and a category page that
+   answer 200 and are indexable, the dashboard unmoved and still `noindex`, the card image
+   actually loading, which Worker build the live stamp reports, whether `http` is forced to
+   `https`, whether `www` is a `301` rather than a second copy — and whether
+   `rawclips.pages.dev` finally moves here instead of serving a duplicate.
+8. **Search Console:** add the **Domain** property `amateurbae.com`, verify with the single
+   `TXT` record in Cloudflare DNS, submit `https://amateurbae.com/sitemap.xml`, then URL
+   Inspection on the home page and three video pages. Then §5 step 5 for the Change of
+   Address tool.
+9. **Decide about the GitHub copy.** `https://nior122.github.io/Afterdark/` is a *sub-path*
+   deployment, which is why `src/lib/site.ts` and `scripts/prerender.mjs` still fall back to
+   it: that fallback also sets the asset base path, so pointing it at a domain-root origin
+   would break the GitHub copy's file URLs. Leave it building with its own origin (or
+   disable GitHub Pages in the repository settings and stop the workflow's deploy job) —
+   what you must not do is set `VITE_SITE_URL=https://amateurbae.com` for the GitHub build.
+
+### What a crawler sees in the meantime
+
+Nothing. `amateurbae.com` does not resolve, so it cannot be indexed, cannot be verified in
+Search Console (the DNS `TXT` record will not be readable until Cloudflare is serving the
+zone) and cannot be tested. Meanwhile `rawclips.pages.dev` is the only real copy of the
+site, and every link you have already sent works. There is no urgency beyond step 1.
+
 ## Where the code agrees
 
 * `src/lib/site.ts` — the origin, read once, `import.meta.env.VITE_SITE_URL`.
@@ -354,6 +430,9 @@ builds keep serving their own host.
   `sitemapXml()`, `robotsTxt()`: every published URL, from one origin.
 * `functions/_middleware.ts` — `canonicalHop()` (§4) and the live-head branch that
   uses the same variable for videos published after the last build.
+* `scripts/check-domain.mjs` — `npm run verify:domain -- https://yourdomain.com`: the same
+  questions asked of the *live* host instead of of `dist/`. Not in CI on purpose; it is for
+  the evening you move.
 * `scripts/verify.mjs` — "one hostname" block: the build fails if the URLs it
   publishes disagree with each other, or if a preview hostname survives.
 * `docs/google-search-console.md` — the index-side half of this: verification,
