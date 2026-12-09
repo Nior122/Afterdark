@@ -174,10 +174,23 @@ export default function AdminPage() {
   // bucket is re-read every minute, and the reset countdown moves with it.
   useEffect(() => {
     if (!signedIn) return
+    const tick = () => void admin.dailyViews().then(setDaily).catch(() => {})
+    // Foreground only. This one tick is the loudest thing the site does when no
+    // one is visiting: a dashboard tab left open in the background asked the
+    // Worker once a minute — 1,440 requests and the same number of KV reads per
+    // day, forever. Returning to the tab re-reads immediately instead, so the
+    // card is fresh exactly when it is being looked at.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') tick()
+    }
     const timer = window.setInterval(() => {
-      void admin.dailyViews().then(setDaily).catch(() => {})
+      if (document.visibilityState === 'visible') tick()
     }, 60_000)
-    return () => window.clearInterval(timer)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
   }, [signedIn])
 
   /** Runs an action with the shared busy/error/notice plumbing; true on success. */

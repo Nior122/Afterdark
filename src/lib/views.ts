@@ -3,7 +3,8 @@ import { FEED_ORIGIN } from './settings'
 /**
  * View reporting for the Worker's counter (`POST /api/videos/:id/view`).
  *
- * The page fires once per video id per page load; the Worker dedupes per
+ * The page fires once per video id per BROWSER SESSION (the ids it already
+ * reported are remembered in sessionStorage); the Worker dedupes per
  * browser session using a random id kept in sessionStorage — a reload counts
  * as the same session, a new browser session (or device) counts again, and
  * nothing identifying the visitor is ever stored. Both video pages
@@ -43,9 +44,49 @@ function sessionId(): string {
 /** Ids reported during this page load — guards React StrictMode's double effect. */
 const reported = new Set<string>()
 
+/**
+ * Ids already counted for THIS browser session, kept across page loads.
+ *
+ * The Worker dedupes by session id, so a second POST for the same clip buys
+ * nothing: it is answered `{ counted: false }` after three KV reads. Reloading a
+ * clip, tabbing back to it, or watching twice in one sitting is normal behaviour
+ * and used to be one Worker request each — which is how a "quiet" day still
+ * spends quota. Skipping the request is free money here: the recorded view is
+ * identical either way.
+ */
+const COUNTED_KEY = 'afterdark.viewed.v1'
+const COUNTED_MAX = 50 // one session never becomes a list of thousands
+
+function countedThisSession(id: string): boolean {
+  try {
+    const raw = window.sessionStorage.getItem(COUNTED_KEY)
+    const list: unknown = raw ? JSON.parse(raw) : []
+    return Array.isArray(list) && list.includes(id)
+  } catch {
+    return false // storage blocked or corrupt — fall back to per-page-load only
+  }
+}
+
+function markCounted(id: string, keep: boolean): void {
+  try {
+    const raw = window.sessionStorage.getItem(COUNTED_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : []
+    const list = (Array.isArray(parsed) ? parsed : []).filter((item): item is string => typeof item === 'string')
+    const next = (keep ? [...list, id] : list.filter((item) => item !== id)).slice(-COUNTED_MAX)
+    window.sessionStorage.setItem(COUNTED_KEY, JSON.stringify(next))
+  } catch {
+    /* storage blocked — the in-memory Set still guards this page load */
+  }
+}
+
 export function reportVideoView(id: string): void {
   if (!FEED_ORIGIN || !id || reported.has(id)) return
+  if (countedThisSession(id)) {
+    reported.add(id)
+    return
+  }
   reported.add(id)
+  markCounted(id, true)
   try {
     void fetch(`${FEED_ORIGIN}/api/videos/${encodeURIComponent(id)}/view`, {
       method: 'POST',
@@ -53,9 +94,18 @@ export function reportVideoView(id: string): void {
       body: JSON.stringify({ session: sessionId() }),
       // Survives navigating away right after opening a video.
       keepalive: true,
-    }).catch(() => {
-      /* offline or unknown video (seed catalogue ids) — nothing to do */
     })
+      .then((response) => {
+        // A Worker that refused for a server-side reason must not leave the id
+        // marked: the next page load is allowed to try again. A 404 (a
+        // build-time catalogue id this Worker never heard of) stays marked, so
+        // we stop asking about a video that does not exist here.
+        if (response.status >= 500) markCounted(id, false)
+      })
+      .catch(() => {
+        /* offline or blocked — unmark so a later load in this session can count */
+        markCounted(id, false)
+      })
   } catch {
     /* a browser without fetch would be a different problem entirely */
   }

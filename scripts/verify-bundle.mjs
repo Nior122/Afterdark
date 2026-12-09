@@ -852,6 +852,105 @@ const scenarios = [
       ['video slot outlined', Boolean(window.document.querySelector('[data-ad-preview="video"]'))],
     ],
   },
+  {
+    name: 'a backgrounded tab stops asking the Worker anything',
+    path: '/',
+    accepted: true,
+    fetch: okWorker('public'),
+    expect: (text) => /AfterDark/i.test(text) && !/undefined/.test(text),
+    poke: async (window) => {
+      window.__hidden(true)
+      window.__tick()
+      window.__tick()
+      window.__tick() // 15 simulated minutes of hidden heartbeat
+      await wait(200)
+    },
+    probe: (calls) => [
+      [
+        'three hidden ticks asked for nothing (the mount fetch is the only one)',
+        calls.filter((call) => call.url.includes('/api/settings')).length === 1,
+        String(calls.filter((call) => call.url.includes('/api/settings')).length),
+      ],
+    ],
+  },
+  {
+    name: 'returning to the tab re-reads the settings at once',
+    path: '/',
+    accepted: true,
+    fetch: okWorker('public'),
+    expect: (text) => /AfterDark/i.test(text) && !/undefined/.test(text),
+    poke: async (window) => {
+      window.__hidden(true)
+      window.__tick() // silent
+      await wait(150)
+      window.__hidden(false)
+      window.document.dispatchEvent(new window.Event('visibilitychange'))
+      await wait(250)
+    },
+    probe: (calls) => [
+      [
+        'the mode is refreshed the moment the tab is visible again',
+        calls.filter((call) => call.url.includes('/api/settings')).length >= 2,
+        String(calls.filter((call) => call.url.includes('/api/settings')).length),
+      ],
+    ],
+  },
+  {
+    name: 'a backgrounded dashboard stops polling the daily counter',
+    path: '/admin/',
+    session: { 'afterdark.admin.v1': 'probe-admin-token' },
+    fetch: okWorker('public'),
+    expect: (text) => /dashboard|views|sign/i.test(text),
+    poke: async (window, calls) => {
+      window.__mountDaily = calls.filter((call) => call.url.includes('/api/admin/views/daily')).length
+      window.__hidden(true)
+      window.__tick()
+      window.__tick()
+      window.__tick() // three simulated minutes of an unwatched dashboard
+      await wait(200)
+    },
+    probe: (calls, window) => {
+      const daily = calls.filter((call) => call.url.includes('/api/admin/views/daily')).length
+      return [
+        ['the card is read once on load', window.__mountDaily === 1, String(window.__mountDaily)],
+        [
+          `three hidden ticks polled it ${daily - (window.__mountDaily || 0)} extra times`,
+          daily === window.__mountDaily,
+          `${window.__mountDaily} -> ${daily}`,
+        ],
+      ]
+    },
+  },
+  {
+    name: 'a clip already counted this session is not asked about again',
+    path: '#/watch/tg-leaktest',
+    accepted: true,
+    // The Worker dedupes per session id, so the second POST was pure cost:
+    // one request plus three KV reads for an answer of { counted: false }.
+    session: { 'afterdark.viewed.v1': JSON.stringify(['tg-leaktest']) },
+    fetch: onlyWorker((url) => {
+      if (url.endsWith('/api/settings')) {
+        return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: { ...adsFixture_ } }), { status: 200 }))
+      }
+      if (url.endsWith('/api/videos')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          videos: [{
+            id: 'tg-leaktest', title: 'Caption Only Video', description: 'my private caption',
+            category: 'POV', tags: ['POV'], durationSec: 8, kind: 'telegram',
+            streamUrl: `${origin}/api/videos/tg-leaktest/stream.mp4`,
+            thumbUrl: null, sourceUrl: null, createdAt: Date.now(), updatedAt: null,
+          }],
+        }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    }),
+    expect: (text) => /Caption Only Video/.test(text),
+    probe: (calls) => [
+      ['the page still renders the clip', calls.some((call) => call.url.includes('/api/videos'))],
+      ['no /view request for an id this session already reported',
+        !calls.some((call) => call.method === 'POST' && /\/view$/.test(call.url))],
+    ],
+  },
 ]
 
 let failures = 0
@@ -861,6 +960,24 @@ for (const [index, scenario] of scenarios.entries()) {
   const { window } = dom
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
   window.scrollTo = () => {}
+  // The app's two heartbeat polls (site settings every 5 min, the dashboard's
+  // daily-views card every minute) are the only requests that keep running with
+  // nobody visiting. Their callbacks are captured here so a scenario can fire
+  // them on demand — jsdom's timers would need 5 real minutes — and can flip
+  // `document.visibilityState`, which is what gates them.
+  const ticks = []
+  const realSetInterval = window.setInterval.bind(window)
+  window.setInterval = (fn, ms) => {
+    ticks.push(fn)
+    return realSetInterval(fn, ms)
+  }
+  let hidden = false
+  Object.defineProperty(window.document, 'visibilityState', {
+    configurable: true,
+    get: () => (hidden ? 'hidden' : 'visible'),
+  })
+  window.__hidden = (value) => { hidden = value }
+  window.__tick = () => { for (const fn of ticks) fn() }
   if (scenario.accepted) window.localStorage.setItem('afterdark.age.v1', 'yes')
   for (const [key, value] of Object.entries(scenario.session || {})) window.sessionStorage.setItem(key, value)
 
@@ -889,6 +1006,11 @@ for (const [index, scenario] of scenarios.entries()) {
     await import(`${pathToFileURL(join(assetDir, bundleName)).href}?scenario=${index}`)
     await wait(1800)
 
+    if (scenario.poke) {
+      await scenario.poke(window, apiCalls.slice(callsBefore))
+      await wait(400) // let whatever the poke triggered land in `apiCalls`
+    }
+
     const body = window.document.body
     const text = (body.textContent || '').replace(/\s+/g, ' ').trim()
     // `data-cta` anchors (the owner's Telegram "Watch Full Video" button) are
@@ -905,7 +1027,7 @@ for (const [index, scenario] of scenarios.entries()) {
     }
     // API-call assertions run after the probes; the scenario only sees the
     // requests it caused itself.
-    for (const [label, ok] of scenario.probe?.(apiCalls.slice(callsBefore)) ?? []) {
+    for (const [label, ok] of scenario.probe?.(apiCalls.slice(callsBefore), window) ?? []) {
       if (!ok) problems.push(label)
     }
     if (errors.length) problems.push(`errors: ${errors.slice(0, 2).join(' | ')}`)
