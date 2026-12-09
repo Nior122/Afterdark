@@ -95,8 +95,45 @@ export function normaliseAds(value: unknown): AdConfig {
   return ads
 }
 
-export async function fetchSiteSettings(): Promise<SiteSettings | null> {
+/**
+ * The mode read is one Worker request per page load. Within a browsing session
+ * that is noise — the owner flips a mode a few times a month — so the answer is
+ * kept for SETTINGS_TTL_MS and a load inside the window costs nothing. Every
+ * refresh the provider itself triggers (the visible-tab heartbeat, and the moment
+ * the tab comes back to the foreground) passes `force`, so the page is never
+ * showing a stale mode to someone who is looking at it.
+ */
+const SETTINGS_CACHE_KEY = 'afterdark.settings.v2'
+const SETTINGS_TTL_MS = 10 * 60 * 1000
+
+function readSettingsCache(): SiteSettings | null {
+  try {
+    const raw = window.sessionStorage.getItem(SETTINGS_CACHE_KEY)
+    if (!raw) return null
+    const at = Number(raw.split('|')[0])
+    if (!Number.isFinite(at) || Date.now() - at > SETTINGS_TTL_MS) return null
+    const parsed = JSON.parse(raw.slice(raw.indexOf('|') + 1)) as SiteSettings
+    if (parsed?.mode !== 'public' && parsed?.mode !== 'direct') return null
+    return { ...parsed, ads: normaliseAds(parsed.ads) }
+  } catch {
+    return null
+  }
+}
+
+function writeSettingsCache(settings: SiteSettings): void {
+  try {
+    window.sessionStorage.setItem(SETTINGS_CACHE_KEY, `${Date.now()}|${JSON.stringify(settings)}`)
+  } catch {
+    /* storage blocked or full — the next load asks the Worker as it used to */
+  }
+}
+
+export async function fetchSiteSettings(force = false): Promise<SiteSettings | null> {
   if (!FEED_BASE) return { mode: 'public', redirectUrl: '', ads: { ...EMPTY_ADS } }
+  if (!force) {
+    const cached = readSettingsCache()
+    if (cached) return cached
+  }
   try {
     const response = await fetch(`${FEED_BASE}/api/settings`, { cache: 'no-store' })
     if (!response.ok) return null
@@ -111,11 +148,13 @@ export async function fetchSiteSettings(): Promise<SiteSettings | null> {
     } catch {
       /* storage blocked — the in-memory value is still correct */
     }
-    return {
+    const settings: SiteSettings = {
       mode: data.mode,
       redirectUrl: typeof data.redirectUrl === 'string' ? data.redirectUrl : '',
       ads: normaliseAds(data.ads),
     }
+    writeSettingsCache(settings)
+    return settings
   } catch {
     return null
   }
@@ -142,8 +181,12 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [redirectUrl, setRedirectUrl] = useState('')
   const [ads, setAds] = useState<AdConfig>(() => ({ ...EMPTY_ADS }))
 
-  const refresh = useCallback(async () => {
-    const next = await fetchSiteSettings()
+  // `force` defaults to true because every caller except the first mount is a
+  // deliberate "tell me now" (the heartbeat, the tab becoming visible, a mode
+  // switch the UI just made). The boot read is the one place a fresh answer from
+  // this same tab is the right answer, and the only one allowed to use it.
+  const refresh = useCallback(async (force = true) => {
+    const next = await fetchSiteSettings(force)
     if (next) {
       setMode(next.mode)
       setRedirectUrl(next.redirectUrl)
@@ -155,7 +198,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
-    void refresh()
+    void refresh(false)
     // Pick up a switch made in the bot/dashboard without a hard reload.
     const onVisible = () => {
       if (document.visibilityState === 'visible') void refresh()

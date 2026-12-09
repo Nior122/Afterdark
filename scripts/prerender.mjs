@@ -264,13 +264,34 @@ async function main() {
   // Big preview cards first: the page metadata has to point at the file the
   // build is about to write, and a card that could not be made simply leaves
   // that video on its poster (see scripts/preview-card.mjs for why this exists).
-  const { covers, made, skipped } = await buildPreviewCards({
-    videos,
+  // Every card costs ONE fetch of the Worker's poster, and the build runs on every
+  // publish plus a nightly backstop — so a large catalogue can spend a meaningful
+  // slice of the free Worker allowance with nobody visiting the site. Cap it with
+  // VITE_PREVIEW_LIMIT (repo/Pages variable, 0 or unset = no cap): the NEWEST
+  // clips keep their cards and thumbs, older ones fall back to the Worker thumb
+  // exactly as before, and their pages keep whatever card a previous build made.
+  const CARD_LIMIT = Math.max(0, Number(process.env.VITE_PREVIEW_LIMIT || process.env.PREVIEW_CARD_LIMIT || 0) || 0)
+  const cardVideos = CARD_LIMIT > 0 ? videos.slice(-CARD_LIMIT) : videos
+  const { covers, thumbs, made, skipped } = await buildPreviewCards({
+    videos: cardVideos,
     outDir: join(dist, 'previews'),
+    thumbDir: join(dist, 'thumbs'),
     log: (message) => console.warn(`    ${message}`),
   })
-  if (made) console.log(`✓ composed ${made} preview card(s) (1200×630, or 1000×1000 for vertical clips) for chat and search previews`)
-  else if (skipped) console.warn(`⚠️  no preview cards (${skipped} poster(s) unusable or sharp missing) — video previews keep the source poster`)
+  // Which ids got a small grid thumb. The app reads this once per session BEFORE
+  // it maps the feed, so a listed video's <img> points at the static file (free,
+  // unlimited, never a Worker request) and an unlisted one keeps the Worker's
+  // thumb. Absent or unreadable is a normal state: it means "behave as before".
+  await mkdir(join(dist, 'thumbs'), { recursive: true })
+  await writeFile(join(dist, 'thumbs', 'index.json'), JSON.stringify(thumbs), 'utf8')
+  if (made) {
+    console.log(`✓ composed ${made} preview card(s) (1200×630, or 1000×1000 for vertical clips) + ${thumbs.length} grid thumb(s) — chat previews, and the grid loads without the Worker`)
+  } else if (skipped) {
+    console.warn(`⚠️  no preview cards (${skipped} poster(s) unusable or sharp missing) — video previews keep the source poster`)
+  }
+  if (CARD_LIMIT > 0 && videos.length > cardVideos.length) {
+    console.log(`· cards capped at the newest ${CARD_LIMIT}: ${videos.length - cardVideos.length} older clip(s) keep the Worker thumb`)
+  }
 
   for (const video of videos) {
     const dir = join(dist, 'v', video.id)

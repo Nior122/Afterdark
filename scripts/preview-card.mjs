@@ -41,6 +41,19 @@ export const MAX_BYTES = 220_000
 /** Below this in either edge, chat apps stop drawing the image large. */
 export const MIN_CARD_EDGE = 300
 
+/**
+ * Grid thumb width. A card box is roughly 160-320 CSS px wide, so 320 covers a
+ * 2x display; anything larger is bytes nobody sees.
+ *
+ * Why the build makes these at all: the Worker answers the grid's images today,
+ * which means ONE WORKER REQUEST PER VISIBLE CARD — the single largest request
+ * cost of a page view, and the free plan's 100,000/day is an account-wide
+ * ceiling. A file under /thumbs/ is a Pages static asset instead: free,
+ * unlimited, cached at the edge, and served without touching the Worker.
+ */
+export const THUMB_WIDTH = 320
+export const THUMB_MAX_BYTES = 40_000
+
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._~-]{2,}$/
 
 /** sharp is a native optional dependency — resolve it once, tolerate its absence. */
@@ -95,8 +108,30 @@ export async function composeCard(sharp, bytes) {
 }
 
 /**
- * Writes `dist/previews/<id>.jpg` for every video whose poster can be read and
- * returns `id → { path, width, height }` for the metadata to point at. The path is
+ * One poster → one small grid thumb, from the SAME bytes the card was cut from,
+ * so the Worker is asked for the poster exactly once per video per build no
+ * matter how many files come out of it. Aspect ratio kept (the grid frames the
+ * clip itself), never enlarged, and a second pass at a lower quality when the
+ * first is still heavy. Returns null for anything unreadable — the caller then
+ * leaves that video on the Worker's thumb, which is what happens today.
+ */
+export async function composeThumb(sharp, bytes, { width = THUMB_WIDTH, maxBytes = THUMB_MAX_BYTES } = {}) {
+  if (!bytes || !bytes.length) return null
+  const meta = await sharp(bytes).metadata().catch(() => null)
+  if (!meta || !meta.width) return null
+  const edge = Math.max(64, Math.min(width, meta.width))
+  let out = await sharp(bytes).rotate().resize(edge).jpeg({ quality: 68, progressive: true }).toBuffer()
+  if (out.length > maxBytes) {
+    out = await sharp(bytes).rotate().resize(edge).jpeg({ quality: 52, progressive: true }).toBuffer()
+  }
+  const finalMeta = await sharp(out).metadata().catch(() => null)
+  return { bytes: out, width: finalMeta?.width || edge, height: finalMeta?.height }
+}
+
+/**
+ * Writes `dist/previews/<id>.jpg` (and, when `thumbDir` is given,
+ * `dist/thumbs/<id>.jpg`) for every video whose poster can be read, and returns
+ * `id → { path, width, height }` for the metadata to point at. The path is
  * site-relative on purpose: it follows whatever origin the page is served from.
  *
  * `concurrency` is small because the posters are other people's servers: a build
@@ -111,18 +146,22 @@ export async function buildPreviewCards({
   concurrency = 3,
   timeoutMs = 8_000,
   deadlineMs = 90_000,
+  thumbDir = null,
+  thumbPublicDir = '/thumbs',
   log = () => {},
 } = {}) {
   const covers = new Map()
-  const stats = { made: 0, skipped: 0 }
+  const thumbs = []
+  const stats = { made: 0, skipped: 0, thumbCount: 0 }
   const sharp = sharpLib || (await loadSharp())
   if (!sharp) {
     stats.skipped = videos.length
     log('sharp is not installed — video previews keep using the source poster')
-    return { covers, ...stats }
+    return { covers, thumbs, ...stats }
   }
 
   await mkdir(outDir, { recursive: true })
+  if (thumbDir) await mkdir(thumbDir, { recursive: true })
   const queue = videos.filter((video) => SAFE_ID.test(String(video?.id || '')) && fetchable(video.thumbnail))
   stats.skipped += videos.length - queue.length
 
@@ -156,6 +195,14 @@ export async function buildPreviewCards({
         await writeFile(join(outDir, `${id}.jpg`), card.bytes)
         covers.set(id, { path: `${publicDir}/${id}.jpg`, width: card.width, height: card.height })
         stats.made += 1
+        if (thumbDir) {
+          const thumb = await composeThumb(sharp, bytes)
+          if (thumb) {
+            await writeFile(join(thumbDir, `${id}.jpg`), thumb.bytes)
+            thumbs.push(id)
+            stats.thumbCount += 1
+          }
+        }
       } catch (error) {
         stats.skipped += 1
         log(`preview card skipped for ${id}: ${error && error.message ? error.message : error}`)
@@ -164,5 +211,5 @@ export async function buildPreviewCards({
   }
   await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, queue.length || 1)) }, worker))
   if (timedOut) stats.timedOut = true
-  return { covers, ...stats }
+  return { covers, thumbs, ...stats }
 }
