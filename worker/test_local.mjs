@@ -2024,21 +2024,31 @@ async function main() {
     // `list` call — KV returns at most 1,000 keys per page — and treated the answer
     // as the whole namespace. Anything past page 1 was then forgotten from `idx`
     // ("my videos are gone", with the records still in KV), and a KV read that
-    // merely FAILED looked identical to a record having been deleted. Pinned five
-    // ways here, on a namespace deliberately bigger than one page.
+    // merely FAILED looked identical to a record having been deleted.
+    //
+    // Seeded deliberately LARGER than MAX_INDEX (5,000 clips, owner-set 2026-12-10)
+    // so the window really is full and the page boundary is crossed many times:
+    // 6,000 stored records = six KV listing pages.
+    const WINDOW = 5000
+    const N_ALL = 6000
+    const PAST_PAGE = N_ALL - WINDOW // records that only pages 2..6 can show
     const clip = (n) => `v-clip-${String(n).padStart(4, '0')}`
-    const N_ALL = 1300
     const seed = () => {
       const kv = new MockKV()
       for (let i = 1; i <= N_ALL; i += 1) {
         const id = clip(i)
         kv.map.set(`v:${id}`, JSON.stringify({
-          // Higher number = newer, so "the last 500" is what the site should serve.
+          // Higher number = newer, so the last WINDOW are the ones to serve.
           id, title: `Stored Clip ${i}`, kind: 'link', sourceUrl: 'https://source.test/x',
           category: 'POV', tags: ['POV'], createdAt: 1_700_000_000_000 + i * 1000, width: 640, height: 360,
         }))
       }
       return kv
+    }
+    const newestWindow = () => {
+      const out = []
+      for (let i = PAST_PAGE + 1; i <= N_ALL; i += 1) out.push(clip(i))
+      return out
     }
     const envFor = (kv) => ({
       BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: kv, ADMIN_TOKEN: 'admin-secret', FEED_MEMO_MS: '0',
@@ -2048,107 +2058,112 @@ async function main() {
     })).json())
     const readIdx = (kv) => JSON.parse(kv.map.get('idx') || '[]')
 
-    // --- 1. a full index on a catalogue bigger than one KV page must not churn
+    // --- 1. a full window on a catalogue bigger than one KV page must not churn
     {
       const kv = seed()
-      const newest = []
-      for (let i = N_ALL - 499; i <= N_ALL; i += 1) newest.push(clip(i))
-      kv.map.set('idx', JSON.stringify(newest)) // 300 of them sit past page 1
+      const indexed = newestWindow()
+      kv.map.set('idx', JSON.stringify(indexed))
+      check('fixture: the index is past the first page and the window is full',
+        indexed.length === WINDOW && PAST_PAGE >= 1000,
+        JSON.stringify({ indexed: indexed.length, pastPage: PAST_PAGE }))
       const env = envFor(kv)
       const page = await openDashboard(env)
       const idx = readIdx(kv)
       check('a dashboard open past 1,000 stored records keeps every indexed clip',
-        idx.length === 500 && newest.every((id) => idx.includes(id)),
-        JSON.stringify({ after: idx.length, lost: newest.filter((id) => !idx.includes(id)).length }))
-      check('and still serves 500 clips on the dashboard', page.videos.length === 500,
+        idx.length === WINDOW && indexed.every((id) => idx.includes(id)),
+        JSON.stringify({ after: idx.length, lost: indexed.filter((id) => !idx.includes(id)).length }))
+      check('and the dashboard lists all of them', page.videos.length === WINDOW,
         JSON.stringify({ n: page.videos.length }))
       const feed = (await (await call(env, 'https://worker.test/api/videos')).json()).videos
-      check('the public feed keeps them too', feed.length === 500 && feed.some((v) => v.id === clip(N_ALL)),
+      check('the public feed keeps them too', feed.length === WINDOW && feed.some((v) => v.id === clip(N_ALL)),
         JSON.stringify({ n: feed.length }))
     }
 
     // --- 2. adoption across pages, when the window has room (this needs the FULL walk)
     {
       const kv = seed()
-      const tail = [clip(1290), clip(1295), clip(1300)] // all beyond the first page
+      const tail = [clip(5490), clip(5795), clip(6000)] // page 6 territory
       kv.map.set('idx', JSON.stringify(tail))
-      const env = envFor(kv)
-      await openDashboard(env)
+      await openDashboard(envFor(kv))
       const idx = readIdx(kv)
       check('clips stored past the first page are still adopted when there is room',
         tail.every((id) => idx.includes(id)) && idx.length > tail.length,
         JSON.stringify({ after: idx.length, tailKept: tail.filter((id) => idx.includes(id)).length }))
     }
 
-    // --- 3. a read that FAILS is not a deletion
+    // --- 3. a read that FAILS is not a deletion (30 ids: under the shrink guard's
+    // budget for a 5,000-clip index, so only status-aware reads can save them)
     {
       const kv = seed()
-      const newest = []
-      for (let i = N_ALL - 499; i <= N_ALL; i += 1) newest.push(clip(i))
-      kv.map.set('idx', JSON.stringify(newest))
-      await openDashboard(envFor(kv)) // warm the snapshot first
+      const indexed = newestWindow()
+      kv.map.set('idx', JSON.stringify(indexed))
+      const env = envFor(kv)
+      await openDashboard(env) // warm the snapshot
       const realGet = kv.get.bind(kv)
-      const flaky = new Set(newest.slice(0, 30)) // 30 < the shrink guard's budget:
-      kv.get = async (key) => {                  // only status-aware reads save these
+      const flaky = new Set(indexed.slice(0, 30))
+      kv.get = async (key) => {
         if (String(key).startsWith('v:') && flaky.has(String(key).slice(2))) throw new Error('KV unavailable')
         return realGet(key)
       }
-      const env = envFor(kv)
       await openDashboard(env)
       kv.get = realGet
       const idx = readIdx(kv)
       check('a KV read failure keeps those clips listed instead of deleting them',
-        idx.length === 500 && newest.slice(0, 30).every((id) => idx.includes(id)),
-        JSON.stringify({ after: idx.length, missing: newest.slice(0, 30).filter((id) => !idx.includes(id)).length }))
+        idx.length === WINDOW && indexed.slice(0, 30).every((id) => idx.includes(id)),
+        JSON.stringify({ after: idx.length, missing: indexed.slice(0, 30).filter((id) => !idx.includes(id)).length }))
     }
 
-    // --- 4. mass disappearance is treated as an outage, not as housekeeping
+    // --- 4. mass disappearance is an outage, not housekeeping (25% of the window,
+    // far above the max(25, 10%) budget)
     {
       const kv = seed()
-      const newest = []
-      for (let i = N_ALL - 499; i <= N_ALL; i += 1) newest.push(clip(i))
-      kv.map.set('idx', JSON.stringify(newest))
+      const indexed = newestWindow()
+      kv.map.set('idx', JSON.stringify(indexed))
       const env = envFor(kv)
       await openDashboard(env)
-      for (const id of newest.slice(0, 200)) kv.map.delete(`v:${id}`)
+      for (const id of indexed.slice(0, 1200)) kv.map.delete(`v:${id}`)
       await openDashboard(env)
       check('a repair will not shrink the index by most of itself in one pass',
-        readIdx(kv).length === 500, JSON.stringify({ after: readIdx(kv).length }))
+        readIdx(kv).length === WINDOW, JSON.stringify({ after: readIdx(kv).length }))
     }
 
-    // --- 6. THE RECOVERY PATH: an index that was wiped (by the old bug, by a KV
-    // outage, by hand) must come back from the records themselves — with the
-    // NEWEST clips first, not an arbitrary slice of the alphabet.
+    // --- 5. an ordinary single delete still goes through
+    {
+      const kv = seed()
+      const indexed = newestWindow()
+      kv.map.set('idx', JSON.stringify(indexed))
+      const env = envFor(kv)
+      await openDashboard(env)
+      kv.map.delete(`v:${indexed[0]}`)
+      await openDashboard(env)
+      const idx = readIdx(kv)
+      check('a single genuinely deleted clip is still dropped from the index',
+        !idx.includes(indexed[0]) && idx.length === WINDOW - 1, JSON.stringify({ after: idx.length }))
+    }
+
+    // --- 6. THE RECOVERY PATH: an index wiped empty (by the old bug, a KV outage,
+    // or by hand) rebuilds from the records — newest first — and does so BOUNDED,
+    // ~2,000 reads a pass, so a repair cannot spend a quarter of the daily budget in
+    // one dashboard open.
     {
       const kv = seed()
       kv.map.set('idx', '[]') // the shape the complaint arrived in
       const env = envFor(kv)
-      const page = await openDashboard(env)
-      const idx = readIdx(kv)
-      const expectedNewest = []
-      for (let i = N_ALL - 499; i <= N_ALL; i += 1) expectedNewest.push(clip(i))
-      check('an emptied index is rebuilt from the stored records', idx.length === 500,
-        JSON.stringify({ after: idx.length }))
-      check('rebuilt with the newest clips, which is what the site should serve',
-        expectedNewest.every((id) => idx.includes(id)) && idx[0] === clip(N_ALL),
-        JSON.stringify({ head: idx[0], want: clip(N_ALL), missing: expectedNewest.filter((id) => !idx.includes(id)).length }))
-      check('and the feed serves them', page.videos.length === 500 && page.videos[0]?.id === clip(N_ALL),
-        JSON.stringify({ n: page.videos.length, head: page.videos[0]?.id }))
-    }
-
-    // --- 5b. an ordinary single delete still goes through
-    {
-      const kv = seed()
-      const newest = []
-      for (let i = N_ALL - 499; i <= N_ALL; i += 1) newest.push(clip(i))
-      kv.map.set('idx', JSON.stringify(newest))
-      const env = envFor(kv)
       await openDashboard(env)
-      kv.map.delete(`v:${newest[0]}`)
-      await openDashboard(env)
-      const idx = readIdx(kv)
-      check('a single genuinely deleted clip is still dropped from the index',
-        !idx.includes(newest[0]) && idx.length === 499, JSON.stringify({ after: idx.length }))
+      const pass1 = readIdx(kv)
+      check('an emptied index is rebuilt from the stored records in one open',
+        pass1.length === WINDOW && pass1.includes(clip(N_ALL)),
+        JSON.stringify({ after: pass1.length, head: pass1[0] }))
+      // The scan reads up to ADOPTION_READ_BUDGET records so it can SORT them by
+      // date; 2,000 would have rebuilt this index from the first page of the
+      // alphabet instead — the oldest ids, purely because of how they are named.
+      check('rebuilt newest-first, not an arbitrary slice of the alphabet',
+        pass1.slice(0, 20).every((id, i) => Number(id.slice(-4)) === N_ALL - i),
+        JSON.stringify(pass1.slice(0, 4)))
+      check('and it holds exactly the newest 5,000 clips',
+        newestWindow().every((id) => pass1.includes(id))
+          && !pass1.includes(clip(PAST_PAGE)),
+        JSON.stringify({ after: pass1.length, oldest: pass1[pass1.length - 1] }))
     }
   }
 

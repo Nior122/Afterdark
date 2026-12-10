@@ -490,8 +490,10 @@ this is recoverable. Four rules now hold it in place, each pinned by a test:
 
 Adoption is also capped by the served window: when `idx` already holds `MAX_INDEX`
 clips, the pass does **not** drag in other stored records, because adopting them means
-evicting live ones. (An earlier cut of this code did exactly that and lost 500 clips
-at once — there is a test for it now.) When the index *is* short, adoption sorts what
+evicting live ones. (An earlier cut of this code did exactly that and lost a whole
+window of clips at once — there is a test for it now.) The scan is capped at
+`ADOPTION_READ_BUDGET = 10_000` record reads per pass: enough to rebuild a full 5,000-clip window
+in one open, while keeping a repair under a tenth of the daily read ceiling. When the index *is* short, adoption sorts what
 it finds by `createdAt` **newest first**, so a rebuilt catalogue comes back as the
 clips you posted last, in the order the site has always served them.
 
@@ -501,11 +503,37 @@ re-paste the Worker (build `2026-12-10.3` or newer) and open `/admin/` once — 
 rebuilds `idx` from the `v:` records. Do **not** use bulk delete in the dashboard while
 diagnosing: that is the one action which removes the records themselves.
 
-The same section also carries the window itself: **`MAX_INDEX = 500`** is how many
-clips the site lists at all. Everything you publish is kept in KV; only the newest 500
-are served, and a new publish quietly evicts the oldest. Raising it costs feed size
-(~600 bytes per clip on every page), not KV operations — with the snapshot, reading the
-whole window is one operation either way.
+### The window: `MAX_INDEX = 5000`
+
+`idx` holds at most **5,000** ids. Everything you publish stays in KV as its own `v:<id>` record;
+the window is what the site *lists*, and a new publish quietly evicts the oldest entry. It was raised
+from 500 on 2026-12-10 at the owner's request — a deliberate trade, because a cap that silently
+hides published clips is worse than one that is too big:
+
+| what it costs | how much |
+| --- | --- |
+| KV operations | **nothing extra** — the whole window is one `snap:v1` read |
+| Snapshot size | ~1.2 KB per record; `SNAP_MAX_BYTES = 20 MB` covers 5,000 clips, so the cache does not quietly switch off (at the old 3 MB ceiling it would have, right when it mattered) |
+| Feed weight | ~600 bytes per clip: a full window is ~3 MB of JSON per page load, memoized 60 s per instance and served `max-age=60`. At 256 clips it is a few hundred KB |
+| The browser | `/browse/<category>` renders every clip it is given, so a few thousand cards is real DOM weight (images are `loading="lazy"`). If that ever hurts, cap the *grid*, not the index: the sitemap and the dashboard want the whole catalogue |
+
+### "My videos are gone" — three checks, in this order
+
+The list and the data are different keys, so a missing list is not lost footage. Run these before
+touching anything in the dashboard:
+
+1. `https://<your-worker>/api/videos` — does the **Worker** still list your clips? If it does,
+   the Worker is fine and the problem is the site's build (check 3).
+2. Cloudflare — **Storage & Databases — Workers KV** — your namespace — browse the keys:
+   count the `v:` keys, then read `idx`. Records present while `idx` is empty or short is the failure
+   this section describes — re-paste the Worker (build `2026-12-10.4` or newer) and open `/admin/`
+   once, which rebuilds `idx` from the records, newest first. **Do not bulk-delete to "clear"
+   anything**: that is the one action which really removes records.
+3. Cloudflare — **Workers & Pages — your Pages project — Settings — Environment variables**
+   — is `VITE_TELEGRAM_FEED_URL` set for **Production**, pointing at that same Worker? If it is
+   missing, or points at a different Worker/namespace, the site was *built* without your feed: the
+   catalogue falls back to sample content and `sitemap.xml` lists only the built-in seed clips. The
+   tell-tale is counting the `/v/` URLs in `sitemap.xml` — 13 means the build never saw the Worker.
 
 ### "But nobody is visiting — why are the numbers moving?"
 
