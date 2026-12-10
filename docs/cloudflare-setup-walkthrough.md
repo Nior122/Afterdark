@@ -465,6 +465,48 @@ Beyond that the fix is one switch: the **Workers Paid plan, $5/month**, includes
 10M requests and unlimited KV reads and writes for the whole account, which covers
 both the Pages Functions and the bot Worker.
 
+### The repair pass may never trust one page of a listing
+
+KV answers a listing with **at most 1,000 keys per call** and flags the rest with
+`list_complete: false` + a `cursor`. The Worker has a self-heal pass whose job is to
+notice a clip that was stored but never made it into the index (`idx`) — and the
+version that shipped as build `2026-12-10.2` asked for that listing **once**, treated
+page 1 as the whole namespace, and then assumed anything it did not mention had been
+deleted.
+
+What that meant in practice, on a catalogue bigger than ~1,000 stored records: the
+first dashboard open rewrote `idx` from a partial view, clips fell out of every list
+on the site, and the same happened if a KV read merely failed, because `readVideo`
+answers `null` both for *"no such record"* and for *"KV would not tell me"*. The
+records themselves were never touched — only the index that lists them, which is why
+this is recoverable. Four rules now hold it in place, each pinned by a test:
+
+| rule | where |
+| --- | --- |
+| walk **every** page of the `v:` listing (`listVideoKeys`, up to 40 pages) and remember whether the walk finished | `worker/worker.js` |
+| a partial listing may **add**, never delete — forgetting a record requires a complete walk | the `complete` flag in `reconcileIndex` |
+| a read that **errors** keeps the id in the index; only a proven-missing record is dropped | `readVideoStatus` |
+| one pass may not shrink `idx` by more than `max(25, 10%)` — a mass disappearance is treated as an outage, not as housekeeping | `indexShrinkAllowed` |
+
+Adoption is also capped by the served window: when `idx` already holds `MAX_INDEX`
+clips, the pass does **not** drag in other stored records, because adopting them means
+evicting live ones. (An earlier cut of this code did exactly that and lost 500 clips
+at once — there is a test for it now.) When the index *is* short, adoption sorts what
+it finds by `createdAt` **newest first**, so a rebuilt catalogue comes back as the
+clips you posted last, in the order the site has always served them.
+
+**If clips ever vanish from the site**, the records are almost certainly still there.
+Open `https://<your-worker>/api/videos`: if it answers a shorter list than you expect,
+re-paste the Worker (build `2026-12-10.3` or newer) and open `/admin/` once — that
+rebuilds `idx` from the `v:` records. Do **not** use bulk delete in the dashboard while
+diagnosing: that is the one action which removes the records themselves.
+
+The same section also carries the window itself: **`MAX_INDEX = 500`** is how many
+clips the site lists at all. Everything you publish is kept in KV; only the newest 500
+are served, and a new publish quietly evicts the oldest. Raising it costs feed size
+(~600 bytes per clip on every page), not KV operations — with the snapshot, reading the
+whole window is one operation either way.
+
 ### "But nobody is visiting — why are the numbers moving?"
 
 Seven things generate requests without a visitor. In the order they usually turn

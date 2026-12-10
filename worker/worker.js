@@ -128,7 +128,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-10.2'
+const WORKER_BUILD = '2026-12-10.3'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -160,6 +160,17 @@ async function writeVideoRecord(env, id, record) {
     record && record.tooLarge ? { expirationTtl: OVERSIZE_KEEP_SECONDS } : undefined,
   )
 }
+/**
+ * How many clips the index — and therefore every list the site builds — carries.
+ * Records beyond it stay in KV untouched and unlisted; a new publish evicts the
+ * oldest, so the window is always the newest clips.
+ *
+ * This is a feed-SIZE ceiling, not a KV one: with the catalogue snapshot the whole
+ * window costs the same ONE read whether it holds 500 ids or 5,000. Raising it
+ * means every page of the site carries more JSON (roughly 600 bytes per clip in
+ * `/api/videos`), which is what keeps it modest. It is also why the repair pass
+ * must not "adopt" stored-but-unindexed records when the window is already full.
+ */
 const MAX_INDEX = 500
 const FILE_PATH_TTL_MS = 50 * 60 * 1000 // Telegram file paths last >= 1 hour
 
@@ -4486,89 +4497,217 @@ async function pushIndex(env, id) {
  * re-lists a video the bot said it posted; records intentionally deleted
  * are never resurrected (their `v:` key is gone).
  */
+/* ------------------------- safe index repair helpers ------------------------
+ *
+ * Added after the snapshot shipped, because the snapshot made an OLD read of KV
+ * suddenly load-bearing: the heal pass asked for the list of stored records with
+ * ONE `list({ prefix: 'v:', limit: 1000 })` call and treated the answer as the
+ * whole namespace. Cloudflare returns at most 1,000 keys per call — a catalogue
+ * bigger than that has a tail the first page never shows, and a pass that deletes
+ * "anything not in the listing" then removes that tail from the index, on every
+ * dashboard open, permanently. A KV read that FAILS looks exactly like a record
+ * that was deleted, for the same reason: `readVideo` swallows the error.
+ *
+ * So a repair may only forget a record it can positively prove is gone, and it may
+ * never shrink the index by most of itself in one pass, whatever the cause.
+ */
+
+/**
+ * Walk EVERY page of the `v:` listing. `complete: false` means "this is a partial
+ * view" — which must never be used to decide that a record is gone.
+ * KV caps a page at 1,000 keys and signals the rest with `list_complete` + `cursor`.
+ */
+/** How far one repair pass will read looking for unindexed records (see below). */
+const ADOPTION_READ_BUDGET = 2000
+
+async function listVideoKeys(env, { maxKeys = 25_000 } = {}) {
+  const ids = []
+  const seen = new Set()
+  let cursor
+  let complete = false
+  for (let page = 0; page < 40; page += 1) {
+    const res = await env.VIDEOS.list({ prefix: 'v:', limit: 1000, ...(cursor ? { cursor } : {}) })
+    for (const key of res?.keys || []) {
+      const id = String(key?.name || '').replace(/^v:/, '')
+      if (id && /^[A-Za-z0-9_-]+$/.test(id) && !seen.has(id)) {
+        seen.add(id)
+        ids.push(id)
+      }
+    }
+    if (res?.list_complete === true) {
+      complete = true
+      break
+    }
+    cursor = res?.cursor
+    if (!cursor) break // no way forward: everything we have is a partial view
+    if (ids.length >= maxKeys) {
+      complete = false
+      break
+    }
+  }
+  return { ids, complete }
+}
+
+/**
+ * `readVideo` answers `null` for BOTH "no such record" and "KV would not tell me",
+ * and only the first one justifies forgetting an id. Status instead of null.
+ * (A value that will not parse is an `error`, not a `missing`: a half-written record
+ * stays in the index so a later pass can see it again.)
+ */
+async function readVideoStatus(env, id) {
+  try {
+    const raw = await env.VIDEOS.get(`v:${id}`)
+    if (!raw) return { state: 'missing' }
+    return { state: 'ok', record: JSON.parse(raw) }
+  } catch {
+    return { state: 'error' }
+  }
+}
+
+/**
+ * The last line of defence. Every way this could ever trip — a truncated listing,
+ * an outage returning errors, an id regex that stopped matching, a half-written
+ * `idx` — is a bug or a bad day, not the owner deleting a third of the catalogue
+ * between two dashboard opens. Refusing the write keeps the site UP with the list
+ * it already had, which is the only failure mode a visitor cannot see.
+ */
+function indexShrinkAllowed(before, after) {
+  const removed = before.length - after.length
+  if (removed <= 0) return true
+  return removed <= Math.max(25, Math.ceil(before.length * 0.1))
+}
+
 async function reconcileIndex(env, snap = null) {
   if (typeof env.VIDEOS.list !== 'function') return 0
   let added = 0
   try {
+    // One listing, fully walked. `complete` decides whether it may be used to
+    // DELETE anything, and only ever to delete something it positively proves.
+    const { ids: stored, complete } = await listVideoKeys(env)
+    const keys = new Set(stored)
+
     if (snap) {
-      const [ids, listed] = await Promise.all([
-        readIndex(env),
-        env.VIDEOS.list({ prefix: 'v:', limit: 1000 }),
-      ])
-      const indexed = new Set(ids)
-      const keys = new Set()
-      for (const key of listed?.keys || []) {
-        const id = String(key?.name || '').replace(/^v:/, '')
-        if (id && /^[A-Za-z0-9_-]+$/.test(id)) keys.add(id)
-      }
+      const ids = await readIndex(env)
       const byId = snap.byId
+      const indexed = new Set(ids)
+      // Records the snapshot holds that are no longer in storage. Only from a
+      // complete listing: the page-1-only version of this line is what emptied
+      // catalogues larger than 1,000 clips.
       let changed = false
-      for (const id of Object.keys(byId)) {
-        // gone from storage (deleted by the bot, expired, removed by hand)
-        if (!keys.has(id)) { delete byId[id]; changed = true }
+      if (complete) {
+        for (const id of Object.keys(byId)) {
+          if (!keys.has(id)) { delete byId[id]; changed = true }
+        }
       }
+      // Indexed, in storage, not cached yet: read it once and keep it.
+      const keep = new Set()
       for (const id of ids) {
-        if (byId[id] || !keys.has(id)) continue
-        const record = await readVideo(env, id)
-        if (record && !record.tooLarge) { byId[id] = record; changed = true; continue }
-        // an oversized note is not content: same sweep the full pass runs
-        if (record?.tooLarge) { await env.VIDEOS.delete(`v:${id}`); changed = true; continue }
-        if (!record) changed = true
+        if (byId[id]) continue
+        if (complete && !keys.has(id)) continue // proven gone: let it fall out
+        const { state, record } = await readVideoStatus(env, id)
+        if (state === 'ok' && record && !record.tooLarge) { byId[id] = record; changed = true; continue }
+        if (state === 'ok' && record?.tooLarge) { await env.VIDEOS.delete(`v:${id}`); changed = true; continue }
+        if (state === 'missing') { changed = true; continue }
+        keep.add(id) // state === 'error': keep it listed, retry on the next open
       }
-      for (const id of keys) {
-        if (indexed.has(id) || byId[id]) continue
-        const record = await readVideo(env, id)
-        // A fresh oversize note stays unindexed, exactly as before.
-        if (record && !record.tooLarge) { byId[id] = record; added += 1; changed = true }
+      // In storage, never indexed: the "posted but nowhere" case this exists for.
+      //
+      // ONLY when the served window has room. A catalogue larger than MAX_INDEX
+      // always has hundreds of stored-but-unindexed records — that is what the cap
+      // means — and adopting them is a rewrite of the index, not a repair: the pass
+      // would evict live clips to make room for an arbitrary lexicographic slice.
+      // (That is exactly how a merged version of this code lost 500 clips at once.)
+      // A genuinely new publish reaches the index through pushIndex, newest-first,
+      // so nothing depends on this scan when the window is full.
+      const candidates = []
+      const room = Math.max(0, MAX_INDEX - ids.length)
+      if (room > 0) {
+        let reads = 0
+        for (const id of stored) {
+          if (reads >= ADOPTION_READ_BUDGET) break
+          if (indexed.has(id) || byId[id]) continue
+          reads += 1
+          const { state, record } = await readVideoStatus(env, id)
+          if (state === 'error') continue // unknown: retry next time, do not adopt
+          // A fresh oversize note stays unindexed, exactly as before.
+          if (state === 'ok' && record && !record.tooLarge) {
+            candidates.push({ id, at: Number(record.createdAt) || 0, record })
+          }
+        }
+      }
+      // Newest first, so a rebuilt index comes back with the clips the owner posted
+      // last instead of an arbitrary slice of the alphabet.
+      candidates.sort((a, b) => b.at - a.at)
+      const adopted = candidates.slice(0, room)
+      for (const candidate of adopted) {
+        byId[candidate.id] = candidate.record
+        added += 1
+        changed = true
       }
       const healed = []
-      for (const id of ids) if (byId[id] && !healed.includes(id)) healed.push(id)
-      for (const id of keys) {
-        if (indexed.has(id) || !byId[id]) continue
-        healed.unshift(id)
-        if (!added) added += 0
+      for (const id of ids) if (byId[id] || keep.has(id)) healed.push(id)
+      const next = adopted.map((candidate) => candidate.id).concat(healed).slice(0, MAX_INDEX)
+      const wouldChange = next.length !== ids.length || next.some((id, index) => id !== ids[index])
+      if (wouldChange && !indexShrinkAllowed(ids, next)) {
+        // Refuse the rewrite; the snapshot keeps what it had already learned.
+        if (changed) await writeSnapshot(env, snap.ids, byId)
+        return added
       }
-      const next = healed.slice(0, MAX_INDEX)
-      if (added || changed || next.length !== ids.length || next.some((id, index) => id !== ids[index])) {
-        await env.VIDEOS.put('idx', JSON.stringify(next))
-        snap.ids = next
-        await writeSnapshot(env, next, byId)
+      if (added || changed || wouldChange) {
+        if (wouldChange) await env.VIDEOS.put('idx', JSON.stringify(next))
+        snap.ids = wouldChange ? next : ids
+        await writeSnapshot(env, snap.ids, byId)
       } else {
-        snap.ids = next
+        snap.ids = ids
       }
       return added
     }
 
+    // ---- cold / no snapshot: the original pass, with the same two protections.
     const ids = await readIndex(env)
     const living = []
+    const retry = new Set()
     for (const id of ids) {
-      const record = await readVideo(env, id)
-      // A copy too large for the bot to ever stream is a note, not content:
-      // drop it from the index and delete it — records saved before the
-      // 5-minute auto-expiry existed get swept here on the next dashboard open.
-      if (record?.tooLarge) {
-        await env.VIDEOS.delete(`v:${id}`)
-        continue
-      }
-      if (record) living.push(id)
+      const { state, record } = await readVideoStatus(env, id)
+      // A copy too large for the bot to ever stream is a note, not content: drop
+      // it from the index and delete it — records saved before the 5-minute
+      // auto-expiry existed get swept here on the next dashboard open.
+      if (state === 'ok' && record?.tooLarge) { await env.VIDEOS.delete(`v:${id}`); continue }
+      if (state === 'ok' && record) { living.push(id); continue }
+      if (state === 'missing') continue
+      living.push(id) // error: keep the id, it may well be fine
+      retry.add(id)
     }
     const seen = new Set(living)
-    const listed = await env.VIDEOS.list({ prefix: 'v:', limit: 1000 })
-    for (const key of listed?.keys || []) {
-      const id = String(key?.name || '').replace(/^v:/, '')
-      if (!id || seen.has(id) || !/^[A-Za-z0-9_-]+$/.test(id)) continue
-      const record = await readVideo(env, id)
-      // A fresh oversize note (inside its 5-minute window) is deliberately
-      // unindexed — healing must not pull it back into the catalogue.
-      if (record && !record.tooLarge) {
-        living.unshift(id)
-        seen.add(id)
-        added += 1
+    const found = []
+    const room2 = Math.max(0, MAX_INDEX - living.length) // see the note above: never
+    if (room2 > 0) {                                   // churn a full index
+      let reads2 = 0
+      for (const id of stored) {
+        if (reads2 >= ADOPTION_READ_BUDGET) break
+        if (seen.has(id)) continue
+        reads2 += 1
+        const { state, record } = await readVideoStatus(env, id)
+        if (state === 'error') continue
+        // A fresh oversize note (inside its 5-minute window) is deliberately
+        // unindexed — healing must not pull it back into the catalogue.
+        if (state === 'ok' && record && !record.tooLarge) found.push({ id, at: Number(record.createdAt) || 0 })
       }
     }
-    if (added || living.length !== ids.length) {
-      await env.VIDEOS.put('idx', JSON.stringify(living.slice(0, MAX_INDEX)))
+    found.sort((a, b) => b.at - a.at)
+    for (const candidate of found.slice(0, room2)) {
+      living.unshift(candidate.id)
+      seen.add(candidate.id)
+      added += 1
     }
+    const next = living.slice(0, MAX_INDEX)
+    // Deleting a clip through the dashboard or the bot removes its `v:` key, so a
+    // pass that finds most of the index missing is an outage, not housekeeping.
+    if ((added || living.length !== ids.length) && !indexShrinkAllowed(ids, next)) return added
+    if (added || living.length !== ids.length) {
+      await env.VIDEOS.put('idx', JSON.stringify(next))
+    }
+    void retry // retried on the next open, by staying in the index
   } catch {
     /* a failed listing just means "keep the index as is" */
   }
