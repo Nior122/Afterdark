@@ -390,6 +390,87 @@ async function run() {
     imgs.map((el) => el.className).join(' | ').slice(0, 200),
   )
   check('dashboard drafts tab: draft duration shown', /1:01/.test(dom.window.document.body.textContent), '')
+
+  // — the caption backlog. Twenty-eight clips sharing the title `Telegram video` is
+  //   why a sitemap full of "Discovered – currently not indexed" happens, and the
+  //   only fix is a person renaming them, so the dashboard has to say WHICH ones.
+  //   Rule lives in src/lib/captions.ts; these scenarios prove the list works.
+  {
+    const captionRow = (id, title, extra = {}) => ({
+      id, title, category: 'Amateur', tags: [], durationSec: 42, kind: 'telegram', views: 0,
+      sourceUrl: null, streamUrl: null, thumbUrl: null, site: 't.me',
+      createdAt: Date.UTC(2026, 10, 14), updatedAt: null, description: '', ...extra,
+    })
+    const CLEAN = 'Isabella Clark meets a younger man for a date arranged online'
+    adminVideos = [
+      captionRow('c-dup-1', 'Telegram video'),
+      captionRow('c-dup-2', 'telegram   VIDEO'),          // same string once normalised
+      captionRow('c-img', 'IMG 5365', { description: 'A date arranged online, filmed at home.' }),
+      captionRow('c-emoji', '\u{1F975}\u{1F975}'),
+      captionRow('c-good', CLEAN),
+    ]
+    adminDrafts = [captionRow('c-draft-1', 'Telegram video')]
+    dom = mountApp('/admin/', 'public', true, { 'afterdark.admin.v1': 'dom-admin-token' })
+    await wait(700)
+    const videosTab = Array.from(dom.window.document.querySelectorAll('button')).find(
+      (button) => /^Videos/.test((button.textContent || '').trim()),
+    )
+    videosTab?.click()
+    await wait(300)
+
+    const rowChecks = () => Array.from(dom.window.document.querySelectorAll('input[aria-label^="Select "]'))
+      .filter((el) => (el.getAttribute('aria-label') || '') !== 'Select all shown videos')
+    const bodyText = () => (dom.window.document.body.textContent || '').replace(/\s+/g, ' ')
+
+    check('caption chip: counts the backlog instead of hiding it',
+      /Needs a caption\s*4/.test(bodyText()), bodyText().slice(0, 200))
+    check('caption chip: a repeated title is named as a collision',
+      /same title as 1 other/.test(bodyText()), bodyText().slice(0, 400))
+    check('caption chip: a filename reads as a filename', /looks like a filename/.test(bodyText()))
+    check('caption chip: an emoji-only title reads as symbols', /only symbols/.test(bodyText()))
+    check('caption chip: a real caption is not flagged',
+      !bodyText().includes(`${CLEAN} same title`) && !bodyText().includes(`${CLEAN} placeholder`)
+        && !bodyText().includes(`${CLEAN} looks like`), CLEAN)
+    check('caption chip: the flagged count is the row count, not the whole list',
+      rowChecks().length === 5, `${rowChecks().length} rows`)
+    // The hint rides on the flagged row, because that is the row being renamed.
+    check('caption chip: the flagged row offers what the record already knows as a starting point',
+      /A date arranged online, filmed at home\./.test(bodyText()), bodyText().slice(0, 400))
+
+    const chip = Array.from(dom.window.document.querySelectorAll('button')).find(
+      (button) => /Needs a caption/.test(button.textContent || ''),
+    )
+    check('caption chip: the control exists', Boolean(chip))
+    chip?.click()
+    await wait(300)
+    check('caption filter: shows only the clips that need renaming',
+      rowChecks().length === 4 && !bodyText().includes(CLEAN), `${rowChecks().length} rows`)
+    check('caption filter: says it is a subset', /4 of 5/.test(bodyText()), bodyText().slice(0, 200))
+    check('caption filter: selected rows are selectable in bulk',
+      (() => { const all = dom.window.document.querySelector('[aria-label="Select all shown videos"]'); return Boolean(all) })())
+    chip?.click()
+    await wait(300)
+    check('caption filter: off again restores the full list',
+      rowChecks().length === 5 && bodyText().includes(CLEAN), `${rowChecks().length} rows`)
+
+    const draftsTab = Array.from(dom.window.document.querySelectorAll('button')).find(
+      (button) => /^Drafts/.test((button.textContent || '').trim()),
+    )
+    draftsTab?.click()
+    await wait(400)
+    check('caption chip: an untitled DRAFT is flagged before it can widen the backlog',
+      /placeholder title — title it before publishing/.test(bodyText()), bodyText().slice(0, 300))
+    check('caption chip: Publish all is warned about in the same breath',
+      /Publish all would send them into the index sharing one/.test(bodyText()), '')
+    adminDrafts = [captionRow('c-draft-2', 'Couple films their own date night at home')]
+    dom = mountApp('/admin/', 'public', true, { 'afterdark.admin.v1': 'dom-admin-token' })
+    await wait(700)
+    Array.from(dom.window.document.querySelectorAll('button')).find((b) => /^Drafts/.test(b.textContent || ''))?.click()
+    await wait(400)
+    check('caption chip: a titled draft raises no warning',
+      !/title it before publishing/.test((dom.window.document.body.textContent || '').replace(/\s+/g, ' ')), '')
+  }
+
   adminVideos = []
   adminDrafts = []
 

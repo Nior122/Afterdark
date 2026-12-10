@@ -183,7 +183,8 @@ Then check the two things that decide whether Google *keeps* the pages:
 
 *"Indexed, although blocked by robots.txt"* would be a different problem (a fetch
 block, not a tag). *"Crawled – currently not indexed"* with no tag involved is
-the duplicate-content problem described in the next section.
+usually the duplicate-title problem — [`§10`](#10--the-caption-backlog--the-fix-that-is-not-markup)
+is the list to work through, not another markup pass.
 
 ## 7 · Category pages: the pages that were missing
 
@@ -270,7 +271,7 @@ section 9.
   *findable and legible*; it does not make a thin page rank. Two things raise a
   page's ceiling, and neither is in this repo: an original clip, and a page that
   says something the tube sites do not.
-- - Structured data is only a claim. Every block this site writes has a matching
+- Structured data is only a claim. Every block this site writes has a matching
   page: `VideoObject` on a page that embeds that video, `CollectionPage` +
   `ItemList` on a listing that really links those clips, `BreadcrumbList` on a
   page that shows the trail, `SearchAction` on the search form that already works
@@ -283,3 +284,54 @@ section 9.
 If GSC warns “Sitemap contains URLs we couldn’t crawl”, it is almost always
   `VITE_SITE_URL` not matching the host actually deployed — fix it, rebuild,
   resubmit.
+
+## 10 · The caption backlog — the fix that is not markup
+
+Submit the sitemap and the report fills up with *Discovered – currently not
+indexed*, and the reason is usually sitting in the data, not the HTML. The live
+sitemap says it plainly: **dozens of clips share the title `Telegram video`**, and
+the rest read `IMG 5365`, `video 2025 03 05 10 4`, `4`, `🥵🥵`.
+
+That is the ingest fallback doing its job badly. `worker/worker.js` titles an
+upload as:
+
+```js
+title: firstLine || fromFile || 'Telegram video'
+```
+
+so a clip forwarded **without a caption line** gets its file name, and one
+forwarded without a file name gets the literal `Telegram video`. The same string
+lands in the page `<title>`, in `og:title`, in `VideoObject.name` and in the
+sitemap's `<image:title>`. Twenty-eight URLs with one title are, to Google, one
+page — it picks a canonical and drops the rest, and no schema, heading or
+`canonical` tweak argues with that decision.
+
+### What to do, in order
+
+1. **Open the dashboard → Videos → `Needs a caption (N)`.** The chip counts the
+   backlog and filters the list to it, and each flagged row says *why*: `same
+   title as 27 others`, `placeholder title`, `looks like a filename`, `only
+   symbols`, `too short to rank`. Select-all works inside the filter, so the rows
+   can be renamed in batches with the existing inline rename. `src/lib/captions.ts`
+   owns the rule; `scripts/verify-dom.cjs` proves the chip, the count and the
+   filter.
+2. **Write a caption that says what is in the clip** — people, setting, what
+   happens. One honest sentence is enough; it only has to differ from the other
+   rows. Do **not** let anything invent them: the rule flags, a person renames.
+   (The optional Workers AI agent writes *descriptions*, and never a title — see
+   [ai-caption-agent.md](ai-caption-agent.md).)
+3. **Prevent the next one**: forward clips to the bot **with a caption line**. The
+   first line becomes the title verbatim, which is why the good titles in this
+   catalogue read like sentences.
+4. **Rebuild afterwards.** Titles reach `sitemap.xml`, `og:title` and the JSON-LD
+   at build time: a rename is invisible to Google until the nightly build (or a
+   manual **Actions → Run workflow**) runs. Then URL-Inspect one renamed page —
+   that is how you learn the loop works, in minutes rather than a month.
+
+Drafts get the same flag before they can widen the backlog: the Drafts tab counts
+untitled drafts and says out loud that **Publish all** would push them into the
+index sharing one title.
+
+A realistic number: fixing the titles does not make the site rank — it removes a
+reason not to index. The ceiling is still set by SafeSearch filtering (§9) and by
+whether a clip is original.

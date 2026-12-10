@@ -1231,6 +1231,52 @@ console.log('— grid thumbs served as static files instead of Worker requests')
   check('and an unlisted one keeps the Worker thumb', app.includes('return workerThumb || asset('))
 }
 
+console.log('— the caption backlog (duplicate titles are the real indexing blocker)')
+{
+  const captions = await readFile(join(root, 'src', 'lib', 'captions.ts'), 'utf8')
+  const admin = await readFile(join(root, 'src', 'pages', 'AdminPage.tsx'), 'utf8')
+
+  check('the rule flags the five shapes a placeholder title takes, and says which',
+    /'placeholder'/.test(captions) && /'filename'/.test(captions) && /'symbol-only'/.test(captions)
+      && /'too-short'/.test(captions) && /'duplicate'/.test(captions) && /same title as /.test(captions))
+  check('collision detection compares normalised strings, so case and spacing cannot hide one',
+    /normalizeTitle\(other\.title\) === title/.test(captions) && /\.toLowerCase\(\)/.test(captions)
+      && /\[\\u2011-\\u2015\]/.test(captions), 'the duplicate rule changed shape')
+  check('placeholders are matched as whole titles, never as prefixes',
+    /PLACEHOLDERS\.has\(title\)/.test(captions) && !/startsWith\(title\)/.test(captions)
+      && !/includes\(title\)/.test(captions), 'a substring match would flag every caption starting "Telegram video of…"')
+  // The line that creates the backlog in the first place. If the ingest fallback
+  // changes, §10 of the GSC guide and the rule above both need re-reading.
+  const workerSource = await readFile(join(root, 'worker', 'worker.js'), 'utf8')
+  check('the ingest fallback that titles clips is still the thing the guide describes',
+    /firstLine \|\| fromFile \|\| 'Telegram video'/.test(workerSource),
+    'worker.js no longer titles uploads the way docs/google-search-console.md §10 says it does')
+  check('the helper only flags — it has no way to write a title',
+    !/thumbUrl|Math\.random|updateVideo|setVideo|onSave/.test(captions)
+      && /export function captionIssues/.test(captions) && /export function captionHint/.test(captions),
+    'inventing a caption from a filename would be guessing at content')
+  check('the hint is what the record already knows, boilerplate excluded',
+    /video\.description/.test(captions) && /BOILERPLATE/.test(captions)
+      && /the source did not provide/i.test(captions))
+
+  check('the dashboard counts the backlog and filters the list to it',
+    /Needs a caption/.test(admin) && /setOnlyCaptions/.test(admin)
+      && /captionIssues\(video, videos\)/.test(admin) && /aria-pressed=\{onlyCaptions\}/.test(admin),
+    'a rule nobody can see is not a fix — the owner has to be able to work the list')
+  check('renaming stays inline, in the row that is flagged',
+    /onSave\(video\.id, \{ title \}\)/.test(admin) && /captionReason\(video, videos/.test(admin))
+  check('drafts are warned about before Publish all can widen the backlog',
+    /Publish all would send them into/.test(admin) && /captionIssues\(draft, drafts\)/.test(admin))
+
+  const gscDoc = await readFile(join(root, 'docs', 'google-search-console.md'), 'utf8')
+  check('the guide hands out the list, the reason, and the rebuild it needs',
+    /## 10 · The caption backlog/.test(gscDoc) && /firstLine \|\| fromFile/.test(gscDoc)
+      && /Needs a caption/.test(gscDoc) && /Rebuild afterwards/.test(gscDoc)
+      && /never a title/.test(gscDoc))
+  check('and points at it from the report people actually read',
+    /duplicate-title problem/.test(gscDoc) && /\(#10--the-caption-backlog--the-fix-that-is-not-markup\)/.test(gscDoc))
+}
+
 console.log('— Pages Functions quota (public/_routes.json)')
 {
   // Cloudflare, on Pages Functions routing: "once you add Functions on a Pages
