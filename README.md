@@ -87,7 +87,10 @@ ships `public/_routes.json`: [docs/cloudflare-setup-walkthrough.md](docs/cloudfl
 Buying a domain and moving the site onto it — the Cloudflare Registrar rules, the
 Pages **Custom domains** screen, the one build variable that decides every canonical,
 and what Google needs afterwards:
-[docs/domain-migration.md](docs/domain-migration.md).
+[docs/domain-migration.md](docs/domain-migration.md). Once it is live, prove the running
+host rather than the build folder — one hostname across canonicals, `sitemap.xml`,
+`robots.txt`, the dashboard, and the `301` off the old host:
+`node scripts/check-domain.mjs https://amateurbae.com --old https://rawclips.pages.dev`.
 
 ## Two site modes (one switch)
 

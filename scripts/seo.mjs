@@ -539,6 +539,17 @@ export function categoryBody(page, { basePath = '/' } = {}) {
     .join('\n')
   if (!items) return ''
   return [
+    // The head declares a BreadcrumbList, and the app draws a trail — but a crawler
+    // that reads this file without executing script saw neither. Google's own
+    // guidance for breadcrumb markup is that it should describe a trail a visitor
+    // can actually see on the page, so the prerendered body carries it too: same
+    // labels, same order, same aria-current as src/pages/BrowsePage.tsx.
+    `<nav aria-label="Breadcrumb">`,
+    '    <ol>',
+    `      <li><a href="${basePath}">Home</a></li>`,
+    `      <li aria-current="page">${escapeHtml(page.name)}</li>`,
+    '    </ol>',
+    '  </nav>',
     `<h1>${escapeHtml(page.name)}</h1>`,
     `<p>${escapeHtml(meta.description)}</p>`,
     `<nav aria-label="Clips in ${escapeHtml(page.name)}">`,

@@ -42,8 +42,10 @@ const check = (name, condition, extra = '') => {
 }
 
 /** Make a context; `next` returns 200 unless `missing` says 404. */
-function context(path, { settings = null, accept = 'text/html', method = 'GET', missing = [], shell = true, slash308 = false, siteUrl = '', ua = '' } = {}) {
-  const url = `${SITE}${path}`
+function context(path, { settings = null, accept = 'text/html', method = 'GET', missing = [], shell = true, slash308 = false, siteUrl = '', ua = '', host = '' } = {}) {
+  // `host` lets a scenario pretend the request arrived on some other hostname —
+  // a branch preview, or the free `.pages.dev` name a project never loses.
+  const url = `${host || SITE}${path}`
   const headers = { accept }
   if (ua) headers['user-agent'] = ua
   return {
@@ -343,6 +345,62 @@ console.log('\n— the site answers on exactly one hostname')
 
   const robots = await moved('/robots.txt')
   check('robots.txt and the sitemap move with the site', robots.status === 301 && robots.headers.get('location') === `${CANON}/robots.txt`)
+
+  // The migration trap in one line: the domain is bought, the DNS is done, the Pages
+  // project still has VITE_SITE_URL = https://<project>.pages.dev from before. The
+  // rule above would then 301 the *new domain* onto the free hostname — a real site
+  // bouncing itself to a platform alias because one variable was never edited.
+  // A free hostname is an alias of a deployment, never the identity of a site, so
+  // when they disagree the hostname that answered wins.
+  const staleVar = { mode: 'public', redirectUrl: '', ads: { enabled: false } }
+  const staleFeed = [
+    {
+      id: 'w-hop-clip',
+      title: 'Hop Clip',
+      category: 'Amateur',
+      description: 'Only here to be looked up.',
+      thumbUrl: 'https://worker.test/api/videos/w-hop-clip/thumb.jpg',
+      streamUrl: 'https://worker.test/api/videos/w-hop-clip/stream.mp4',
+      sourceKind: 'file',
+      durationSec: 44,
+      views: 3,
+      createdAt: Date.UTC(2026, 9, 30),
+    },
+  ]
+
+  const notMoved = await run('/v/w-hop-clip/', { settings: staleVar, siteUrl: 'https://rawclips.pages.dev' })
+  check('a real domain is never redirected onto a free platform hostname', notMoved.status !== 301,
+    `${notMoved.status} -> ${notMoved.headers.get('location') || 'none'}`)
+
+  const staleHead = await run('/v/w-hop-clip/', {
+    settings: staleVar,
+    missing: ['/v/w-hop-clip/'],
+    feed: staleFeed,
+    siteUrl: 'https://rawclips.pages.dev',
+  })
+  const staleHtml = await staleHead.text()
+  check('and the live head canonicalises to the domain that answered', staleHtml.includes(`href="${SITE}/v/w-hop-clip/"`),
+    /<link rel="canonical" href="([^"]+)"/.exec(staleHtml)?.[1])
+  // Guarded against a vacuous pass: with the platform guard missing this response is
+  // an empty 301 body, and "the string is not in the document" would then be true.
+  check('the page is a real document before its hostname is judged', staleHtml.length > 500, `${staleHtml.length} bytes`)
+  check('and the old hostname is nowhere in it', !staleHtml.includes('rawclips.pages.dev'),
+    (staleHtml.match(/https:\/\/rawclips\.pages\.dev[^"\s<]*/) || [])[0] || '')
+
+  // The guard must not swallow the legitimate direction: a branch preview is a copy
+  // of the project, and the project's own pages.dev name is its canonical.
+  globalThis.fetch = realFetch
+  const preview = await onRequest(
+    context('/v/w-hop-clip/', { host: 'https://deadbeef.rawclips.pages.dev', siteUrl: 'https://rawclips.pages.dev' }),
+  )
+  check('platform-to-platform still moves (a branch preview defers to the project)', preview.status === 301 && preview.headers.get('location') === 'https://rawclips.pages.dev/v/w-hop-clip/',
+    `${preview.status} -> ${preview.headers.get('location') || 'none'}`)
+
+  const ontoDomain = await onRequest(
+    context('/x', { host: 'https://deadbeef.rawclips.pages.dev', siteUrl: 'https://amateurbae.com' }),
+  )
+  check('a preview hostname is moved onto the bought domain', ontoDomain.status === 301 && ontoDomain.headers.get('location') === 'https://amateurbae.com/x',
+    `${ontoDomain.status} -> ${ontoDomain.headers.get('location') || 'none'}`)
 }
 
 

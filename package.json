@@ -12,7 +12,8 @@
     "verify:render": "node scripts/render-check.mjs",
     "verify:dom": "node scripts/verify-dom.cjs",
     "verify:bundle": "node scripts/verify-bundle.mjs",
-    "verify:middleware": "node scripts/verify-middleware.mjs"
+    "verify:middleware": "node scripts/verify-middleware.mjs",
+    "verify:domain": "node scripts/check-domain.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",

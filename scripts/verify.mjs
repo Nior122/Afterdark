@@ -716,6 +716,14 @@ console.log('— category pages (the indexable ones)')
         && collection.mainEntity.itemListElement.length === page.videos.length
         && collection.mainEntity.itemListElement.every((item) => item.url && item.position > 0),
       JSON.stringify({ n: collection?.mainEntity?.numberOfItems, l: collection?.mainEntity?.itemListElement?.length }))
+    // Markup that describes an invisible trail is the kind of thing a manual review
+    // flags; the static document has to carry the crumb itself, not only the app.
+    check(`${page.slug}: the declared breadcrumb is visible in the built HTML`,
+      /aria-label="Breadcrumb"/.test(html) && /aria-current="page"/.test(html),
+      'no <nav aria-label="Breadcrumb"> in the prerendered body')
+    check(`${page.slug}: and the trail in the text matches the trail in the schema`,
+      !crumbs || crumbs.itemListElement?.[1]?.name === page.name,
+      `${crumbs?.itemListElement?.[1]?.name} vs ${page.name}`)
     check(`${page.slug}: breadcrumb puts it under the site root`,
       crumbs?.itemListElement?.length === 2 && String(crumbs.itemListElement[1].item).endsWith(`/browse/${page.slug}/`),
       JSON.stringify(crumbs?.itemListElement || []).slice(0, 80))
@@ -820,8 +828,13 @@ console.log('— one hostname: everything the build publishes agrees')
     check('the published origin is the VITE_SITE_URL this build was handed', siteUrl === told, `${siteUrl} vs ${told}`)
   } else {
     check('VITE_SITE_URL unset: the build says so instead of inventing an origin',
-      siteUrl.length > 0 && /^https:\/\//.test(siteUrl), siteUrl)
+      siteUrl.length > 0 && /^https?:\/\//.test(siteUrl), siteUrl)
   }
+  // http is only ever acceptable for a build you are looking at locally. On a real
+  // host it means no chat card (Telegram and WhatsApp refuse an http image URL) and
+  // no browser trust, and the fix is the zone's SSL mode, not this file.
+  const localOrigin = /^http:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/.test(siteUrl)
+  check('the published origin is https (or a local test build)', siteUrl.startsWith('https://') || localOrigin, siteUrl)
 
   // And at runtime the site must not *serve* the duplicates silently. Behaviour is
   // proven in scripts/verify-middleware.mjs; this is the build-time proof that the
@@ -885,6 +898,42 @@ console.log('— the SEO surface is documented, not just shipped')
     /zero history/.test(migration) || /expect nothing/.test(migration))
   check('and the GSC guide links here rather than repeating itself',
     /domain-migration\.md/.test(gsc))
+
+  // The plan for THIS site, with the measurements that shaped it. If the domain moves
+  // or starts resolving, this section is the thing that goes stale — so it is checked
+  // like the code is.
+  check('the runbook carries the real domain plan, with how it was measured',
+    /## 10 · This site, concretely: `amateurbae\.com`/.test(migration) &&
+      /NameSilo/.test(migration) && /delegationSigned: false/.test(migration) && /SERVFAIL/.test(migration),
+    '§10 is gone, or stopped naming its sources')
+  check('it says out loud that the domain does not resolve yet',
+    /does not resolve/.test(migration) && /no urgency/.test(migration))
+  check('it warns that the fallback origin is a sub-path, not a typo to fix',
+    /asset base path/.test(migration))
+  check('it explains the bounce, and that the variable — not a hardcoded host — caused it',
+    /bounces back to `rawclips\.pages\.dev`/.test(migration) &&
+      /every `<loc>` reads `https:\/\/rawclips\.pages\.dev/i.test(migration) &&
+      /Nothing in this repository hardcodes `rawclips\.pages\.dev`/.test(migration),
+    'the bounce diagnosis is missing or lost its evidence')
+  check('it refuses to let the guard replace the rebuild',
+    /Do not read that as a substitute for step 1/.test(migration) && /rel=canonical`? and `og:url`? name `rawclips\.pages\.dev`/.test(migration))
+  check('the live-host proof tool is documented and wired up',
+    /check-domain\.mjs/.test(migration) && /verify:domain/.test(migration))
+  const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+  check('npm run verify:domain exists', typeof pkg.scripts?.['verify:domain'] === 'string', JSON.stringify(Object.keys(pkg.scripts || {})))
+  check('and the script it runs parses', existsSync(join(root, 'scripts', 'check-domain.mjs')) &&
+    (() => {
+      try {
+        execFileSync(process.execPath, ['--check', join(root, 'scripts', 'check-domain.mjs')], { stdio: 'ignore' })
+        return true
+      } catch {
+        return false
+      }
+    })())
+  // The static document has to show the trail its own schema declares — Google asks
+  // for markup that describes something a visitor can see, and the app already draws it.
+  check('the prerendered category body carries the visible trail',
+    /aria-label=\"Breadcrumb\"/.test(await readFile(join(root, 'scripts', 'seo.mjs'), 'utf8')))
 }
 
 console.log('— crawler-visible text on video pages')
