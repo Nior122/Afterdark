@@ -57,7 +57,7 @@ Then check it worked:
 
 | Open | Old code | Updated code |
 | --- | --- | --- |
-| `/health` | `ok` | `ok · build 2026-11-11.1` (a date at least as new as the code you pasted) |
+| `/health` | `ok` | `ok · build 2026-12-10.1 · site https://amateurbae.com` — a date at least as new as the code you pasted, plus the site origin the bot links to |
 | `/api/settings` | `Not found` (404) | `{"mode":"public","modes":["public","direct"],"updatedAt":…}` |
 
 | Keep exactly as it is | Why |
@@ -273,10 +273,10 @@ should see **Owner sign-in**.
 
 | Page | What it is |
 | --- | --- |
-| `https://nior122.github.io/Afterdark/` | the site (catalogue, or the neutral page when direct mode is on) |
-| `https://nior122.github.io/Afterdark/v/<id>/` | one video, shareable and indexable — **this** is the link to paste for a chat preview |
-| `https://nior122.github.io/Afterdark/admin/` | your dashboard |
-| `https://afterdark-bot.<you>.workers.dev/health` | Worker alive check **+ which build is running** (the stamp) |
+| `https://amateurbae.com/` | the site (catalogue, or the neutral page when direct mode is on) — the Pages sub-path copy at `https://nior122.github.io/Afterdark/` still exists, see `docs/domain-migration.md` §11 |
+| `https://amateurbae.com/v/<id>/` | one video, shareable and indexable — **this** is the link to paste for a chat preview |
+| `https://amateurbae.com/admin/` | your dashboard |
+| `https://afterdark-bot.<you>.workers.dev/health` | Worker alive check **+ which build is running** (the stamp) **+ which site it links to** (`SITE_URL`, the only way to read that variable from outside) |
 | `https://afterdark-bot.<you>.workers.dev/api/settings` | what mode is currently on |
 
 **Bought a domain for this site?** The order of the clicks matters more than the
@@ -315,9 +315,15 @@ and the Search Console property you have to create.
 > thumb. The visitor never sees the source URL — it is proxied — and that fallback
 > is the one part that needs the current Worker deployed.
 >
-> The home page's own card is text unless you add `public/og-cover.jpg` (1200×630
-> JPG, keep it under ~300 KB) — the next build puts it on the card as the site
-> image. Nothing else changes.
+> The home page's own card uses `public/og-cover.jpg` (1200×630 JPG, 61 kB today, full 4:4:4 chroma so the
+> wordmark keeps no JPEG seam).
+> It is in the repository rather than generated during the build so that a host
+> without the dev toolchain still ships a card. To change it:
+> `python3 scripts/og-cover-svg.py && npm run og-cover` — the SVG carries the type
+> as outlines, so the render is identical on any machine, and `make-og-cover.mjs`
+> refuses to write a JPEG that is not 1200×630 or is over the card byte budget.
+> Delete the file and the site goes back to a text card by itself: the build only
+> advertises an image that exists.
 
 ---
 
@@ -549,6 +555,7 @@ requests still count.
 | `/health` shows `Hello World` | The code paste didn't replace everything. Part 2, steps 5–7 |
 | `/health` shows `ok` but the bot never answers | Webhook not set or wrong secret → redo Part 5, then check `getWebhookInfo` |
 | `/health` says `ok` with no `build …` after it, or an old date | You are still running the previous code: the paste did not deploy. Re-paste the file, then press **Deploy** (the editor saves a draft silently) |
+| `/health` names the old hostname (or `site unset`) after a domain move | The Worker kept its own `SITE_URL`: Workers → your worker → Settings → Variables → edit it, then **Deploy** — a variable change is inert until you deploy, and the bot's `/admin` link still points at the host in that variable. `node scripts/check-domain.mjs https://yourdomain.com --worker https://your.workers.dev` checks it for you |
 | Bot answers `/start` with "not the owner" | Someone else already claimed it. Send `/start` from that account, or delete the `cfg:owner` key in KV (Storage → KV → `afterdark-videos` → `cfg:owner` → Delete) and send `/start` again |
 | `/mode` says the switch is unavailable | The Worker is running old code. Re-paste the latest `worker/worker.js` and Deploy |
 | I switched view counting off and the dashboard still shows numbers | Expected — `VITE_VIEWS=off` stops the site *reporting* new views; counts already in KV stay visible and the pages keep publishing them as `UserPlays` |

@@ -73,6 +73,71 @@ function fetchable(url) {
 }
 
 /** Which canvas this poster should be laid out on, and its edges. */
+/**
+ * Pixel size straight out of the JPEG bytes, no library.
+ *
+ * Every claim this build makes about a card — `og:image:width`, the sitemap's
+ * `<image:width>`, the "is it big enough for a chat app to draw it large" rule —
+ * has to be checked against the file that will actually be served, not against
+ * the size the compositor was asked for. A truncated or non-JPEG buffer returns
+ * null, which callers treat as "say nothing about dimensions".
+ */
+export function jpegSize(bytes) {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null
+  let i = 2
+  while (i + 9 < bytes.length) {
+    if (bytes[i] !== 0xff) { i += 1; continue }
+    const marker = bytes[i + 1]
+    const length = (bytes[i + 2] << 8) | bytes[i + 3]
+    // SOF0..SOF15 carry the frame size; C4 (DHT), C8 (JPGA) and CC (DAC) do not.
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      return { height: (bytes[i + 5] << 8) | bytes[i + 6], width: (bytes[i + 7] << 8) | bytes[i + 8] }
+    }
+    i += 2 + length
+  }
+  return null
+}
+
+/**
+ * Chroma sampling straight out of the JPEG's own SOF header: "4:4:4", "4:2:2",
+ * "4:2:0" — or null when the file is not a readable JPEG.
+ *
+ * Encoders default to 4:2:0, which throws away half the colour resolution on
+ * both axes. On a photo that is invisible; on a card made of thin bright
+ * letterforms over a dark field it draws a seam through the stems — the wordmark
+ * arrived with a line down the middle of its "e" until this was measured. The
+ * only way to know what a build shipped is to read what it shipped.
+ */
+export function jpegChroma(bytes) {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null
+  for (let i = 2; i + 8 < bytes.length; ) {
+    if (bytes[i] !== 0xff) { i += 1; continue }
+    const marker = bytes[i + 1]
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      // SOF payload: precision(i+4), height(i+5), width(i+7), Nf(i+9), then
+      // per component id / horizontal+vertical sampling factors / quant table.
+      const components = bytes[i + 9]
+      if (!components) return null
+      const factors = []
+      for (let c = 0; c < components; c += 1) {
+        const at = i + 10 + c * 3
+        if (at + 2 >= bytes.length) return null
+        factors.push(bytes[at + 1])
+      }
+      const h = (factors[0] >> 4) & 0x0f
+      const v = factors[0] & 0x0f
+      if (h === 1 && v === 1) return '4:4:4'
+      if (h === 2 && v === 1) return '4:2:2'
+      if (h === 2 && v === 2) return '4:2:0'
+      if (h === 1 && v === 2) return '4:4:0'
+      if (h === 4 && v === 1) return '4:1:1'
+      return `${h}:${v}`
+    }
+    i += 2 + ((bytes[i + 2] << 8) | bytes[i + 3])
+  }
+  return null
+}
+
 export function cardCanvasFor(width, height) {
   return width > height ? { width: WIDE_WIDTH, height: WIDE_HEIGHT } : { width: SQUARE_SIZE, height: SQUARE_SIZE }
 }

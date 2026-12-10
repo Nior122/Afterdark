@@ -34,6 +34,15 @@ const check = (name, condition, detail = '') => {
 
 const read = (path) => readFile(join(dist, path), 'utf8')
 
+/**
+ * A card image has to be a URL a crawler can fetch — scheme, host, path, no
+ * root-relative shorthand. Plain `http` is excused on a loopback host only, so a
+ * local `npm run build && npm run verify` is testable while a deployment that
+ * publishes `http://` card URLs for a real hostname still fails.
+ */
+const fetchableImage = (src) =>
+  /^https:\/\/[^/]+/.test(src) || /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\//.test(src)
+
 const catalogue = await loadCatalogue()
 const sitemap = await read('sitemap.xml')
 const robots = await read('robots.txt')
@@ -134,7 +143,7 @@ console.log('— the site itself previews as a card')
   check('home asks the chat app for a card, not a bare link',
     /name="twitter:card" content="summary(_large_image)?"/.test(html))
   const images = [...html.matchAll(/property="og:image" content="([^"]+)"/g)].map((match) => match[1])
-  check('any home card image is an absolute URL a crawler can fetch', images.every((src) => /^https:\/\//.test(src)))
+  check('any home card image is an absolute URL a crawler can fetch', images.every(fetchableImage), images.join(' '))
   check('the card image exists exactly when public/og-cover.jpg is in the repo',
     images.length === (existsSync(join(root, 'public', 'og-cover.jpg')) ? 1 : 0), String(images.length))
   const shell = await read('v/_shell.html')
@@ -142,26 +151,95 @@ console.log('— the site itself previews as a card')
     !/property="og:(title|description|image|url)"/.test(shell))
 }
 
+console.log('— the site card image (public/og-cover.jpg)')
+{
+  const { jpegSize, MAX_BYTES } = await import('./preview-card.mjs')
+  const file = join(root, 'public', 'og-cover.jpg')
+  const bytes = existsSync(file) ? readFileSync(file) : null
+  check('public/og-cover.jpg exists, so the home page has a card and not just text', !!bytes,
+    'run: python3 scripts/og-cover-svg.py && npm run og-cover')
+  check('and the build copied it to the site root', existsSync(join(dist, 'og-cover.jpg')))
+  const size = bytes ? jpegSize(bytes) : null
+  check('it is exactly 1200x630 (the ratio the apps reserve for a large card)',
+    !!size && size.width === 1200 && size.height === 630, JSON.stringify(size))
+  check(`it stays inside the ${MAX_BYTES / 1000} kB card budget a crawler pays per share`,
+    !!bytes && bytes.length <= MAX_BYTES, bytes ? `${(bytes.length / 1000).toFixed(1)} kB` : 'missing')
+  check('the generator is wired up as a script, not tribal knowledge',
+    /"og-cover": "node scripts\/make-og-cover\.mjs"/.test(readFileSync(join(root, 'package.json'), 'utf8'))
+      && /"og-cover:svg": "python3 scripts\/og-cover-svg\.py"/.test(readFileSync(join(root, 'package.json'), 'utf8')))
+
+  const html = await read('index.html')
+  const cover = (html.match(/property="og:image" content="([^"]+)"/) || [])[1] || ''
+  check('the home head points at it with an absolute URL on this deployment',
+    cover === `${siteUrl}/og-cover.jpg`, cover)
+  const claims = {
+    width: (html.match(/property="og:image:width" content="(\d+)"/) || [])[1],
+    height: (html.match(/property="og:image:height" content="(\d+)"/) || [])[1],
+    type: (html.match(/property="og:image:type" content="([^"]+)"/) || [])[1],
+    alt: (html.match(/property="og:image:alt" content="([^"]+)"/) || [])[1],
+  }
+  // The dimensions are only worth publishing if they match the file; a wrong pair
+  // is a hint a crawler can use to drop the image.
+  check('the advertised dimensions are the file’s real ones',
+    Number(claims.width) === size?.width && Number(claims.height) === size?.height
+      && claims.type === 'image/jpeg' && (claims.alt || '').length > 12, JSON.stringify(claims))
+  check('and the card is asked for as a large one',
+    /name="twitter:card" content="summary_large_image"/.test(html))
+}
+
+console.log('— every page can load its own bundle')
+{
+  /**
+   * `vite.config.ts` builds with `base: './'`, so each page asks for
+   * `./assets/x.js` and `./favicon.svg` — relative to the DOCUMENT unless a
+   * `<base href>` re-anchors it to the deploy root. The prerendered pages live
+   * under `/v/<id>/` and `/browse/<slug>/`, so without the tag the bundle 404s
+   * and the page is unstyled text while its Open Graph still looks perfect.
+   * Nothing a crawler checks would notice. So: check the tag, and resolve the
+   * URLs exactly as a browser with a base would.
+   */
+  const slugs = categoryLocs.map((loc) => decodeURIComponent(loc.replace(/^.*\/browse\//, '').replace(/\/$/, '')))
+  const docs = [
+    'index.html', '404.html', 'admin/index.html', 'v/_shell.html',
+    ...videos.map((video) => `v/${video.id}/index.html`),
+    ...slugs.map((slug) => `browse/${slug}/index.html`),
+  ]
+  const missing = []
+  const noBase = []
+  let resolved = 0
+  for (const name of docs) {
+    const html = await read(name)
+    const base = (html.match(/<base\s+href="([^"]+)"/) || [])[1] || null
+    if (!base) noBase.push(name)
+    for (const ref of html.match(/(?:href|src)="\.\/[^"]*"/g) || []) {
+      const url = ref.replace(/^(?:href|src)="\./, '').replace(/"$/, '')
+      // Browser resolution: against the base directory, not the page directory.
+      const at = new URL(url, `https://build.test${base || './'}`)
+      if (at.origin !== 'https://build.test') continue
+      const distPath = at.pathname.startsWith(base ?? '/') ? at.pathname.slice((base ?? '/').length - 1) : at.pathname
+      if (!existsSync(join(dist, distPath.replace(/^\//, '')))) missing.push(`${name} → ${url} (${base || 'no <base>'})`)
+      resolved += 1
+    }
+  }
+  check(`every emitted page declares a <base href> (${docs.length} pages)`, noBase.length === 0, noBase.join(', '))
+  check(`${resolved} relative asset URLs resolve to a file the build actually shipped`,
+    resolved > 0 && missing.length === 0, missing.slice(0, 4).join(' | '))
+  // Prove the tag is what makes them resolve, so nobody "simplifies" it away:
+  // the same URL, taken from the page's own directory instead, does NOT exist.
+  const deep = `v/${videos[0]?.id}/index.html`
+  const deepHtml = deep ? await read(deep).catch(() => '') : ''
+  const first = (deepHtml.match(/src="\.\/(assets\/[^"]+)"/) || [])[1] || ' '
+  check('and the tag is load-bearing: from the page’s own folder the bundle is a 404',
+    !!first && !existsSync(join(dist, 'v', videos[0]?.id || '', first)), first)
+  const homeHtml = await read('index.html')
+  check('the favicon travels with it (no site asks for a missing /favicon.svg)',
+    /"\.\/favicon\.svg"/.test(homeHtml) && existsSync(join(dist, 'favicon.svg')))
+}
+
 console.log('— preview cards (the big image a chat app shows)')
 {
-  const { buildPreviewCards, cardCanvasFor, loadSharp, MIN_CARD_EDGE, MAX_BYTES, SQUARE_SIZE, WIDE_WIDTH, WIDE_HEIGHT } =
+  const { buildPreviewCards, cardCanvasFor, loadSharp, jpegSize, MIN_CARD_EDGE, MAX_BYTES, SQUARE_SIZE, WIDE_WIDTH, WIDE_HEIGHT } =
     await import('./preview-card.mjs')
-
-  /** Read the size out of JPEG bytes — no library, because a claim must be checked against the file itself. */
-  const jpegSize = (bytes) => {
-    if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null
-    let i = 2
-    while (i + 9 < bytes.length) {
-      if (bytes[i] !== 0xff) { i += 1; continue }
-      const marker = bytes[i + 1]
-      const length = (bytes[i + 2] << 8) | bytes[i + 3]
-      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-        return { height: (bytes[i + 5] << 8) | bytes[i + 6], width: (bytes[i + 7] << 8) | bytes[i + 8] }
-      }
-      i += 2 + length
-    }
-    return null
-  }
 
   check('a vertical clip gets the square card, a wide one the 16:9 card',
     cardCanvasFor(180, 320).width === SQUARE_SIZE && cardCanvasFor(180, 320).height === SQUARE_SIZE
@@ -816,9 +894,9 @@ console.log('— one hostname: everything the build publishes agrees')
   check('the sitemap and the pages never disagree about who they are', disagreed.length === 0, disagreed.slice(0, 3).join(' | '))
   check('every sitemap <loc> and the robots pointer share that one origin',
     allLocs.every((loc) => originOk(loc)) && robots.includes(`Sitemap: ${siteUrl}/sitemap.xml`))
-  check('every card image a crawler is told to fetch is absolute https',
-    cardImages.length === 0 || cardImages.every((src) => /^https:\/\/[^/]+/.test(src)),
-    cardImages.filter((src) => !/^https:\/\/[^/]+/.test(src)).slice(0, 2).join(' '))
+  check('every card image a crawler is told to fetch is an absolute fetchable URL',
+    cardImages.length === 0 || cardImages.every(fetchableImage),
+    cardImages.filter((src) => !fetchableImage(src)).slice(0, 2).join(' '))
   const doubled = allLocs.filter((loc) => loc.slice(loc.indexOf('://') + 3).includes('//'))
   check('no published URL carries a doubled slash', doubled.length === 0, doubled.slice(0, 2).join(' '))
 
@@ -906,8 +984,56 @@ console.log('— the SEO surface is documented, not just shipped')
     /## 10 · This site, concretely: `amateurbae\.com`/.test(migration) &&
       /NameSilo/.test(migration) && /delegationSigned: false/.test(migration) && /SERVFAIL/.test(migration),
     '§10 is gone, or stopped naming its sources')
-  check('it says out loud that the domain does not resolve yet',
-    /does not resolve/.test(migration) && /no urgency/.test(migration))
+  // Rewritten to past tense when the domain went live; the runbook must still say what
+  // an unfinished move costs, and must not claim a dead domain in the present tense.
+  // The tools that proved the move must keep the proof built in, or the next
+  // migration is done with memory instead of a script.
+  const checker = readFileSync(join(root, 'scripts', 'check-domain.mjs'), 'utf8')
+  const maker = readFileSync(join(root, 'scripts', 'make-og-cover.mjs'), 'utf8')
+  const drawer = readFileSync(join(root, 'scripts', 'og-cover-svg.py'), 'utf8')
+  const svg = readFileSync(join(root, 'scripts', 'og-cover.svg'), 'utf8')
+  const workerSource = readFileSync(join(root, 'worker', 'worker.js'), 'utf8')
+  check('the Worker makes its own SITE_URL readable from outside (it is otherwise invisible)',
+    /· site \$\{site \|\| 'unset'\}/.test(workerSource) && /\/health/.test(workerSource) &&
+      /const site = String\(env\.SITE_URL \|\| ''\)/.test(workerSource),
+    'a domain move leaves the bot linking the old host in silence unless /health reports it')
+  check('the live checker reads that line and compares it to the host under test',
+    /--worker/.test(checker) && /the deployed Worker is the code in this repo/.test(checker) &&
+      /names the hostname under test/.test(checker),
+    'the Worker half of the migration has to be provable, not remembered')
+  check('and the runbook hands out that command',
+    /check-domain\.mjs https:\/\/amateurbae\.com --worker/.test(migration) &&
+      /site https:\/\/amateurbae\.com/.test(migration))
+
+  check('the live checker still interrogates the home page’s own card',
+    /grabBytes/.test(checker) && /the homepage advertises a card image/.test(checker) &&
+      /declared dimensions are the file/.test(checker) && />= 300/.test(checker),
+    'a home card that silently went back to text would not be caught')
+  check('the card rasteriser refuses a card that cannot be advertised',
+    /og:image` a lie|not 1200×630/.test(maker) && /MAX_BYTES/.test(maker) &&
+      /blank/.test(maker) && /process\.exit|throw new Error/.test(maker))
+  check('the build says out loud how much of the sitemap it controls',
+    /sitemap images: /.test(readFileSync(join(root, 'scripts', 'prerender.mjs'), 'utf8')) &&
+      /third-party source host/.test(readFileSync(join(root, 'scripts', 'prerender.mjs'), 'utf8')),
+    'image coverage must be reported, not assumed')
+  // A card is mostly thin bright strokes on a dark field, which is the one case
+  // where an encoder's default chroma subsampling is visible: at 4:2:0 the
+  // wordmark's "e" arrives with a seam down its middle. Measure the file, do not
+  // trust the encoder.
+  const { jpegChroma } = await import('./preview-card.mjs')
+  const shipped = existsSync(join(root, 'public', 'og-cover.jpg')) ? readFileSync(join(root, 'public', 'og-cover.jpg')) : null
+  check('the card is encoded with full chroma, so no seam cuts the letterforms',
+    !shipped || jpegChroma(shipped) === '4:4:4',
+    shipped ? `${jpegChroma(shipped)}, ${(shipped.length / 1000).toFixed(0)} kB` : 'no file to measure')
+  check('and the card artwork carries no live text, so no build host needs fonts',
+    !/<text[ >]/.test(drawer) && !/<text[ >]/.test(svg) && /instantiateVariableFont|instancer/.test(drawer)
+      && svg.includes('<path transform='), 'the SVG must be outlined geometry')
+
+  check('it keeps the pre-delegation state as history, not as the current situation',
+    /### What a crawler sees before the delegation answers/.test(migration) &&
+      /no urgency past step 1/.test(migration) &&
+      !/`amateurbae\.com` does not resolve/.test(migration),
+    'the runbook still asserts the domain is dead, or lost the section that explains why that was true')
   check('it warns that the fallback origin is a sub-path, not a typo to fix',
     /asset base path/.test(migration))
   check('it explains the bounce, and that the variable — not a hardcoded host — caused it',
@@ -936,8 +1062,13 @@ console.log('— the SEO surface is documented, not just shipped')
       /1200×630/.test(live),
     ][i]).join(', ') || 'none'}`)
   check('it still says what is genuinely open after the move',
-    /one day\*\* of history/.test(live) && /og-cover\.jpg` is still missing/.test(live) &&
-      /Search Console\./.test(live) && /Worker's `SITE_URL`/.test(live))
+    /one day\*\* of history/.test(live) && /Search Console\./.test(live) &&
+      /Worker's `SITE_URL`/.test(live) && /image:loc>` entries still name a third-party CDN/.test(live))
+  check('and it records the card image as closed, with the byte budget it ships at',
+    !/og-cover\.jpg` is still missing/.test(migration) &&
+      /Closed after the measurements above/.test(migration) &&
+      /home page now has a card image/.test(migration) &&
+      /4:4:4 chroma/.test(migration) && /61 kB/.test(migration))
   check('the live-host proof tool is documented and wired up',
     /check-domain\.mjs/.test(migration) && /verify:domain/.test(migration))
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))

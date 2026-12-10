@@ -216,7 +216,8 @@ Each of these is a command you can run against the live host; nothing here needs
 Search Console or my word for it:
 
 ```bash
-SITE=https://rawclips.pages.dev
+# the site lives on its own domain now; the pages.dev host 301s here, so use the domain
+SITE=https://amateurbae.com
 
 # 1 · the listing pages exist, are indexable and labelled
 curl -s $SITE/browse/amateur/ | grep -oE '<title>[^<]*|name="robots" content="[^"]*|name="rating" content="[^"]*'
