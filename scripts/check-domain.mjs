@@ -92,7 +92,8 @@ const note = (name, detail = '') => {
 }
 
 /** Why a request died, phrased as the thing to fix. */
-function classify(error) {
+function classify(error, where = '') {
+  const port = where ? `:${new URL(where).port || (new URL(where).protocol === 'https:' ? '443' : '80')}` : ':443'
   const code = (error && error.cause && error.cause.code) || error?.code || ''
   const text = `${code} ${error?.message || ''} ${error?.name || ''}`
   if (/ENOTFOUND|EAI_AGAIN/.test(text)) {
@@ -101,10 +102,16 @@ function classify(error) {
   if (/CERT|SELF_SIGNED|UNABLE_TO_VERIFY|SSL|tls/i.test(text)) {
     return `TLS failed (${error?.message}). Cloudflare issues the certificate once the custom domain is Active — so it is still provisioning, or the zone is on Flexible SSL and looping.`
   }
-  if (/ECONNREFUSED|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|TimeoutError|abort/i.test(text)) {
-    return `connection failed (${code || error?.name}). Nothing is answering on port 443 at that host.`
+  if (/ECONNREFUSED|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|TimeoutError|abort/i.test(text)) {
+    return `connection failed (${code || error?.name}). Nothing is listening on ${where ? new URL(where).hostname + port : 'that host'} — a Pages custom domain still "Verifying" answers like this, and so does a local build whose server has stopped.`
   }
-  return `${error?.name || 'Error'}: ${error?.message}`
+  if (/ECONNRESET|EPIPE|socket disconnected|fetch failed/i.test(`${code} ${error?.cause?.message || ''} ${text}`)) {
+    return 'the connection was cut before a response (' + (error?.cause?.message || code || error?.message) + '). ' +
+      'That is what a TLS-intercepting network looks like from here — a corporate filter, a VPN, a proxy that only allows a few hosts, or a sandbox. ' +
+      'Open the same URL in a browser: if it loads there, this machine cannot reach the internet; it is not the domain that is down.'
+  }
+  const detail = error?.cause?.code || error?.cause?.message || ''
+  return `${error?.name || 'Error'}: ${error?.message}${detail ? ` (${detail})` : ''} — unrecognised failure; the URL printed above is what was tried.`
 }
 
 async function grab(url) {
@@ -123,7 +130,7 @@ async function grab(url) {
       robotsHeader: response.headers.get('x-robots-tag') || '',
     }
   } catch (error) {
-    return { ok: false, url, error: classify(error) }
+    return { ok: false, url, error: classify(error, url) }
   }
 }
 
@@ -156,6 +163,7 @@ console.log('\n— does the domain answer at all')
 const home = await grab(`${siteBase}/`)
 if (!home.ok) {
   check(`${origin.hostname} answers over ${origin.protocol.replace(':', '').toUpperCase()}`, false, home.error)
+  console.log(`\nIf this machine has no plain HTTPS egress (sandbox, VPN, filtered network), this is\nits problem and not the domain's. Cross-check from somewhere else — or just open\nhttps://${origin.hostname}/sitemap.xml in a browser and read the host inside <loc>.`)
   console.log('\nNothing below this line can be trusted until it resolves: the checks are all\nabout what this host serves. Fix the nameservers (and, in Cloudflare,\nWebsites → Add a site → then Pages → Custom domains), then run this again.')
   console.log(`\nSummary: ${passed} passed, ${failed} failed, ${noted} note(s)`)
   process.exit(1)

@@ -348,8 +348,10 @@ builds keep serving their own host.
 
 ## 10 · This site, concretely: `amateurbae.com`
 
-Measured on 2026-12-09 (Verisign RDAP for `.com`, plus a Google DNS-over-HTTPS lookup of
-the delegation — these are facts about the domain, not guesses from this repo):
+Measured on **2026-12-09**, the day it was bought (Verisign RDAP for `.com`, plus a Google
+DNS-over-HTTPS lookup of the delegation — facts about the domain, not guesses from this repo).
+This table is kept as the starting state; the live state as of 2026-12-10 is
+**§11 — the move is done, measured**:
 
 | what | value | what it means |
 | --- | --- | --- |
@@ -475,10 +477,63 @@ rank than the redirect was. Set the variable, deploy, then run the checker.
 
 ### What a crawler sees in the meantime
 
+*(Resolved on 2026-12-10 — see §11. Kept because this is the state every freshly bought
+domain starts in, and the diagnosis order below is the one that works.)*
+
 Nothing. `amateurbae.com` does not resolve, so it cannot be indexed, cannot be verified in
 Search Console (the DNS `TXT` record will not be readable until Cloudflare is serving the
 zone) and cannot be tested. Meanwhile `rawclips.pages.dev` is the only real copy of the
 site, and every link you have already sent works. There is no urgency beyond step 1.
+
+## 11 · The move is done: measured on the live host (2026-12-10)
+
+Not a claim about the code — what the running site answers. Each line is a fetch of the
+deployment, the same shape `scripts/check-domain.mjs` prints.
+
+| probed | observed | verdict |
+| --- | --- | --- |
+| `amateurbae.com` A records | `172.67.151.220`, `104.21.1.19` (Cloudflare proxy), TTL 300 | DNS live, zone active, proxied |
+| TLS + edge | `TLSv1.3`, `h2`, `colo=IAD`, `h=amateurbae.com` | the certificate is issued and trusted |
+| `https://amateurbae.com/sitemap.xml` | every `<loc>` on `https://amateurbae.com` — home, 15 category pages, one per video, `<lastmod>2026-12-10` | **`VITE_SITE_URL` took effect and a build ran with it** |
+| `https://amateurbae.com/robots.txt` | `Sitemap: https://amateurbae.com/sitemap.xml`, `Disallow: /admin` | the pointer moved too |
+| `https://www.amateurbae.com/` | **301 → `https://amateurbae.com/`**, final 200 | `www` is a hop, not a second copy — no Cloudflare rule was needed |
+| `https://rawclips.pages.dev/` | **301 → `https://amateurbae.com/`**, final 200 | the direction flipped: the old host now defers |
+| a `/v/<id>/` page | 200, **no redirect**, `og:title` + description present, `og:image` = `https://amateurbae.com/previews/<id>.jpg` at **1200×630, 39.5 kB** | shareable pages and chat cards live on the new domain |
+
+So: one hostname, permanent redirects off the two aliases, and the prerendered metadata
+rebuilt. Everything §2–§5 asked for is in place.
+
+### Still open, and why
+
+1. **Search Console.** Nothing outside Google can tell you whether the property exists.
+   Add the **Domain** property `amateurbae.com` (the DNS `TXT` now verifies in seconds),
+   submit `https://amateurbae.com/sitemap.xml`, and URL-Inspect the home page plus three
+   video pages. Then §5 step 5 for the Change of Address tool, if you also verify
+   `https://rawclips.pages.dev` as a URL-prefix property.
+2. **The Worker's `SITE_URL`.** Invisible from the outside, because it only appears in the
+   page the Worker renders. Open any clip → the player is served from
+   `*.workers.dev` → the links inside it come from that variable. If anything in the bot's
+   player still says `rawclips.pages.dev`, set `SITE_URL = https://amateurbae.com` on the
+   Worker and **Deploy** — a variable change on a Worker does nothing until you deploy it.
+3. **`public/og-cover.jpg` is still missing**, and it shows: the home page's card came back
+   with **no image** (`"image": null`) while every video page has one. That is the documented
+   fallback — the site image is only advertised when the file exists. Drop a 1200×630 JPG
+   (keep it under ~300 KB) at `public/og-cover.jpg` and the next build puts it on the home
+   card; nothing else changes.
+4. **The GitHub Pages copy** (`https://nior122.github.io/Afterdark/`) still builds with its
+   own sub-path origin, on purpose — see §10's note about the asset base path. It is a third
+   copy of the site now; either retire it in the repository settings or leave it and accept
+   that it will never consolidate, because GitHub Pages cannot run the middleware that would
+   redirect it.
+
+### What to expect from here
+
+The domain was registered on 2026-12-09, so it has **one day** of history and no backlinks of
+its own. The redirects preserve what existed on the old host; they do not create trust. Weeks,
+not days, before the picture settles — and for an adult catalogue, SafeSearch keeps the head
+terms out of reach whatever the markup says. The measurable wins you already have are the
+correct ones: indexable per-video URLs, a sitemap that names the right host, cards that render
+in chat apps, and a single canonical hostname.
 
 ## Where the code agrees
 

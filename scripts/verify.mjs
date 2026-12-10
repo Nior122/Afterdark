@@ -917,6 +917,27 @@ console.log('— the SEO surface is documented, not just shipped')
     'the bounce diagnosis is missing or lost its evidence')
   check('it refuses to let the guard replace the rebuild',
     /Do not read that as a substitute for step 1/.test(migration) && /rel=canonical`? and `og:url`? name `rawclips\.pages\.dev`/.test(migration))
+  // Named one row at a time: an evidence table where any single line still satisfies the
+  // regex is not evidence, it is decoration. Deleting the www row must go red.
+  const live = (migration.split('## 11 ·')[1] || '').split('## Where the code')[0]
+  check('and the finished move is recorded with the measurements that proved it',
+    /## 11 · The move is done: measured on the live host/.test(migration) &&
+      live.length > 800 &&
+      /www\.amateurbae\.com\/` \| \*\*301/.test(live) &&
+      /rawclips\.pages\.dev\/` \| \*\*301/.test(live) &&
+      /172\.67\.151\.220/.test(live) &&
+      /<loc>` on `https:\/\/amateurbae\.com/.test(live) &&
+      /1200×630/.test(live),
+    `§11 evidence rows present: ${['www', 'rawclips 301', 'A records', 'loc', 'card'].filter((_, i) => [
+      /www\.amateurbae\.com\/` \| \*\*301/.test(live),
+      /rawclips\.pages\.dev\/` \| \*\*301/.test(live),
+      /172\.67\.151\.220/.test(live),
+      /<loc>` on `https:\/\/amateurbae\.com/.test(live),
+      /1200×630/.test(live),
+    ][i]).join(', ') || 'none'}`)
+  check('it still says what is genuinely open after the move',
+    /one day\*\* of history/.test(live) && /og-cover\.jpg` is still missing/.test(live) &&
+      /Search Console\./.test(live) && /Worker's `SITE_URL`/.test(live))
   check('the live-host proof tool is documented and wired up',
     /check-domain\.mjs/.test(migration) && /verify:domain/.test(migration))
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
