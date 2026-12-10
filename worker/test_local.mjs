@@ -429,10 +429,19 @@ class MockKV {
   async get(k) { return this.map.has(k) ? this.map.get(k) : null }
   async put(k, v, options) { this.map.set(k, String(v)); this.ttls.set(k, options?.expirationTtl ?? null) }
   async delete(k) { this.map.delete(k); this.ttls.delete(k) }
-  async list({ prefix = '', limit = 1000 } = {}) {
+  async list({ prefix = '', limit = 1000, cursor } = {}) {
+    // Cloudflare KV returns at most 1,000 keys per call and says so with
+    // `list_complete: false` + a `cursor`. The old mock always answered
+    // `list_complete: true`, which is exactly why the first-page-only bug in the
+    // index repair looked harmless: no test had ever had a tail.
+    const all = [...this.map.keys()].filter((k) => k.startsWith(prefix)).sort()
+    const from = cursor ? Math.max(0, Number(cursor) || 0) : 0
+    const page = all.slice(from, from + Math.min(Math.max(limit, 1), 1000))
+    const next = from + page.length
     return {
-      keys: [...this.map.keys()].filter((k) => k.startsWith(prefix)).slice(0, limit).map((name) => ({ name })),
-      list_complete: true,
+      keys: page.map((name) => ({ name })),
+      list_complete: next >= all.length,
+      cursor: next < all.length ? String(next) : undefined,
     }
   }
 }
@@ -2007,6 +2016,140 @@ async function main() {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session: 'sess-on-00002' }),
     })).json()
     check('switching it back off stops the writes', spent() === 0 && v2.counted === false, JSON.stringify({ ops: spent(), v2 }))
+  }
+
+  console.log('— index repair: one 1,000-key page must never decide what is deleted')
+  {
+    // What went wrong: the repair pass asked for the stored records with ONE
+    // `list` call — KV returns at most 1,000 keys per page — and treated the answer
+    // as the whole namespace. Anything past page 1 was then forgotten from `idx`
+    // ("my videos are gone", with the records still in KV), and a KV read that
+    // merely FAILED looked identical to a record having been deleted. Pinned five
+    // ways here, on a namespace deliberately bigger than one page.
+    const clip = (n) => `v-clip-${String(n).padStart(4, '0')}`
+    const N_ALL = 1300
+    const seed = () => {
+      const kv = new MockKV()
+      for (let i = 1; i <= N_ALL; i += 1) {
+        const id = clip(i)
+        kv.map.set(`v:${id}`, JSON.stringify({
+          // Higher number = newer, so "the last 500" is what the site should serve.
+          id, title: `Stored Clip ${i}`, kind: 'link', sourceUrl: 'https://source.test/x',
+          category: 'POV', tags: ['POV'], createdAt: 1_700_000_000_000 + i * 1000, width: 640, height: 360,
+        }))
+      }
+      return kv
+    }
+    const envFor = (kv) => ({
+      BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: kv, ADMIN_TOKEN: 'admin-secret', FEED_MEMO_MS: '0',
+    })
+    const openDashboard = async (env) => (await (await call(env, 'https://worker.test/api/admin/videos', {
+      headers: { Authorization: 'Bearer admin-secret' },
+    })).json())
+    const readIdx = (kv) => JSON.parse(kv.map.get('idx') || '[]')
+
+    // --- 1. a full index on a catalogue bigger than one KV page must not churn
+    {
+      const kv = seed()
+      const newest = []
+      for (let i = N_ALL - 499; i <= N_ALL; i += 1) newest.push(clip(i))
+      kv.map.set('idx', JSON.stringify(newest)) // 300 of them sit past page 1
+      const env = envFor(kv)
+      const page = await openDashboard(env)
+      const idx = readIdx(kv)
+      check('a dashboard open past 1,000 stored records keeps every indexed clip',
+        idx.length === 500 && newest.every((id) => idx.includes(id)),
+        JSON.stringify({ after: idx.length, lost: newest.filter((id) => !idx.includes(id)).length }))
+      check('and still serves 500 clips on the dashboard', page.videos.length === 500,
+        JSON.stringify({ n: page.videos.length }))
+      const feed = (await (await call(env, 'https://worker.test/api/videos')).json()).videos
+      check('the public feed keeps them too', feed.length === 500 && feed.some((v) => v.id === clip(N_ALL)),
+        JSON.stringify({ n: feed.length }))
+    }
+
+    // --- 2. adoption across pages, when the window has room (this needs the FULL walk)
+    {
+      const kv = seed()
+      const tail = [clip(1290), clip(1295), clip(1300)] // all beyond the first page
+      kv.map.set('idx', JSON.stringify(tail))
+      const env = envFor(kv)
+      await openDashboard(env)
+      const idx = readIdx(kv)
+      check('clips stored past the first page are still adopted when there is room',
+        tail.every((id) => idx.includes(id)) && idx.length > tail.length,
+        JSON.stringify({ after: idx.length, tailKept: tail.filter((id) => idx.includes(id)).length }))
+    }
+
+    // --- 3. a read that FAILS is not a deletion
+    {
+      const kv = seed()
+      const newest = []
+      for (let i = N_ALL - 499; i <= N_ALL; i += 1) newest.push(clip(i))
+      kv.map.set('idx', JSON.stringify(newest))
+      await openDashboard(envFor(kv)) // warm the snapshot first
+      const realGet = kv.get.bind(kv)
+      const flaky = new Set(newest.slice(0, 30)) // 30 < the shrink guard's budget:
+      kv.get = async (key) => {                  // only status-aware reads save these
+        if (String(key).startsWith('v:') && flaky.has(String(key).slice(2))) throw new Error('KV unavailable')
+        return realGet(key)
+      }
+      const env = envFor(kv)
+      await openDashboard(env)
+      kv.get = realGet
+      const idx = readIdx(kv)
+      check('a KV read failure keeps those clips listed instead of deleting them',
+        idx.length === 500 && newest.slice(0, 30).every((id) => idx.includes(id)),
+        JSON.stringify({ after: idx.length, missing: newest.slice(0, 30).filter((id) => !idx.includes(id)).length }))
+    }
+
+    // --- 4. mass disappearance is treated as an outage, not as housekeeping
+    {
+      const kv = seed()
+      const newest = []
+      for (let i = N_ALL - 499; i <= N_ALL; i += 1) newest.push(clip(i))
+      kv.map.set('idx', JSON.stringify(newest))
+      const env = envFor(kv)
+      await openDashboard(env)
+      for (const id of newest.slice(0, 200)) kv.map.delete(`v:${id}`)
+      await openDashboard(env)
+      check('a repair will not shrink the index by most of itself in one pass',
+        readIdx(kv).length === 500, JSON.stringify({ after: readIdx(kv).length }))
+    }
+
+    // --- 6. THE RECOVERY PATH: an index that was wiped (by the old bug, by a KV
+    // outage, by hand) must come back from the records themselves — with the
+    // NEWEST clips first, not an arbitrary slice of the alphabet.
+    {
+      const kv = seed()
+      kv.map.set('idx', '[]') // the shape the complaint arrived in
+      const env = envFor(kv)
+      const page = await openDashboard(env)
+      const idx = readIdx(kv)
+      const expectedNewest = []
+      for (let i = N_ALL - 499; i <= N_ALL; i += 1) expectedNewest.push(clip(i))
+      check('an emptied index is rebuilt from the stored records', idx.length === 500,
+        JSON.stringify({ after: idx.length }))
+      check('rebuilt with the newest clips, which is what the site should serve',
+        expectedNewest.every((id) => idx.includes(id)) && idx[0] === clip(N_ALL),
+        JSON.stringify({ head: idx[0], want: clip(N_ALL), missing: expectedNewest.filter((id) => !idx.includes(id)).length }))
+      check('and the feed serves them', page.videos.length === 500 && page.videos[0]?.id === clip(N_ALL),
+        JSON.stringify({ n: page.videos.length, head: page.videos[0]?.id }))
+    }
+
+    // --- 5b. an ordinary single delete still goes through
+    {
+      const kv = seed()
+      const newest = []
+      for (let i = N_ALL - 499; i <= N_ALL; i += 1) newest.push(clip(i))
+      kv.map.set('idx', JSON.stringify(newest))
+      const env = envFor(kv)
+      await openDashboard(env)
+      kv.map.delete(`v:${newest[0]}`)
+      await openDashboard(env)
+      const idx = readIdx(kv)
+      check('a single genuinely deleted clip is still dropped from the index',
+        !idx.includes(newest[0]) && idx.length === 499, JSON.stringify({ after: idx.length }))
+    }
   }
 
   console.log('\n' + `${passed} passed, ${failed} failed`)

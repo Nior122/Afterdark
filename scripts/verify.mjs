@@ -1479,6 +1479,85 @@ console.log('\u2014 KV budget: the catalogue is one read, and views are not coun
     'the daily KV counter rolls at 00:00 UTC — saying so stops a re-deploy being read as a failure')
 }
 
+console.log('\u2014 index repair: one 1,000-key KV page may not decide what is deleted')
+{
+  // Build 2026-12-10.2 asked KV for the list of stored records with a single
+  // `list` call — 1,000 keys a page — and treated the answer as the whole namespace,
+  // then dropped everything it did not mention from `idx`. On a catalogue past 1,000
+  // records that emptied the site's list while leaving the files untouched, and a KV
+  // read that merely failed looked identical to a deleted clip. The Worker suite
+  // proves the behaviour; these pins stop the guards from being "simplified" away by
+  // the next person who reads the function.
+  const worker = await readFile(join(root, 'worker', 'worker.js'), 'utf8')
+  const suite = await readFile(join(root, 'worker', 'test_local.mjs'), 'utf8')
+
+  check('the repair walks EVERY page of the listing',
+    /async function listVideoKeys\(env/.test(worker)
+      && /res\?\.list_complete === true/.test(worker)
+      && /cursor = res\?\.cursor/.test(worker),
+    'KV returns at most 1,000 keys per call; the walk has to keep going')
+  check('no single-page listing is left in the repair path',
+    !/env\.VIDEOS\.list\(\{ prefix: 'v:', limit: 1000 \}\)/.test(worker),
+    'the one-page call is the bug — it must not come back "as an optimisation"')
+  check('a partial listing can add but never delete',
+    /const \{ ids: stored, complete \} = await listVideoKeys\(env\)/.test(worker)
+      && /if \(complete\) \{\s*for \(const id of Object\.keys\(byId\)\)/.test(worker),
+    'forgetting a record requires a walk that finished')
+  check('a read that FAILS is not a record that is gone',
+    /async function readVideoStatus\(env, id\)/.test(worker)
+      && /return \{ state: 'error' \}/.test(worker)
+      && /keep\.add\(id\) \/\/ state === 'error'/.test(worker)
+      && /if \(state === 'error'\) continue/.test(worker),
+    'readVideo swallows errors as null; the repair must not treat that as a deletion')
+  check('one pass may not shrink the index by most of itself',
+    /function indexShrinkAllowed\(before, after\)/.test(worker)
+      && (worker.match(/indexShrinkAllowed\(/g) || []).length === 3
+      && /Math\.max\(25, Math\.ceil\(before\.length \* 0\.1\)\)/.test(worker),
+    'a mass disappearance is an outage or a bug, never housekeeping')
+  check('adoption never churns a full served window',
+    /const room = Math\.max\(0, MAX_INDEX - ids\.length\)/.test(worker)
+      && /if \(room > 0\)/.test(worker)
+      && /const room2 = Math\.max\(0, MAX_INDEX - living\.length\)/.test(worker),
+    'adopting stored-but-unindexed records when the window is full evicts live clips')
+  check('and a rebuilt index comes back newest-first, with bounded reads',
+    /candidates\.sort\(\(a, b\) => b\.at - a\.at\)/.test(worker)
+      && /found\.sort\(\(a, b\) => b\.at - a\.at\)/.test(worker)
+      && /const ADOPTION_READ_BUDGET = 2000/.test(worker),
+    'a recovery pass must not read the whole namespace on every open')
+  // The fixture used to lie: it always answered `list_complete: true`, which is
+  // precisely why a page-1-only repair looked fine for as long as it did.
+  check('the mocked KV paginates like the real one, so the suite can see a tail',
+    /list_complete: next >= all\.length/.test(suite) && /cursor: next < all\.length/.test(suite),
+    'a non-paginating mock hides this entire class of bug')
+  check('the suite covers a catalogue bigger than one page',
+    /const N_ALL = 1300/.test(suite)
+      && /keeps every indexed clip/.test(suite)
+      && /a KV read failure keeps those clips listed instead of deleting them/.test(suite)
+      && /rebuilt with the newest clips/.test(suite),
+    "the regression that made the owner's videos disappear has to stay pinned")
+
+  // And the story has to be in the docs, because the owner is the one who has to
+  // re-paste the Worker and then open the dashboard to recover the list.
+  const walkthrough = await readFile(join(root, 'docs', 'cloudflare-setup-walkthrough.md'), 'utf8')
+  const botDocs = await readFile(join(root, 'docs', 'telegram-bot-setup.md'), 'utf8')
+  const readme = await readFile(join(root, 'README.md'), 'utf8')
+  check('the walkthrough explains the 1,000-key page and the rules',
+    /at most 1,000 keys per call/.test(walkthrough)
+      && /`2026-12-10\.2`/.test(walkthrough)
+      && /listVideoKeys/.test(walkthrough) && /indexShrinkAllowed/.test(walkthrough)
+      && /readVideoStatus/.test(walkthrough),
+    'an owner reading this needs the cause, not just the fix')
+  check('the bot docs answer "all my videos are gone" with the recovery path',
+    /All the videos vanished from the site/.test(botDocs)
+      && /rebuilds `idx` from them/.test(botDocs)
+      && /do \*\*not\*\* press bulk delete/.test(botDocs)
+      && /2026-12-10\.3/.test(botDocs),
+    'the records survive; the docs have to say so, and say what NOT to do')
+  check('MAX_INDEX (the served window) is documented and commented',
+    /`MAX_INDEX = 500`/.test(readme) && /How many clips the index/.test(worker),
+    '"and the rest are gone" is often this cap, not a bug — it has to be findable')
+}
+
 console.log('— deploy stamp (the Worker is pasted into a dashboard, so it needs a marker)')
 {
   const source = await readFile(join(root, 'worker/worker.js'), 'utf8')

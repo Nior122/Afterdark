@@ -270,6 +270,14 @@ baked into the build, so none of it needs a rebuild:
   file cap, since a post link never passes the file through the bot.
   When the run finishes: **Publish all**, **Review each**
   (jumps to Drafts) or **Discard batch** (only the drafts this run created).
+- **The catalogue is a window, not the whole store** — `MAX_INDEX = 500` ids live in the
+  KV key `idx`; every published clip stays as its own `v:<id>` record, and a new publish
+  evicts the oldest from the window. A self-heal pass (`reconcileIndex`, run when the
+  dashboard opens) rebuilds that list from the records if it is ever lost or shortened:
+  it walks **every** page of the KV listing (1,000 keys a page), treats a read *error* as
+  "unknown" rather than "deleted", refuses any rewrite that would drop more than
+  `max(25, 10 %)` of the index in one pass, and adopts newest-first. That pass is the
+  reason a lost `idx` is recoverable instead of fatal.
 - **Bulk video management** — the *Videos* tab has search, a category filter and sorting
   (most views / newest / title A–Z), pagination, and checkbox selection with a bulk bar: delete
   many at once or recategorise the selection (`POST /api/admin/videos/bulk-delete` and
