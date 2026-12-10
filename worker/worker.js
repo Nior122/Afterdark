@@ -128,7 +128,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-11-11.1'
+const WORKER_BUILD = '2026-12-10.1'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -222,9 +222,17 @@ export default {
     const { pathname } = url
 
     if (pathname === '/' || pathname === '/health') {
-      return new Response(`AfterDark Telegram bot worker: ok · build ${WORKER_BUILD}`, {
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-      })
+      // The build stamp answers "did my paste take?". This also answers the
+      // question a domain move leaves open: SITE_URL is a Worker *variable*, so
+      // nothing on the site itself reveals whether it still names the old host —
+      // it only ever shows up inside a bot reply. Print it here and `curl
+      // https://<worker>/health` settles it (scripts/check-domain.mjs --worker
+      // does exactly that and compares the hostname against the site it checked).
+      const site = String(env.SITE_URL || '').trim().replace(/\/+$/, '')
+      return new Response(
+        `AfterDark Telegram bot worker: ok · build ${WORKER_BUILD} · site ${site || 'unset'}`,
+        { headers: { 'Content-Type': 'text/plain; charset=utf-8' } },
+      )
     }
 
     if (pathname === '/telegram/webhook' && request.method === 'POST') {

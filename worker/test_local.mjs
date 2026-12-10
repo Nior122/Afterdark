@@ -498,6 +498,16 @@ async function main() {
     // tell which code is live. It must name the build, not just say "ok".
     const health = await (await call(env, 'https://worker.test/health')).text()
     check('health reports the deploy stamp (YYYY-MM-DD.N)', /ok · build \d{4}-\d{2}-\d{2}\.\d+/.test(health), health)
+    // SITE_URL is otherwise invisible from the outside — a variable that only ever
+    // surfaces inside a Telegram message. /health is where you can read it.
+    check('health says when the site variable is unset (the state that leaves the bot linking nothing)',
+      /· site unset/.test(health), health)
+    {
+      const withSite = { ...env, SITE_URL: 'https://amateurbae.com/' }
+      const h2 = await (await call(withSite, 'https://worker.test/health')).text()
+      check('health prints the site origin, trailing slash removed',
+        /· site https:\/\/amateurbae\.com$/.test(h2), h2)
+    }
   }
   check('bad webhook secret -> 401', (await webhook(env, msg(111, { text: '/start' }), 'wrong')).status === 401)
 

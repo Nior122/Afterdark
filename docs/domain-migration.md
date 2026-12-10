@@ -475,15 +475,21 @@ pages keep whatever origin they were built with, so until a build runs with the 
 which tells Google the old host is the real one. That is worse for a site you are trying to
 rank than the redirect was. Set the variable, deploy, then run the checker.
 
-### What a crawler sees in the meantime
+### What a crawler sees before the delegation answers
 
-*(Resolved on 2026-12-10 — see §11. Kept because this is the state every freshly bought
-domain starts in, and the diagnosis order below is the one that works.)*
+*(This is what `amateurbae.com` was for its first day; §11 has the state after the move.
+Kept because every freshly bought domain starts here, and because it is the honest answer to
+"what happens if I never finish step 2".)*
 
-Nothing. `amateurbae.com` does not resolve, so it cannot be indexed, cannot be verified in
-Search Console (the DNS `TXT` record will not be readable until Cloudflare is serving the
-zone) and cannot be tested. Meanwhile `rawclips.pages.dev` is the only real copy of the
-site, and every link you have already sent works. There is no urgency beyond step 1.
+Nothing. While the nameservers answer SERVFAIL the domain cannot be indexed, cannot be
+verified in Search Console (the DNS `TXT` record is not readable until Cloudflare is serving
+the zone) and cannot be tested at all. Meanwhile the old host is the only real copy of the
+site, every link already sent works, and an unfinished move costs nothing beyond the domain
+fee — so there is no urgency past step 1.
+
+What is NOT harmless is finishing the DNS and skipping the rebuild. That is the state where
+the new domain answers real visitors and serves them pages whose `rel=canonical` and `og:url`
+name the old host: the move looks complete from outside and tells Google the opposite.
 
 ## 11 · The move is done: measured on the live host (2026-12-10)
 
@@ -510,21 +516,50 @@ rebuilt. Everything §2–§5 asked for is in place.
    submit `https://amateurbae.com/sitemap.xml`, and URL-Inspect the home page plus three
    video pages. Then §5 step 5 for the Change of Address tool, if you also verify
    `https://rawclips.pages.dev` as a URL-prefix property.
-2. **The Worker's `SITE_URL`.** Invisible from the outside, because it only appears in the
-   page the Worker renders. Open any clip → the player is served from
-   `*.workers.dev` → the links inside it come from that variable. If anything in the bot's
-   player still says `rawclips.pages.dev`, set `SITE_URL = https://amateurbae.com` on the
-   Worker and **Deploy** — a variable change on a Worker does nothing until you deploy it.
-3. **`public/og-cover.jpg` is still missing**, and it shows: the home page's card came back
-   with **no image** (`"image": null`) while every video page has one. That is the documented
-   fallback — the site image is only advertised when the file exists. Drop a 1200×630 JPG
-   (keep it under ~300 KB) at `public/og-cover.jpg` and the next build puts it on the home
-   card; nothing else changes.
-4. **The GitHub Pages copy** (`https://nior122.github.io/Afterdark/`) still builds with its
+2. **The Worker's `SITE_URL`, checked instead of guessed.** The Worker holds its own copy of
+   the site origin, and no page on the site is built from it — it only ever surfaces inside a
+   bot reply, which is why a finished domain move can leave the bot linking the old host in
+   silence. `GET /health` now prints it:
+
+   ```bash
+   curl -s https://afterdark-bot.<you>.workers.dev/health
+   # AfterDark Telegram bot worker: ok · build 2026-12-10.1 · site https://amateurbae.com
+   node scripts/check-domain.mjs https://amateurbae.com --worker https://afterdark-bot.<you>.workers.dev
+   ```
+
+   `site unset` or an old hostname means: Workers → Settings → Variables → set
+   `SITE_URL = https://amateurbae.com`, then **Deploy** — a variable change on a Worker does
+   nothing until you deploy it. The same line reports the build stamp, so it also answers
+   "is the Worker I am talking to the Worker in this repository?"
+3. **Watch the index grow, not the redirects.** Nothing left to configure on the hostname.
+4. **Some `<image:loc>` entries still name a third-party CDN.** A clip gets a self-hosted
+   card only while it is inside `VITE_PREVIEW_LIMIT` (and only if `sharp` installed on the
+   build host); the rest of the sitemap points at the source poster — `cdn4.telesco.pe`,
+   `static-ca-cdn.eporner.com` and friends. Google accepts a third-party image URL, but a host
+   that hotlink-blocks or expires its thumbs contributes nothing, and the entry silently
+   disappears from Image Search. `npm run verify` prints how the split falls in the current
+   build; raising `VITE_PREVIEW_LIMIT` (and re-running the build) is the lever, not editing the
+   sitemap.
+5. **The GitHub Pages copy** (`https://nior122.github.io/Afterdark/`) still builds with its
    own sub-path origin, on purpose — see §10's note about the asset base path. It is a third
    copy of the site now; either retire it in the repository settings or leave it and accept
    that it will never consolidate, because GitHub Pages cannot run the middleware that would
    redirect it.
+
+### Closed after the measurements above
+
+Two things the table could not fix on its own, both shipped since:
+
+* **The home page now has a card image.** It arrived with `"image": null` for one reason:
+  `public/og-cover.jpg` did not exist, and the build only advertises an image it can find. It
+  is 1200×630, 61 kB, encoded with full 4:4:4 chroma (at the usual 4:2:0 a seam cuts through
+  the wordmark's letters), and it lives in the repository rather than being generated during
+  the build, so a host without the dev toolchain still ships it. Regenerate with
+  `python3 scripts/og-cover-svg.py && npm run og-cover`. The head also carries
+  `og:image:width`/`height`/`type`/`alt` measured from the file, and both suites check that
+  claim against the bytes rather than against the build's intentions.
+* **The Worker's `SITE_URL` is readable from outside** (item 2 above): "did the bot move with
+  the site?" is a `curl`, not a memory.
 
 ### What to expect from here
 

@@ -33,12 +33,12 @@
  *
  * Run by `npm run build`; can also be run on its own after a build.
  */
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadCatalogue } from './load-catalogue.mjs'
-import { buildPreviewCards } from './preview-card.mjs'
+import { buildPreviewCards, jpegSize } from './preview-card.mjs'
 import {
   SITE_NAME,
   applyHead,
@@ -82,6 +82,25 @@ const basePath = (() => {
     return '/'
   }
 })()
+
+/**
+ * Why the built pages can survive living below the deploy root.
+ *
+ * `vite.config.ts` sets `base: './'` so one build serves a domain root, a GitHub
+ * Pages sub-path or any other host without a rebuild — which means every emitted
+ * page asks for `./assets/index.js` and `./favicon.svg` RELATIVE TO THE DOCUMENT.
+ * Resolved from `/v/<id>/` that is `/v/<id>/assets/index.js`: not an asset, a 404,
+ * and the SPA never boots.
+ *
+ * `applyHead` is what prevents that. It injects `<base href="${basePath}" />`
+ * (`/` at a domain root, `/Afterdark/` on a sub-path host) into every page it
+ * writes, so the browser resolves `./assets/…` from the deploy root at any depth.
+ * The tag is load-bearing: remove it and every prerendered page renders as
+ * unstyled text while still reporting flawless Open Graph — preview tooling does
+ * not run JavaScript, so no crawler-side check would ever notice. That asymmetry
+ * is why `scripts/verify.mjs` asserts the tag, its value, and that the asset URLs
+ * each page asks for really exist once the base is applied.
+ */
 
 /** Warm up the crawler's connection to the feed origin the app calls. */
 const PRECONNECT = (() => {
@@ -131,8 +150,12 @@ const NEUTRAL_DESCRIPTION = `${SITE_NAME} — every clip has its own page, with 
  * no specific video is named here (that is a video page's job, and the home page
  * must keep listing none).
  */
-const hasCover = existsSync(join(root, 'public', 'og-cover.jpg'))
+const COVER_FILE = join(root, 'public', 'og-cover.jpg')
+const hasCover = existsSync(COVER_FILE)
 const COVER_URL = `${SITE_URL}/og-cover.jpg`
+/** Measured from the file, so the tags cannot drift from the JPEG they describe. */
+const coverSize = hasCover ? jpegSize(readFileSync(COVER_FILE)) : null
+const COVER_ALT = `${SITE_NAME} — every clip has its own page. 18+ only.`
 
 /** The card every non-video page shows when it is pasted into a chat. */
 const SITE_CARD = [
@@ -143,7 +166,17 @@ const SITE_CARD = [
   `<meta property="og:description" content="${escapeHtml(NEUTRAL_DESCRIPTION)}" />`,
   `<meta property="og:url" content="${escapeHtml(`${SITE_URL}/`)}" />`,
   ...(hasCover ? [`<meta property="og:image" content="${escapeHtml(COVER_URL)}" />`] : []),
-  `<meta name="twitter:card" content="${hasCover ? 'summary_large_image' : 'summary'}" />`,
+  // Only as complete as the file allows: a wrong width/height pair is worse than
+  // none, and a card with no image must not claim either.
+  ...(hasCover && coverSize
+    ? [
+        `<meta property="og:image:width" content="${coverSize.width}" />`,
+        `<meta property="og:image:height" content="${coverSize.height}" />`,
+        `<meta property="og:image:type" content="image/jpeg" />`,
+        `<meta property="og:image:alt" content="${escapeHtml(COVER_ALT)}" />`,
+      ]
+    : []),
+  `<meta name="twitter:card" content="${hasCover && coverSize ? 'summary_large_image' : 'summary'}" />`,
   `<meta name="twitter:title" content="${escapeHtml(SITE_NAME)}" />`,
   `<meta name="twitter:description" content="${escapeHtml(NEUTRAL_DESCRIPTION)}" />`,
   ...(hasCover ? [`<meta name="twitter:image" content="${escapeHtml(COVER_URL)}" />`] : []),
@@ -409,6 +442,19 @@ async function main() {
     } else {
       console.log(`✓ ${thumbs.length}/${total} grid images are free static files in this deployment; ${total - thumbs.length} still fall back to the Worker per view`)
     }
+  }
+
+  // What the sitemap actually advertises to Image Search. A clip only gets a
+  // self-hosted card inside VITE_PREVIEW_LIMIT (and only if sharp installed on
+  // this host); everything else points at the source CDN, which Google can read
+  // but a hotlink-blocking host cannot serve. Saying the number out loud is the
+  // difference between a coverage decision and a surprise — docs/domain-migration.md
+  // §11 explains the lever (raise the limit and rebuild, never edit the sitemap).
+  {
+    const own = videos.filter((video) => covers.get(video.id)?.path).length
+    const line = `✓ sitemap images: ${own}/${videos.length} self-hosted /previews cards, ${videos.length - own} still name a third-party source host`
+    if (own === 0) console.warn(`⚠️  ${line.replace('✓', '')} — no clip has a card on this deployment (no sharp, or VITE_PREVIEW_LIMIT=0): Image Search depends on hosts you do not control`)
+    else console.log(line)
   }
 
   for (const video of videos) {

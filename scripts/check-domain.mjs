@@ -5,6 +5,7 @@
  *   node scripts/check-domain.mjs https://amateurbae.com
  *   node scripts/check-domain.mjs https://amateurbae.com --old https://rawclips.pages.dev
  *   node scripts/check-domain.mjs http://127.0.0.1:4173 --insecure     # local dist/
+ *   node scripts/check-domain.mjs https://amateurbae.com --worker https://afterdark-bot.x.workers.dev
  *
  * `npm run verify` proves what a BUILD emitted. It cannot prove what a HOST is
  * serving: the domain may not resolve yet, the Pages project may not have the
@@ -22,6 +23,8 @@
  * is a tool for the evening you move the domain.
  */
 
+import { readFileSync } from 'node:fs'
+
 const argv = process.argv.slice(2)
 const flag = (name) => argv.includes(name)
 const opt = (name, fallback = '') => {
@@ -31,7 +34,7 @@ const opt = (name, fallback = '') => {
 
 const target = argv.find((arg) => /^https?:\/\//.test(arg)) || opt('--url')
 if (!target) {
-  console.error('usage: node scripts/check-domain.mjs https://yourdomain.com [--old https://old.host] [--insecure] [--timeout 15000]')
+  console.error('usage: node scripts/check-domain.mjs https://yourdomain.com [--old https://old.host] [--worker https://bot.workers.dev] [--insecure] [--timeout 15000]')
   process.exit(2)
 }
 
@@ -134,6 +137,20 @@ async function grab(url) {
   }
 }
 
+/**
+ * The same fetch, but keeping the bytes: an `og:image` is a claim about a file,
+ * and the only honest way to check it is to read the file's own header.
+ */
+async function grabBytes(url) {
+  try {
+    const response = await fetch(url, { redirect: 'follow', headers: HEADERS, signal: AbortSignal.timeout(TIMEOUT) })
+    if (!response.ok) return { ok: false, url, status: response.status, error: `${response.status} ${response.headers.get('content-type') || ''}`.trim() }
+    return { ok: true, url, status: response.status, bytes: Buffer.from(await response.arrayBuffer()) }
+  } catch (error) {
+    return { ok: false, url, error: classify(error, url) }
+  }
+}
+
 /** Does this URL name the site (this host, inside this deployment's base path)? */
 const onSite = (value) => {
   if (!value) return false
@@ -217,6 +234,46 @@ check('the title names the site', /<title>[^<]*AfterDark/i.test(home.body), firs
 check('the homepage is indexable', /<meta name="robots" content="index, follow/.test(home.body),
   first(home.body, /<meta name="robots" content="([^"]+)"/))
 check('the body is not an empty shell', /<div[^>]*id="root"[^>]*>\s*<[a-z]/i.test(home.body), 'nothing prerendered inside #root')
+
+/**
+ * A paste of the home URL is the most-shared thing a site has, and it is the one
+ * card the build folder cannot prove: `public/og-cover.jpg` is optional by design,
+ * so an image-less home card degrades quietly to text while every other crawler
+ * check still passes. So ask the live host, and read the file it points at.
+ */
+console.log('\n— the homepage as a card')
+{
+  const homeImage = first(home.body, /<meta property="og:image" content="([^"]+)"/)
+  const declared = {
+    width: Number(first(home.body, /<meta property="og:image:width" content="(\d+)"/) || 0),
+    height: Number(first(home.body, /<meta property="og:image:height" content="(\d+)"/) || 0),
+  }
+  if (check('the homepage advertises a card image', Boolean(homeImage),
+    'no og:image — a pasted link previews as bare text. Add public/og-cover.jpg ' +
+      '(python3 scripts/og-cover-svg.py && npm run og-cover) and rebuild.')) {
+    check('it names this hostname, not another copy of the site', onSite(homeImage), homeImage)
+    const card = await grabBytes(absolute(homeImage))
+    check('the file itself loads', card.ok, card.ok ? String(card.status) : card.error)
+    if (card.ok) {
+      const { jpegSize } = await import('./preview-card.mjs')
+      const actual = jpegSize(card.bytes)
+      check('and it is a real JPEG, not an error page served as an image', Boolean(actual),
+        card.bytes.slice(0, 24).toString('utf8').replace(/[^ -~]/g, '.'))
+      if (actual) {
+        check('the declared dimensions are the file’s own',
+          !declared.width || (declared.width === actual.width && declared.height === actual.height),
+          `head says ${declared.width}×${declared.height}, the file is ${actual.width}×${actual.height}`)
+        // Below ~300px on the short edge the apps draw a small square thumb beside
+        // the text instead of a card, which is the entire reason the file exists.
+        check('it is big enough for the apps to draw it large',
+          Math.min(actual.width, actual.height) >= 300, `${actual.width}×${actual.height}`)
+        console.log(`  · the card image is ${(card.bytes.length / 1000).toFixed(1)} kB`)
+      }
+    }
+  }
+  const layout = first(home.body, /<meta name="twitter:card" content="([^"]+)"/)
+  check('and it asks for the large layout', layout === 'summary_large_image', layout || 'no twitter:card')
+}
 
 // ------------------------------------------------------------- sitemap ----
 console.log('\n— sitemap')
@@ -362,6 +419,53 @@ if (origin.protocol === 'https:' && !local) {
       check('www is moved to the bare domain', www.status === 301 && onSite(www.location), `${www.status} -> ${www.location}`)
     }
   }
+}
+
+// ------------------------------------------------------- the Worker's own view ----
+//
+// A domain move has a second half that no page on the site can show you: the
+// Worker holds its OWN `SITE_URL` variable (it is what the bot's `/admin` reply and
+// any link it hands out are built from), and a Worker variable is invisible from
+// the outside — nothing the site serves is built from it. So `/health` prints it,
+// and asking the Worker directly is the only proof that the bot is not still
+// pointing people at the old hostname. The build stamp rides along in the same
+// line, which answers the other question nobody can remember the answer to: is the
+// Worker that is deployed the Worker that is in this repository?
+const workerUrl = opt('--worker')
+if (workerUrl) {
+  console.log('\n— the Worker (the bot, the feed, and every link it hands out)')
+  const health = await grab(`${workerUrl.replace(/\/+$/, '')}/health`)
+  if (check('the Worker answers /health', health.ok && health.status === 200, health.ok ? String(health.status) : health.error)) {
+    const stamp = first(health.body, /build (\d{4}-\d{2}-\d{2}\.\d+)/)
+    const siteVar = first(health.body, /· site (\S+)/)
+    let repoStamp = ''
+    try {
+      repoStamp = (readFileSync(new URL('../worker/worker.js', import.meta.url), 'utf8').match(/WORKER_BUILD = '([^']+)'/) || [])[1] || ''
+    } catch {
+      note('cannot read worker/worker.js', 'skipping the deployed-vs-repository comparison')
+    }
+    check('the deployed Worker is the code in this repo', !repoStamp || stamp === repoStamp,
+      `deployed ${stamp || 'no stamp in /health'} vs repository ${repoStamp || '?'}` +
+      (stamp && repoStamp && stamp !== repoStamp ? ' — the running Worker predates these fixes: paste worker/worker.js into the dashboard and press Deploy, then re-check' : ''))
+    check('SITE_URL is set on the Worker', Boolean(siteVar) && siteVar !== 'unset',
+      siteVar || 'no `· site` field — this Worker predates that report, so update it')
+    if (siteVar && siteVar !== 'unset') {
+      let workerHost = ''
+      try { workerHost = new URL(siteVar).hostname } catch { workerHost = '' }
+      // A local `dist/` build is legitimately paired with the production Worker,
+      // so on loopback this is information, never a failure.
+      if (local) {
+        note('Worker SITE_URL vs this local target', `the Worker links ${workerHost} (checking a local build, so that is expected)`)
+      } else {
+        check('and it names the hostname under test, not a stale one', workerHost === origin.hostname,
+          `the Worker links ${workerHost || siteVar}, this check is about ${origin.hostname}`)
+      }
+    } else {
+      note('the Worker has no SITE_URL', 'the bot cannot link to the site: set SITE_URL = ' + `${origin.protocol}//${origin.hostname} under Workers → Settings → Variables, then Deploy`)
+    }
+  }
+} else {
+  note('no --worker host given', 'add  --worker https://<name>.<account>.workers.dev  to prove the bot links here as well')
 }
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed, ${noted} note(s)`)
