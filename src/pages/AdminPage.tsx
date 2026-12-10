@@ -113,6 +113,7 @@ export default function AdminPage() {
   const [adDraft, setAdDraft] = useState<AdConfig>(() => ({ ...EMPTY_ADS }))
   // Unsaved ad edits must not be overwritten by a background refresh.
   const [adsDirty, setAdsDirty] = useState(false)
+  const countingOff = useRef(false)
 
   useEffect(() => {
     applyNeutralMeta()
@@ -175,7 +176,14 @@ export default function AdminPage() {
   // bucket is re-read every minute, and the reset countdown moves with it.
   useEffect(() => {
     if (!signedIn) return
-    const tick = () => void admin.dailyViews().then(setDaily).catch(() => {})
+    // With counting switched off the daily bucket cannot move, so the tab stops
+    // reading it. Seven KV reads a minute, forever, for a number that is defined
+    // to stay still is how an open dashboard tab spends a day's quota by itself.
+    // Flipping the switch on the card below re-reads immediately.
+    const tick = () => {
+      if (countingOff.current) return
+      void admin.dailyViews().then(setDaily).catch(() => {})
+    }
     // Foreground only. This one tick is the loudest thing the site does when no
     // one is visiting: a dashboard tab left open in the background asked the
     // Worker once a minute — 1,440 requests and the same number of KV reads per
@@ -193,6 +201,12 @@ export default function AdminPage() {
       document.removeEventListener('visibilitychange', onVisible)
     }
   }, [signedIn])
+
+  // The minute tick reads this instead of `daily` (the effect must not restart
+  // on every poll, and `daily` would be a stale value inside that closure).
+  useEffect(() => {
+    countingOff.current = daily?.counting === false
+  }, [daily])
 
   /** Runs an action with the shared busy/error/notice plumbing; true on success. */
   const run = useCallback(
@@ -400,7 +414,24 @@ export default function AdminPage() {
       {notice && <Notice tone="ok">{notice}</Notice>}
 
       {/* Daily views — counts real (deduped) views and resets at 12:00 AM Lagos time. */}
-      <DailyViewsCard daily={daily} />
+      <DailyViewsCard
+        daily={daily}
+        busy={busy === 'counting'}
+        onSetCounting={(on) =>
+          void run('counting', async () => {
+            const next = await admin.setCountViews(on)
+            setSettings(next)
+            setDaily(await admin.dailyViews())
+            setNotice(
+              on
+                ? 'View counting is on: every new view is a KV write. Watch the free plan\'s daily budget '
+                  + '(1,000 writes) while traffic grows.'
+                : 'View counting is off. Nothing is written per visit, and the site keeps showing its '
+                  + 'placeholder counts on every card — the numbers above are the last ones taken.',
+            )
+          })
+        }
+      />
 
       {/* Mode switch */}
       <section className="mt-5 rounded-2xl border border-line bg-panel p-4">
@@ -1814,14 +1845,28 @@ function formatCountdown(ms: number): string {
   return `${hours}h ${String(minutes).padStart(2, '0')}m`
 }
 
-function DailyViewsCard({ daily }: { daily: AdminDailyViews | null }) {
+function DailyViewsCard({
+  daily,
+  busy = false,
+  onSetCounting,
+}: {
+  daily: AdminDailyViews | null
+  busy?: boolean
+  onSetCounting?: (on: boolean) => void
+}) {
   const count = daily?.count ?? 0
   const yesterday = daily?.yesterday ?? 0
   const history = daily?.history ?? []
   const max = Math.max(1, ...history.map((entry) => entry.count))
   const delta = count - yesterday
+  // null = the deployed Worker predates the switch (it counted, always).
+  const counting = daily?.counting ?? null
   return (
-    <section className="mt-5 rounded-2xl border border-line bg-panel p-4" data-daily-views="">
+    <section
+      className="mt-5 rounded-2xl border border-line bg-panel p-4"
+      data-daily-views=""
+      data-view-counting={counting === false ? 'off' : counting === true ? 'on' : 'unknown'}
+    >
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <h2 className="flex items-center gap-1.5 text-[14px] font-bold text-ink">
@@ -1838,10 +1883,35 @@ function DailyViewsCard({ daily }: { daily: AdminDailyViews | null }) {
             )}
           </p>
           <p className="mt-1.5 text-[12px] leading-relaxed text-muted">
-            Real (deduplicated) views across every video · resets in {formatCountdown(msUntilLagosMidnight())}
-            , at 12:00 AM Lagos time (WAT)
-            {daily && yesterday > 0 ? ` · yesterday ${yesterday.toLocaleString()}` : ''}
+            {counting === false ? (
+              <>
+                <span className="font-semibold text-ink">View counting is off.</span> A counted view is a KV
+                write and the free plan gives 1,000 a day, so nothing is recorded per visit — the numbers above
+                are the last ones taken. Every card on the site still shows a view count (a placeholder, the one
+                the pages have always fallen back to).{' '}
+              </>
+            ) : (
+              <>
+                Real (deduplicated) views across every video · resets in {formatCountdown(msUntilLagosMidnight())}
+                , at 12:00 AM Lagos time (WAT)
+                {daily && yesterday > 0 ? ` · yesterday ${yesterday.toLocaleString()}` : ''}{' '}
+              </>
+            )}
           </p>
+          {counting !== null && onSetCounting && (
+            <p className="mt-2">
+              <button
+                type="button"
+                onClick={() => onSetCounting(counting === false)}
+                disabled={busy}
+                data-counting-toggle=""
+                className="flex h-8 items-center gap-1.5 rounded-full bg-raise px-3 text-[12px] font-semibold text-ink hover:bg-sunken disabled:opacity-50"
+              >
+                {busy ? <Loader2 size={13} className="animate-spin" /> : <Eye size={13} />}
+                {counting === false ? 'Turn view counting on' : 'Turn view counting off'}
+              </button>
+            </p>
+          )}
           {!daily && (
             <p className="mt-1.5 text-[12px] leading-relaxed text-amber-600" data-daily-views-stale="">
               Nothing to read from your Worker yet — the daily buckets live in it, so this stays an em-dash

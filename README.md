@@ -56,7 +56,7 @@ re-added by link.
 **Telegram CTA:** every opened video — the watch page in public mode and the standalone `/v/…` page in
 direct mode — shows one animated Telegram-blue button, *Watch Full Video* with a paper-plane, between the
 like/share row and the description box (under the title on direct pages), always outside the box and never
-on grid cards. It links to the owner's bot (`https://t.me/KasiQueenbot`, constant `TELEGRAM_CTA_URL` in
+on grid cards. It links to the owner's bot (`https://t.me/instagrammake`, constant `TELEGRAM_CTA_URL` in
 `src/components/TelegramCta.tsx`; change it there and rebuild). Being page-level, it covers existing and
 future videos alike. The label sheens, the plane nudges every few seconds and the pill breathes — all
 motion stops under `prefers-reduced-motion`, and the link opens in a new tab with `noopener noreferrer`.
@@ -184,11 +184,13 @@ Full guide: [docs/google-search-console.md](docs/google-search-console.md).
 Forward a video to a Telegram bot and it appears on the site for everyone — including videos
 from private chats/channels that the public embed cannot reach. A tiny Cloudflare Worker
 (`worker/worker.js`) receives the bot's updates, stores only Telegram file IDs in KV, publishes
-a JSON feed at `/api/videos` (each video carries its real `views` count), and proxies
+a JSON feed at `/api/videos` (each video carries a `views` count), and proxies
 playback/thumbnails so the bot token never reaches the browser. Both public read paths are
 memoized per Worker instance for 60 s (a publish, delete or repair invalidates instantly, and
-`FEED_MEMO_MS` tunes it), so KV quota scales with how often the catalogue *changes*, not with
-page views — the same proxy now also serves
+`FEED_MEMO_MS` tunes it), and the catalogue itself is cached as **one** KV key (`snap:v1`), so
+reading 300 clips costs 2 operations instead of 601 (and even the first read after a deploy is
+one get per record, ~302, not ~900) — KV quota scales with how often the
+catalogue *changes*, not with page views or dashboard clicks. The same proxy also serves
 scraped external `.mp4`s and posters, which is what makes hotlink-protecting blogs (the
 "broken link when I press play" case) play normally. The public feed hands out **only** the
 proxied URL for `.mp4` records — the source blog's raw link is never published to visitors (it
@@ -217,16 +219,32 @@ What the bot does:
 | **Switch site mode** | `/mode` — public catalogue ⇄ direct links only, applied live |
 | **Admin dashboard** | `/admin/` does the same jobs in a web page, and more: mode switch, home-page redirect, ad slots (per-slot enable + preview outlines), search/filter/sort, bulk delete/recategorise, bulk link scraping, review/publish drafts, rebuild the site. Works in **both** modes |
 
-### View counting
+### View counting (off by default)
 
-Every video page — `/v/<id>/` (both modes) and the catalogue's `/watch/:id` — fires
-`POST /api/videos/:id/view` once per load against the Worker. The browser generates a random
-session id (sessionStorage, nothing identifying), and the Worker dedupes per video per session
-with a 24 h KV marker, so reloads do not inflate the number. The counter lives at `views:<id>` in
-KV, ships in the public feed as `views`, and the site shows its derived placeholder until a video
-has its first real view. The dashboard's Videos tab lists per-video views, sorts by
-views/newest/title and totals them (`/api/admin/videos` → `viewsTotal`); deleting a video (one or
-many) clears its counter.
+**Real counting is switched off.** A counted view costs KV *writes* — measured at 4 reads
++ 3 writes per new viewer-session — and the free plan's **1,000 writes/day** is the whole
+budget, so a few hundred visitors could spend a day's quota on a number nobody was waiting for
+while the bot had nothing left to publish with. `POST /api/videos/:id/view` now answers
+`{ counted: false, counting: false }` without reading a single counter, and the site stops sending the
+request at all once `/api/settings` says so (`count_views`).
+
+Turn it on when you actually want the numbers, either way:
+
+- **dashboard → the *Views today* card → "Turn view counting on"** (stored at `cfg:views`);
+- **Worker variable `COUNT_VIEWS=on`** — wins over the stored switch.
+
+With counting on, the machinery is the original one: every video page (`/v/<id>/` in both modes,
+and the catalogue's `/watch/:id`) posts once per load with a random browser-session id
+(sessionStorage, nothing identifying), the Worker dedupes per video per session with a 24 h marker
+(`view:<id>:<hash>`), the counter lives at `views:<id>`, ships in the feed as `views`, and the
+daily buckets (`vday:<lagos-date>`, 7-day self-expiring) drive the card. The Videos tab sorts by
+views/newest/title and totals them (`viewsTotal`); deleting a video clears its counter.
+
+With counting off, every card still shows a view count: the per-clip placeholder the pages have
+always derived (`deriveViews` in `src/lib/telegramFeed.ts`, used whenever the feed's `views` is 0),
+and the dashboard says *View counting is off* rather than showing a zero that looks like a bad day.
+The card's 60 s poll also stops while counting is off — a meter that cannot move is not worth
+reading.
 
 Scraped videos are link-only: the Worker stores the source URL and metadata, never the file,
 and the site plays them through its usual shielded player. Telegram bots can only fetch files
@@ -255,7 +273,11 @@ baked into the build, so none of it needs a rebuild:
 - **Bulk video management** — the *Videos* tab has search, a category filter and sorting
   (most views / newest / title A–Z), pagination, and checkbox selection with a bulk bar: delete
   many at once or recategorise the selection (`POST /api/admin/videos/bulk-delete` and
-  `…/videos/bulk-patch`, one call per 200 ids). Every row shows the thumbnail, real view count,
+  `…/videos/bulk-patch`, one call per 200 ids). A save still refreshes the list, but that refresh
+  is now ~6 KV operations instead of ~905, because the Worker answers the whole catalogue from one
+  cached key (`snap:v1`) — see [View counting (off by default)](#view-counting-off-by-default).
+  Every row shows
+  the thumbnail, view count,
   added date, per-row category/rename/delete, plus **copy link** (canonical `/v/<id>/` URL) and
   **open page**.
 - **Ads, per slot** — each slot has its own enable next to the global toggle, and a preview mode

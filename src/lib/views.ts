@@ -1,4 +1,4 @@
-import { FEED_ORIGIN } from './settings'
+import { FEED_ORIGIN, viewCountingEnabled } from './settings'
 
 /**
  * View reporting for the Worker's counter (`POST /api/videos/:id/view`).
@@ -94,6 +94,11 @@ function markCounted(id: string, keep: boolean): void {
 
 export function reportVideoView(id: string): void {
   if (VIEWS_DISABLED) return
+  // The Worker no longer counts views unless the owner switches it on (each
+  // counted view is a KV write, and 1,000 writes a day is the whole free plan).
+  // It would answer a POST for free, but there is no reason to send one, so the
+  // flag from /api/settings stops it here — see `viewCountingEnabled`.
+  if (!viewCountingEnabled()) return
   if (!FEED_ORIGIN || !id || reported.has(id)) return
   if (countedThisSession(id)) {
     reported.add(id)

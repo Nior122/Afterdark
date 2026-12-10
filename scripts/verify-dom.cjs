@@ -38,7 +38,14 @@ let feedVideos = []
 // Flip to true to answer /api/admin/views/daily the way a Worker that predates
 // the endpoint does — the dashboard must explain itself, not sit empty.
 let dailyViewsMissing = false
+// Flip to true to answer like the shipped Worker: view counting off. The card must
+// explain the zero instead of showing one, and stop polling a meter that cannot move.
+let countingOff = false
 const requests = []
+// The same calls, but with the verb: a GET and a POST to one settings URL look
+// identical in `requests`, and the counting switch is only proven to work if the
+// dashboard actually *posts* it.
+const requestLog = []
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function setupDom(pathname, accepted = true, session = null) {
@@ -68,14 +75,28 @@ function setupDom(pathname, accepted = true, session = null) {
 }
 
 function mockFetch() {
-  global.fetch = async (input) => {
+  global.fetch = async (input, init) => {
     const url = String(input)
+    const method = String((init && init.method) || 'GET').toUpperCase()
     requests.push(url)
+    requestLog.push({ url, method, body: String((init && init.body) || '') })
     if (url.endsWith('/api/settings')) return new Response(JSON.stringify({ mode }), { status: 200 })
     if (url.endsWith('/api/videos')) return new Response(JSON.stringify({ videos: feedVideos }), { status: 200 })
     if (url.endsWith('/api/admin/settings')) {
+      // A real Worker persists what the dashboard posts. The counting fixture is
+      // deliberately writable, so the toggle can be followed all the way to the
+      // reply instead of only to the request.
+      if (method === 'POST') {
+        try {
+          const posted = JSON.parse(String((init && init.body) || '{}'))
+          if (typeof posted.count_views === 'boolean') countingOff = !posted.count_views
+        } catch { /* the fixture only understands what it posts */ }
+      }
       return new Response(
-        JSON.stringify({ mode, modes: ['public', 'direct'], github: false, feedUrl: 'https://worker.test' }),
+        JSON.stringify({
+          mode, modes: ['public', 'direct'], github: false, feedUrl: 'https://worker.test',
+          count_views: !countingOff,
+        }),
         { status: 200 },
       )
     }
@@ -86,6 +107,7 @@ function mockFetch() {
         day: '2026-11-04',
         count: 7,
         yesterday: 3,
+        counting: !countingOff,
         history: [
           { day: '2026-10-29', count: 0 }, { day: '2026-10-30', count: 0 }, { day: '2026-10-31', count: 0 },
           { day: '2026-11-01', count: 0 }, { day: '2026-11-02', count: 0 }, { day: '2026-11-03', count: 3 },
@@ -369,6 +391,41 @@ async function run() {
       /Nothing to read from your Worker yet/.test(staleText) && /wrangler deploy/.test(staleText) && /Views today\s*\u2014/.test(staleText),
       staleText.slice(0, 240))
     dailyViewsMissing = false
+  }
+  {
+    countingOff = true
+    dom = mountApp('/admin/', 'public', true, { 'afterdark.admin.v1': 'dom-admin-token' })
+    await wait(700)
+    const card = dom.window.document.querySelector('[data-daily-views]')
+    const offText = (card && card.textContent || '').replace(/\s+/g, ' ').trim()
+    check('dashboard: counting off is stated as off, not as a quiet day',
+      card && card.getAttribute('data-view-counting') === 'off'
+        && /View counting is off\./.test(offText) && /placeholder/.test(offText),
+      String(card && card.getAttribute('data-view-counting')) + ' :: ' + offText.slice(0, 200))
+    const toggle = dom.window.document.querySelector('[data-counting-toggle]')
+    check('dashboard: the card offers to turn counting back on',
+      Boolean(toggle) && /Turn view counting on/.test(toggle.textContent || ''),
+      toggle ? toggle.textContent : 'no toggle')
+    // The switch is not decoration: clicking it has to reach the Worker, be
+    // confirmed by the reply, and change what the card says. `saveSettings` reads
+    // the settings back after every POST, so one click means a post plus a verify —
+    // and a fixture that ignored the field would leave the card reading 'off'.
+    const logBefore = requestLog.length
+    toggle.click()
+    await wait(700)
+    const posted = requestLog.slice(logBefore).filter(
+      (call) => call.method === 'POST' && /\/api\/admin\/settings$/.test(call.url),
+    )
+    check('dashboard: the toggle posts the counting switch to the Worker',
+      posted.length === 1 && /"count_views":\s*true/.test(posted[0] && posted[0].body || ''),
+      JSON.stringify(posted.map((call) => call.body)))
+    const flipped = dom.window.document.querySelector('[data-daily-views]')
+    const flippedText = (flipped && flipped.textContent || '').replace(/\s+/g, ' ').trim()
+    check('dashboard: and the card follows the Worker\'s reply, not the click',
+      flipped && flipped.getAttribute('data-view-counting') === 'on'
+        && !/View counting is off\./.test(flippedText),
+      String(flipped && flipped.getAttribute('data-view-counting')) + ' :: ' + flippedText.slice(0, 160))
+    countingOff = false
   }
   const thumbImg = (el) => (el.getAttribute('src') || '').includes('portrait.jpg')
   let imgs = Array.from(dom.window.document.querySelectorAll('img')).filter(thumbImg)

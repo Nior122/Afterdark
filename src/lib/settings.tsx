@@ -65,6 +65,8 @@ export interface SiteSettings {
   mode: SiteMode
   redirectUrl: string
   ads: AdConfig
+  /** false = the Worker is not counting views, so do not ask it to. */
+  countViews: boolean
 }
 
 /** Last known mode, so a reload does not flash the wrong layout. */
@@ -114,7 +116,9 @@ function readSettingsCache(): SiteSettings | null {
     if (!Number.isFinite(at) || Date.now() - at > SETTINGS_TTL_MS) return null
     const parsed = JSON.parse(raw.slice(raw.indexOf('|') + 1)) as SiteSettings
     if (parsed?.mode !== 'public' && parsed?.mode !== 'direct') return null
-    return { ...parsed, ads: normaliseAds(parsed.ads) }
+    // Entries written before the counting switch existed carry no flag: treat them
+    // as 'ask', never as a reason to stop counting.
+    return { ...parsed, ads: normaliseAds(parsed.ads), countViews: parsed.countViews !== false }
   } catch {
     return null
   }
@@ -129,7 +133,7 @@ function writeSettingsCache(settings: SiteSettings): void {
 }
 
 export async function fetchSiteSettings(force = false): Promise<SiteSettings | null> {
-  if (!FEED_BASE) return { mode: 'public', redirectUrl: '', ads: { ...EMPTY_ADS } }
+  if (!FEED_BASE) return { mode: 'public', redirectUrl: '', ads: { ...EMPTY_ADS }, countViews: true }
   if (!force) {
     const cached = readSettingsCache()
     if (cached) return cached
@@ -141,6 +145,7 @@ export async function fetchSiteSettings(force = false): Promise<SiteSettings | n
       mode?: string
       redirectUrl?: unknown
       ads?: unknown
+      count_views?: unknown
     }
     if (data.mode !== 'direct' && data.mode !== 'public') return null
     try {
@@ -152,11 +157,32 @@ export async function fetchSiteSettings(force = false): Promise<SiteSettings | n
       mode: data.mode,
       redirectUrl: typeof data.redirectUrl === 'string' ? data.redirectUrl : '',
       ads: normaliseAds(data.ads),
+      // Only an explicit false stops the asks; a Worker that never heard of the
+      // switch does count views, and its numbers must keep arriving.
+      countViews: data.count_views !== false,
     }
     writeSettingsCache(settings)
     return settings
   } catch {
     return null
+  }
+}
+
+/**
+ * Is the Worker counting views? Answered from the settings this tab already
+ * fetched, because the reason for asking is to make FEWER requests: a video page
+ * that fires a POST the Worker is only going to refuse is a wasted round trip
+ * (and, before the counting switch, it was 4 KV reads + 3 writes per play).
+ *
+ * Anything unknown answers `true` — no cache yet, an older Worker without the
+ * flag, storage blocked. The counter must never stop because a switch could not
+ * be read; it stops because the Worker said so.
+ */
+export function viewCountingEnabled(): boolean {
+  try {
+    return readSettingsCache()?.countViews !== false
+  } catch {
+    return true
   }
 }
 

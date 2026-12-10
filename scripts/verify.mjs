@@ -1390,6 +1390,95 @@ console.log('— free-plan switches the owner can turn without a Worker re-paste
       && (await readFile(join(root, 'scripts', 'prerender.mjs'), 'utf8')).includes('VITE_PREVIEW_LIMIT'))
 }
 
+console.log('\u2014 KV budget: the catalogue is one read, and views are not counted by default')
+{
+  // Why this section exists: the owner's Cloudflare account used ~50% of the free
+  // tier's daily KV operations with NO visitors on the site — the dashboard was
+  // reading every record (903 ops at 300 clips) after every rename, and every
+  // counted view was three KV writes against a 1,000/day ceiling. Both were fixes,
+  // both are silent, and both are easy to undo in a later refactor. So: pinned.
+  const worker = await readFile(join(root, 'worker', 'worker.js'), 'utf8')
+  const adminApi = await readFile(join(root, 'src', 'lib', 'admin.ts'), 'utf8')
+  const adminPage = await readFile(join(root, 'src', 'pages', 'AdminPage.tsx'), 'utf8')
+  const readme = await readFile(join(root, 'README.md'), 'utf8')
+
+  check('the catalogue is cached as one KV key',
+    /const SNAP_KEY = 'snap:v1'/.test(worker) && /async function readSnapshot/.test(worker)
+      && /async function writeSnapshot/.test(worker) && /async function loadCatalogue/.test(worker),
+    'snap:v1 + its three helpers must stay together')
+  check('both list endpoints read it instead of fanning out per clip',
+    /const \{ ids, records \} = await loadCatalogue\(env\)/.test(worker)
+      && /loadCatalogue\(env, \{ heal: true \}\)/.test(worker),
+    'the feed and /api/admin/videos must not go back to one get per record')
+  check('a rename patches that cache rather than dropping it',
+    /async function noteCatalogueChange/.test(worker)
+      && /markCatalogChanged\(env, \{ upsert: \[existing\] \}\)/.test(worker),
+    'the edit path the owner lives in has to stay two operations, not 900')
+  // Comment-blind: the function explains in prose why it stopped calling the
+  // change helper, and a check that fails on its own explanation is a trap.
+  const drainBody = (/async function drainQueuedRebuild\(env\) \{[\s\S]*?\n\}/.exec(worker) || [''])[0]
+    .split('\n')
+    .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+    .join('\n')
+  check('draining a queued rebuild is NOT a catalogue change',
+    /return await scheduleRebuild\(env\)/.test(drainBody) && !/markCatalogChanged/.test(drainBody),
+    'calling the change helper there deletes the snapshot on every dashboard open while the build hook is unreachable')
+  check('the snapshot is bounded in size and in age',
+    /SNAP_MAX_BYTES = 3_000_000/.test(worker) && /SNAP_TTL_SEC = 86_400/.test(worker),
+    'a cache that can neither exceed a KV value nor outlive a day')
+  check('self-heal still runs when the dashboard opens — as a diff, not a fan-out',
+    /async function reconcileIndex\(env, snap = null\)/.test(worker)
+      && /if \(heal\) await reconcileIndex\(env, snap\)/.test(worker),
+    'the "posted but nowhere" repair must survive the cache')
+  check('view counting is a switch, and off is the shipped default',
+    /const COUNT_FLAG_KEY = 'cfg:views'/.test(worker)
+      && /function envCountFlag\(env\)/.test(worker)
+      && /async function viewsCountingEnabled\(env\)/.test(worker)
+      && /value = \(await env\.VIDEOS\.get\(COUNT_FLAG_KEY\)\) === 'on'/.test(worker),
+    'COUNT_VIEWS + the stored flag, defaulting to not counting')
+  check('a refused view POST returns before it reads any counter',
+    /if \(!\(await viewsCountingEnabled\(env\)\)\) \{\s*return json\(\{ ok: true, counted: false, views: 0, counting: false \}/.test(worker),
+    'the early return in handleView has to come before readVideo, the counter reads and the writes')
+  check('counters are only read when they exist',
+    /await viewsCountingEnabled\(env\) \? await Promise\.all\(ids\.map\(\(id\) => readViewCount\(env, id\)\)\)/.test(worker),
+    'the per-clip views:* fan-out is the other half of the 903')
+  check('both settings payloads admit whether counting is on',
+    (worker.match(/count_views: await viewsCountingEnabled\(env\)/g) || []).length === 2,
+    'public /api/settings (so the site can stop asking) and the admin snapshot')
+  check('and the dashboard can save the switch, verifying it stuck',
+    /setCountViews: \(on: boolean\) =>/.test(adminApi)
+      && /saveSettings\(\{ count_views: on \}/.test(adminApi)
+      && /SETTINGS_VERSION_FIELDS = \[[^\]]*'count_views'\]/.test(adminApi),
+    'an old Worker that ignores the field must report that, not flip the toggle back silently')
+  const siteViews = await readFile(join(root, 'src', 'lib', 'views.ts'), 'utf8')
+  const siteSettings = await readFile(join(root, 'src', 'lib', 'settings.tsx'), 'utf8')
+  check('the site stops POSTing when the Worker says it will not count',
+    /if \(!viewCountingEnabled\(\)\) return/.test(siteViews)
+      && /export function viewCountingEnabled\(\)/.test(siteSettings)
+      && /countViews: data\.count_views !== false/.test(siteSettings),
+    'unknown answers "counting", so an old Worker keeps its numbers arriving')
+  check('the dashboard says so in words instead of a real-looking zero',
+    /data-view-counting=/.test(adminPage) && /View counting is off\./.test(adminPage)
+      && /Turn view counting on/.test(adminPage),
+    'a zero on the Views card reads as a bad day; the reason has to be on screen')
+  check('and it stops polling a meter that cannot move',
+    /if \(countingOff\.current\) return/.test(adminPage),
+    '7 KV reads a minute, forever, for a number that is defined to stay still')
+  const walkthrough = await readFile(join(root, 'docs', 'cloudflare-setup-walkthrough.md'), 'utf8')
+  check('the docs carry the same numbers this was measured with',
+    /903 reads/.test(walkthrough) && /snap:v1/.test(walkthrough) && /`COUNT_VIEWS`/.test(walkthrough)
+      && /snap:v1/.test(readme) && /View counting \(off by default\)/.test(readme),
+    'the walkthrough answer has to name the cost, the cache and both switches')
+  // The row that answers the e-mail "you've used N% of your KV operations" has to
+  // send the owner to the re-paste — that account state is what started this work.
+  const botDocs = await readFile(join(root, 'docs', 'telegram-bot-setup.md'), 'utf8')
+  check('the KV-operations troubleshooting row names the real culprits and the fix',
+    /you've used N% of your KV operations/.test(botDocs)
+      && /Re-paste `worker\/worker\.js`/.test(botDocs)
+      && /903 reads/.test(botDocs) && /does \*\*not\*\* reset when you deploy/.test(botDocs),
+    'the daily KV counter rolls at 00:00 UTC — saying so stops a re-deploy being read as a failure')
+}
+
 console.log('— deploy stamp (the Worker is pasted into a dashboard, so it needs a marker)')
 {
   const source = await readFile(join(root, 'worker/worker.js'), 'utf8')
