@@ -172,7 +172,8 @@ function redirectTarget(settings: Settings | null, requestUrl: URL): string {
  * happened, and it is the one migration task nobody can do retroactively.
  *
  * Deliberately narrow, because a wrong permanent redirect is a loud failure:
- *  - only when `VITE_SITE_URL` names a host other than the one answering;
+ *  - only when `VITE_SITE_URL` names a host other than the one answering — and never
+ *    onto a free platform hostname, because `siteOrigin()` lets a real domain win;
  *  - only for GET/HEAD (a redirect must not swallow a dashboard form);
  *  - never when the configured origin carries a path — a sub-directory deploy like
  *    `host/Afterdark` would need path arithmetic this function refuses to guess at;
@@ -181,8 +182,38 @@ function redirectTarget(settings: Settings | null, requestUrl: URL): string {
  *    branch exists to prevent;
  *  - cacheable, but for an hour rather than a month, so a change of mind heals.
  */
+/**
+ * Hostnames a platform hands out for free: Cloudflare Pages and Workers, GitHub
+ * Pages, Vercel, Netlify. They are aliases of a deployment, never the identity of
+ * a site, and they keep answering forever even after a real domain is attached.
+ */
+const PLATFORM_HOST = /(?:^|\.)(?:pages\.dev|workers\.dev|github\.io|githubusercontent\.com|vercel\.app|netlify\.app)$/i
+
+/**
+ * Which origin this request should consider "the site".
+ *
+ * Normally that is simply `VITE_SITE_URL`. The one case where it must not be is the
+ * case that bites during a migration: the variable still names the free hostname the
+ * project grew up on (`*.pages.dev`) while the request arrives on the domain you just
+ * bought. A stale build variable must not be able to bounce a real domain onto a
+ * platform alias — so there, the hostname that answered wins, and both the host hop
+ * below and the live video head above follow it.
+ */
+function siteOrigin(env: Env, url: URL): string {
+  const raw = String(env.VITE_SITE_URL || '').trim().replace(/\/+$/, '')
+  if (!raw) return url.origin
+  let configured: URL
+  try {
+    configured = new URL(raw)
+  } catch {
+    return url.origin
+  }
+  if (PLATFORM_HOST.test(configured.hostname) && !PLATFORM_HOST.test(url.hostname)) return url.origin
+  return raw
+}
+
 function canonicalHop(env: Env, url: URL): string {
-  const raw = String(env.VITE_SITE_URL || '').trim()
+  const raw = siteOrigin(env, url)
   if (!raw) return ''
   let target: URL
   try {
@@ -248,9 +279,12 @@ async function serveVideo(context: Context, url: URL): Promise<Response> {
       .map((item) => feedToSeoVideo(item as any))
       .find((video) => video && video.id === id)
     if (match) {
-      // VITE_SITE_URL on the Pages project keeps canonicals pointed at the
-      // real domain even when the site is also reachable elsewhere.
-      const siteUrl = String(context.env.VITE_SITE_URL || '').trim() || url.origin
+      // VITE_SITE_URL on the Pages project keeps canonicals pointed at the real
+      // domain even when the site is also reachable elsewhere — and siteOrigin()
+      // makes the answering hostname win if that variable has gone stale, so a
+      // half-finished migration cannot print the old host on a page a visitor
+      // reached through the new one.
+      const siteUrl = siteOrigin(context.env, url)
       const head = buildHead(siteUrl, match, {})
       const html = applyHead(shellHtml, head, {})
       return new Response(context.request.method === 'HEAD' ? null : html, {

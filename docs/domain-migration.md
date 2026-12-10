@@ -317,6 +317,7 @@ builds keep serving their own host.
 | Redirect loop, `ERR_TOO_MANY_REDIRECTS` | zone encryption mode is **Flexible** | set it to **Full** |
 | Site loads but canonicals/`<loc>` still say the old host | no deploy ran after `VITE_SITE_URL` was added | trigger a build; `verify` will fail loudly |
 | Player page or Telegram link names the old host | the **Worker's** `SITE_URL` variable was not updated | Worker → Settings → Variables |
+| New domain 301s back to `rawclips.pages.dev` | `VITE_SITE_URL` on the Pages project still names the old host — see §10 | Set it, redeploy, re-check |
 | Apex works, `www` does not | `www` was never added as a custom domain | §2 step 5 |
 | Domain resolves to a Cloudflare parking page | the registrant email verification was never completed | click it — the nameservers come back automatically |
 | New domain 404s on `/browse/pov/` | the build ran before the category pages shipped, or a stale cache | rebuild; purge the cache for that URL |
@@ -413,6 +414,64 @@ confuses the picture.
    would break the GitHub copy's file URLs. Leave it building with its own origin (or
    disable GitHub Pages in the repository settings and stop the workflow's deploy job) —
    what you must not do is set `VITE_SITE_URL=https://amateurbae.com` for the GitHub build.
+
+### If the new domain bounces back to `rawclips.pages.dev`
+
+That is the state this project was in, and the shape of the fix is worth writing down
+because the symptom points at the wrong suspect ("the old hostname must be hardcoded
+somewhere"). Two measurements settled it:
+
+| checked | result | conclusion |
+| --- | --- | --- |
+| `amateurbae.com` NS records | `aliza.ns.cloudflare.com`, `rob.ns.cloudflare.com` | the nameserver switch happened; Cloudflare is serving the zone |
+| `https://amateurbae.com/sitemap.xml` | it answers, and **every `<loc>` reads `https://rawclips.pages.dev/...`** | the deployed build ran with `VITE_SITE_URL=https://rawclips.pages.dev` |
+
+So the domain redirects because **the Pages build variable still names the free
+hostname**, and the host hop added in §4 obeys it: a request arriving on a host that
+is not the configured origin gets a `301` to the configured origin. The rule was
+written to move `.pages.dev → your domain` and it has no opinion about direction; it
+only knows what the variable says.
+
+Three things to do, in this order:
+
+1. **Pages → `rawclips` → Settings → Environment variables → Production** → set
+   `VITE_SITE_URL = https://amateurbae.com` (the variable has to exist *before* the
+   deploy, since Pages reads it at build time).
+2. **Redeploy** — a variable change does nothing to a build that already ran. After this,
+   the canonicals, `og:url`, `sitemap.xml`, `robots.txt` and the `301` all point at the
+   domain, and the direction flips: `rawclips.pages.dev` now moves visitors *to*
+   `amateurbae.com`.
+3. **Worker → `afterdark-bot` → Settings → Variables → `SITE_URL`** =
+   `https://amateurbae.com`, then **Deploy**. Separate box, separate failure: the player
+   pages and the admin's "open in Telegram" links are built from it.
+
+Then prove it:
+
+```bash
+node scripts/check-domain.mjs https://amateurbae.com --old https://rawclips.pages.dev
+```
+
+**Nothing in this repository hardcodes `rawclips.pages.dev`.** The string appears in the
+nightly workflow only as the default target of a "is the deployed copy fresh?" probe, in
+the docs as prose, in one test fixture, and in one code comment. `src/lib/site.ts` and
+`scripts/prerender.mjs` fall back to `https://nior122.github.io/Afterdark`, which is a
+different host and a sub-path — not the Pages name.
+
+### Why the bounce is now impossible (and what still needs the rebuild)
+
+`functions/_middleware.ts` gained `siteOrigin()` and a platform-host guard: a hostname a
+platform hands out for free (`*.pages.dev`, `*.workers.dev`, `*.github.io`, `*.vercel.app`,
+`*.netlify.app`) is treated as an alias of a deployment, never as the identity of a site. So
+when the variable names a platform hostname **and the request arrives on a real domain**, the
+domain wins: no hop, and the runtime-built video head canonicalises to the host that answered.
+The guard is one-directional — a branch preview still defers to its project's `pages.dev`
+name, and a real domain is still the canonical that everything else moves onto.
+
+Do not read that as a substitute for step 1. The guard stops the *bounce*; the **prerendered**
+pages keep whatever origin they were built with, so until a build runs with the new variable,
+`amateurbae.com` serves pages whose `rel=canonical` and `og:url` name `rawclips.pages.dev` —
+which tells Google the old host is the real one. That is worse for a site you are trying to
+rank than the redirect was. Set the variable, deploy, then run the checker.
 
 ### What a crawler sees in the meantime
 

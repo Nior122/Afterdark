@@ -910,6 +910,13 @@ console.log('— the SEO surface is documented, not just shipped')
     /does not resolve/.test(migration) && /no urgency/.test(migration))
   check('it warns that the fallback origin is a sub-path, not a typo to fix',
     /asset base path/.test(migration))
+  check('it explains the bounce, and that the variable — not a hardcoded host — caused it',
+    /bounces back to `rawclips\.pages\.dev`/.test(migration) &&
+      /every `<loc>` reads `https:\/\/rawclips\.pages\.dev/i.test(migration) &&
+      /Nothing in this repository hardcodes `rawclips\.pages\.dev`/.test(migration),
+    'the bounce diagnosis is missing or lost its evidence')
+  check('it refuses to let the guard replace the rebuild',
+    /Do not read that as a substitute for step 1/.test(migration) && /rel=canonical`? and `og:url`? name `rawclips\.pages\.dev`/.test(migration))
   check('the live-host proof tool is documented and wired up',
     /check-domain\.mjs/.test(migration) && /verify:domain/.test(migration))
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))

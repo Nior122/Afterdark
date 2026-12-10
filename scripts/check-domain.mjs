@@ -161,9 +161,40 @@ if (!home.ok) {
   process.exit(1)
 }
 check('the homepage answers', home.status === 200, `${home.status}${home.location ? ` -> ${home.location}` : ''}`)
-if (home.status >= 300 && home.status < 400) {
-  check('the homepage does not bounce elsewhere', onSite(home.location), `redirected to ${home.location}`)
-  console.log('\nA redirect on "/" makes the whole site a redirect to a crawler. If the dashboard\'s\nPublic mode is on "direct", that switch is the cause — the funnel URL must not be the\nsite\'s own domain, and a site meant to rank has to be on "public".')
+if (home.status >= 300 && home.status < 400 && !onSite(home.location)) {
+  check('the homepage does not bounce to another hostname', false, `${home.status} -> ${home.location}`)
+  // Three different things all look like "my new domain redirects somewhere", and the
+  // fix is completely different for each. They are separable from the outside:
+  //   301 + public, max-age=3600      the middleware's host hop, i.e. VITE_SITE_URL
+  //                                   on the Pages project names the OTHER host
+  //   302 + no-store + Vary: Accept   the dashboard's funnel URL (direct mode)
+  //   and /admin behaving differently  a Cloudflare zone rule vs the middleware,
+  //                                   because the middleware never moves /admin
+  let who = 'an unknown redirect'
+  if (home.status === 301 && /max-age=3600/i.test(home.cache)) {
+    who = `the middleware's host hop. The Pages build variable still names another origin:\n` +
+      `    VITE_SITE_URL = ${new URL(home.location).origin}\n` +
+      `  Set it to ${siteBase} (Pages → ${'`rawclips`'} → Settings → Environment variables →\n` +
+      `  Production) and redeploy. Nothing in this repository hardcodes that hostname —\n` +
+      `  the redirect is the code obeying the variable.`
+  } else if (home.status === 302 && /no-store/i.test(home.cache)) {
+    who = 'the funnel redirect. The dashboard has Public mode on "direct" with a\n' +
+      '    redirect URL pointing at another host.\n' +
+      `  Set the site back to "public" (or point the funnel somewhere else) — a site meant\n` +
+      '  to rank cannot spend its own URLs bouncing to an offer.'
+  }
+  const adminProbe = await grab(`${siteBase}/admin/`)
+  const adminMoved = adminProbe.ok && adminProbe.status >= 300 && adminProbe.status < 400
+  console.log(`\nThis domain is redirecting to ${home.location}. That is\n${who}`)
+  console.log(
+    `\nDiscriminator: /admin/ answered ${adminProbe.ok ? `${adminProbe.status}${adminProbe.location ? ` -> ${adminProbe.location}` : ''}` : 'with an error'}.\n` +
+      '  - / bounces but /admin/ does NOT  → the middleware (a build variable).\n' +
+      '  - both bounce                    → a Cloudflare Redirect Rule on the zone\n' +
+      '                                     (Rules → Redirect Rules) or a DNS record that\n' +
+      '                                     points at the old host instead of the Pages project.\n' +
+      '\nAfter the fix, a rebuild is required: the canonicals and sitemap.xml are written at\nbuild time, so the old hostname stays in every published URL until a build runs with\nthe new one.',
+  )
+  console.log(`\nSummary: ${passed} passed, ${failed} failed, ${noted} note(s)`)
   process.exit(1)
 }
 
