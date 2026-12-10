@@ -33,6 +33,7 @@ import {
   type AdminSettings,
   type AdminVideo,
 } from '../lib/admin'
+import { captionHint, captionIssues, captionReason } from '../lib/captions'
 import { applyNeutralMeta } from '../lib/meta'
 import { adminPath, deployBase, videoPath, videoUrl } from '../lib/site'
 import {
@@ -839,10 +840,26 @@ function VideoManager({
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false)
   const [copiedId, setCopiedId] = useState('')
 
+  // Which rows need a human-written caption, and the chip that narrows the list to
+  // them. `captionBacklog` is the number of renames standing between the current
+  // index and one Google can tell apart — see docs/google-search-console.md. The
+  // rule itself lives in src/lib/captions.ts and only ever FLAGS: inventing a
+  // caption here would be guessing at content.
+  const [onlyCaptions, setOnlyCaptions] = useState(false)
+  const captionFlags = useMemo(
+    () => new Map(videos.map((video) => [video.id, captionIssues(video, videos)])),
+    [videos],
+  )
+  const captionBacklog = useMemo(
+    () => [...captionFlags.values()].filter((flags) => flags.length > 0).length,
+    [captionFlags],
+  )
+
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase()
     const list = videos.filter((video) => {
       if (categoryFilter && video.category !== categoryFilter) return false
+      if (onlyCaptions && !captionFlags.get(video.id)?.length) return false
       if (!needle) return true
       return [video.id, video.title, video.category, video.site || '', (video.tags || []).join(' ')]
         .join(' ')
@@ -854,7 +871,7 @@ function VideoManager({
       if (sort === 'title') return a.title.localeCompare(b.title)
       return (b.createdAt || 0) - (a.createdAt || 0)
     })
-  }, [videos, query, categoryFilter, sort])
+  }, [videos, query, categoryFilter, sort, onlyCaptions, captionFlags])
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / VIDEOS_PAGE_SIZE))
   const current = Math.min(page, pageCount)
@@ -964,6 +981,29 @@ function VideoManager({
           <option value="views">Most views</option>
           <option value="title">Title A–Z</option>
         </select>
+        <button
+          type="button"
+          onClick={() => {
+            setOnlyCaptions((prev) => !prev)
+            setPage(1)
+          }}
+          aria-pressed={onlyCaptions}
+          title={
+            captionBacklog
+              ? `${captionBacklog} clip${captionBacklog === 1 ? '' : 's'} titled the same as another clip, or with a placeholder. Google cannot index 28 pages that share one title.`
+              : 'Every published clip has a distinct, readable title.'
+          }
+          className={
+            'inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-semibold transition-colors ' +
+            (onlyCaptions
+              ? 'border-brand-500 bg-brand-500/12 text-brand-600'
+              : 'border-line bg-surface text-muted hover:text-ink')
+          }
+        >
+          <Pencil size={13} />
+          Needs a caption
+          <span className="rounded bg-raise px-1.5 py-0.5 font-mono text-[10.5px] text-body">{captionBacklog}</span>
+        </button>
         <p className="ml-auto text-[11.5px] text-muted">
           {filtered.length === videos.length
             ? `${videos.length} video${videos.length === 1 ? '' : 's'}`
@@ -1097,6 +1137,18 @@ function VideoManager({
                 ) : (
                   <p className="text-[13.5px] font-semibold leading-snug text-ink">{video.title}</p>
                 )}
+                {captionFlags.get(video.id)?.length ? (
+                  <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[11px] leading-snug">
+                    <span className="rounded bg-brand-600/12 px-1.5 py-0.5 font-semibold text-brand-600">
+                      {captionReason(video, videos, captionFlags.get(video.id))}
+                    </span>
+                    {captionHint(video) ? (
+                      <span className="text-faint" title="What this clip already says about itself">
+                        {captionHint(video)}
+                      </span>
+                    ) : null}
+                  </p>
+                ) : null}
                 <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted">
                   <span className="rounded bg-raise px-1.5 py-0.5 font-mono text-[10.5px]">{video.id}</span>
                   <span>{video.kind === 'link' ? 'link' : 'telegram'}</span>
@@ -1564,6 +1616,11 @@ function DraftList({
   const [editing, setEditing] = useState<string | null>(null)
   const [draftTitle, setDraftTitle] = useState('')
   const batches = useMemo(() => new Set(drafts.map((draft) => draft.batchId)).size, [drafts])
+  const captionFlags = useMemo(
+    () => new Map(drafts.map((draft) => [draft.id, captionIssues(draft, drafts)])),
+    [drafts],
+  )
+  const untitled = [...captionFlags.values()].filter((flags) => flags.length > 0).length
 
   if (!drafts.length) {
     return (
@@ -1580,6 +1637,15 @@ function DraftList({
         <p className="text-[12.5px] text-muted">
           {drafts.length} draft{drafts.length === 1 ? '' : 's'}
           {batches > 1 ? ` in ${batches} batches` : ''} · nothing is public until published
+          {untitled ? (
+            <>
+              {' · '}
+              <span className="font-semibold text-brand-600">
+                {untitled} still {untitled === 1 ? 'has' : 'have'} no real title — Publish all would send them into
+                the index sharing one
+              </span>
+            </>
+          ) : null}
         </p>
         <div className="flex items-center gap-2">
           <button
@@ -1638,6 +1704,11 @@ function DraftList({
                 ) : (
                   <p className="text-[13.5px] font-semibold leading-snug text-ink">{draft.title}</p>
                 )}
+                {captionFlags.get(draft.id)?.length ? (
+                  <p className="mt-1 text-[11px] font-semibold text-brand-600">
+                    {captionReason(draft, drafts, captionFlags.get(draft.id))} — title it before publishing
+                  </p>
+                ) : null}
                 <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted">
                   {draft.site && <span>{draft.site}</span>}
                   {draft.durationSec ? <span>{formatDuration(draft.durationSec)}</span> : null}
