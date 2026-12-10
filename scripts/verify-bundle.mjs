@@ -96,6 +96,7 @@ const dashboardWorker = (mode) => onlyWorker((url, init) => {
       mode, modes: ['public', 'direct'], redirectUrl: '', ads: { ...adsFixture_ },
       slots: ['header', 'native', 'sidebar', 'footer', 'video', 'popunder'],
       updatedAt: null, adsUpdatedAt: null, github: false, feedUrl: origin,
+      count_views: true,
     }), { status: 200 }))
   }
   if (url.endsWith('/api/admin/videos')) {
@@ -282,6 +283,37 @@ const scenarios = [
     ],
   },
   {
+    // The shipped default: the Worker is not counting views, and it says so on
+    // /api/settings. The page must not fire the POST at all — the Worker would
+    // answer it for free now, but a request per clip per session is still traffic
+    // nobody asked for.
+    name: 'a Worker that is not counting views is never asked to',
+    path: '/v/v-pov-kat-mar10/',
+    accepted: true,
+    noAnchors: true,
+    // A returning visitor: the tab already learned the site's settings once, and
+    // that reply said counting is off. `viewCountingEnabled()` reads that cache —
+    // no extra request, which is the entire point of the flag.
+    session: {
+      'afterdark.settings.v2': `${Date.now()}|${JSON.stringify({
+        mode: 'direct', redirectUrl: '', ads: { ...adsFixture_ }, countViews: false,
+      })}`,
+    },
+    fetch: okWorker('direct'),
+    expect: (text) => /Kat Mar10/i.test(text),
+    probe: (calls, window) => [
+      ['no view POST while the Worker says it is not counting', !calls.some(
+        (call) => call.method === 'POST' && /\/view$/.test(call.url),
+      )],
+      // Only the POST may disappear. A page that rendered nothing would also
+      // produce no POST, and that is not the fix — the scenario above (same
+      // Worker, no settings cache, `count_views: true`) is what proves the
+      // probe can see a POST when one is fired.
+      ['the clip page still mounted (the POST was skipped, not the player)',
+        /Kat Mar10/i.test(String(window.document?.body?.textContent || ''))],
+    ],
+  },
+  {
     name: 'a shared /v/ link follows the site into public mode instead of staying standalone',
     path: '/v/v-pov-kat-mar10/',
     fetch: okWorker('public'),
@@ -335,7 +367,7 @@ const scenarios = [
         (el) => /(^|\s)bg-raise(\s|$)/.test(el.className || '') && /caption from the channel/.test(el.textContent || ''),
       )
       return [
-        ['CTA links to the Telegram bot', cta?.getAttribute('href') === 'https://t.me/KasiQueenbot'],
+        ['CTA links to the Telegram bot', cta?.getAttribute('href') === 'https://t.me/instagrammake'],
         ['CTA opens in a new tab, referrer-safe', cta?.getAttribute('target') === '_blank' && /noopener/.test(cta?.getAttribute('rel') || '')],
         ['CTA sits outside the description box', Boolean(cta) && !cta.closest('.bg-raise') && !/Watch Full Video/.test(box?.textContent || '')],
         ['CTA is above the description box', Boolean(cta && box) && (box.compareDocumentPosition(cta) & w.Node.DOCUMENT_POSITION_PRECEDING) > 0],
@@ -350,7 +382,7 @@ const scenarios = [
     expect: (text) => /Kat Mar10/.test(text) && /Watch Full Video/.test(text),
     noAnchors: true,
     probes: (w) => [
-      ['CTA present on the direct-mode page', Boolean(w.document.querySelector('a[data-cta="telegram"][href="https://t.me/KasiQueenbot"]'))],
+      ['CTA present on the direct-mode page', Boolean(w.document.querySelector('a[data-cta="telegram"][href="https://t.me/instagrammake"]'))],
       ['CTA renders outside the description (before it, under the video)', (() => {
         const cta = w.document.querySelector('a[data-cta]')
         const desc = Array.from(w.document.querySelectorAll('p')).find((p) => (p.textContent || '').trim().length > 0)
@@ -1055,6 +1087,56 @@ const scenarios = [
           `three hidden ticks polled it ${daily - (window.__mountDaily || 0)} extra times`,
           daily === window.__mountDaily,
           `${window.__mountDaily} -> ${daily}`,
+        ],
+      ]
+    },
+  },
+  {
+    // The shipped default. Counting off means the daily bucket cannot move, so the
+    // dashboard must stop reading it every minute even in a tab that is being
+    // looked at — seven KV reads a minute was ~10,000 reads a day for one open tab.
+    name: 'counting off: an open dashboard stops reading a meter that cannot move',
+    path: '/admin/',
+    session: { 'afterdark.admin.v1': 'probe-admin-token' },
+    fetch: (url, init) => {
+      if (url.endsWith('/api/admin/views/daily')) {
+        // Recorded by hand: this branch answers before `onlyWorker` can, and a
+        // daily-views probe that sees zero calls forever passes no matter what the
+        // dashboard does.
+        apiCalls.push({ url, method: String(init?.method || 'GET').toUpperCase(), body: '' })
+        return Promise.resolve(new Response(JSON.stringify({
+          day: '2026-11-04', count: 7, yesterday: 3, counting: false,
+          history: [
+            { day: '2026-10-29', count: 0 }, { day: '2026-10-30', count: 0 }, { day: '2026-10-31', count: 0 },
+            { day: '2026-11-01', count: 0 }, { day: '2026-11-02', count: 0 }, { day: '2026-11-03', count: 3 },
+            { day: '2026-11-04', count: 7 },
+          ],
+        }), { status: 200 }))
+      }
+      return okWorker('public')(url, init)
+    },
+    expect: (text) => /View counting is off/i.test(text),
+    poke: async (window, calls) => {
+      window.__mountDaily = calls.filter((call) => call.url.includes('/api/admin/views/daily')).length
+      window.__hidden(false)
+      window.__tick()
+      window.__tick()
+      window.__tick() // three simulated minutes of a watched dashboard
+      await wait(200)
+    },
+    probe: (calls, window) => {
+      const daily = calls.filter((call) => call.url.includes('/api/admin/views/daily')).length
+      return [
+        // `>= 1`, not `=== 1`: jsdom fires a spurious visibilitychange once after
+        // load (a real browser does not), so the mount can read the card twice. What
+        // must not move is the *delta* — and it is the delta that proves the tab
+        // stopped polling a meter that cannot move. Remove the `countingOff` guard in
+        // AdminPage and this becomes `2 -> 5`.
+        [`the card is being read at all (mount reads: ${window.__mountDaily})`,
+          window.__mountDaily >= 1],
+        [
+          `three visible ticks polled it ${daily - (window.__mountDaily || 0)} extra times`,
+          daily === window.__mountDaily,
         ],
       ]
     },

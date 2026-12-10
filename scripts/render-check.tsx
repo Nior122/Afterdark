@@ -56,7 +56,7 @@ for (const video of SEED_VIDEOS) {
   check(`${video.id}: no anchors`, anchors.length === 0, JSON.stringify(anchors))
   check(
     `${video.id}: Telegram CTA present`,
-    /<a\s[^>]*data-cta="telegram"/.test(html) && /<a\s[^>]*href="https:\/\/t\.me\/KasiQueenbot"/.test(html),
+    /<a\s[^>]*data-cta="telegram"/.test(html) && /<a\s[^>]*href="https:\/\/t\.me\/instagrammake"/.test(html),
   )
   check(
     `${video.id}: WhatsApp CTA present under the Telegram one`,

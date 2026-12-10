@@ -128,7 +128,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-10.1'
+const WORKER_BUILD = '2026-12-10.2'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -312,6 +312,7 @@ function feedMemo(env) {
       gen: 0,
       feedBody: '', feedAt: 0, feedGen: -1, feedOrigin: '',
       recs: new Map(), recsAt: 0, recsGen: -1,
+      countFlag: null, countFlagAt: 0,
     }
     try {
       Object.defineProperty(env, '__memo', { value: m, writable: true, configurable: true })
@@ -344,6 +345,206 @@ async function readVideoMemo(env, id) {
   return record
 }
 
+/* ---------------------------- catalogue snapshot ---------------------------
+ *
+ * WHY THIS EXISTS (measured, not guessed): with 300 published clips, one
+ * dashboard open cost **903 KV reads** and one cold public-feed request cost
+ * **601** — `idx` plus one read per record plus one read per view counter, and
+ * the reconcile pass read every record a SECOND time. The owner renaming clips
+ * with the tab in front of them is the loudest thing this site does: the
+ * dashboard refetched the whole list after every save, so 100 renames ≈ 90,000
+ * reads against a 100,000/day free ceiling. None of it needed a visitor.
+ *
+ * So the catalogue is also stored as ONE value — the ids and the records the
+ * list endpoints already build — and read back in a single operation. Writes
+ * stay where they were (one key per record, still the source of truth); the
+ * snapshot is a cache, and a missing or corrupt snapshot simply means the next
+ * read takes the old path and rewrites it. It is never authoritative: a rename
+ * still writes `v:<id>` first, so if the snapshot write fails the catalogue is
+ * merely slow for one request, not wrong.
+ */
+const SNAP_KEY = 'snap:v1'
+/** KV values may be 25 MB; past this we stop caching rather than risk a big PUT. */
+const SNAP_MAX_BYTES = 3_000_000
+/**
+ * A day, even though every edit rewrites it. The snapshot is only ever written by
+ * this Worker, so a record that appeared some other way (an older deploy's key put,
+ * a `wrangler kv key put` during a repair) is adopted from `idx` on the very next
+ * read; the expiry is the backstop for a record that was CHANGED without the index
+ * moving. Bounded staleness beats an infinite cache.
+ */
+const SNAP_TTL_SEC = 86_400
+
+async function readSnapshot(env) {
+  try {
+    const raw = await env.VIDEOS.get(SNAP_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || !Array.isArray(parsed.ids) || !parsed.byId || typeof parsed.byId !== 'object') return null
+    return parsed
+  } catch {
+    return null // a half-written value is a miss, not an error
+  }
+}
+
+async function writeSnapshot(env, ids, byId) {
+  const body = JSON.stringify({ at: Date.now(), ids, byId })
+  if (body.length > SNAP_MAX_BYTES) {
+    // Too big to cache: drop any previous snapshot so reads stop paying for it.
+    try { await env.VIDEOS.delete(SNAP_KEY) } catch { /* best effort */ }
+    return
+  }
+  try {
+    await env.VIDEOS.put(SNAP_KEY, body, { expirationTtl: SNAP_TTL_SEC })
+  } catch {
+    /* as above: a snapshot that will not write only costs speed */
+  }
+}
+
+/**
+ * The whole catalogue in one read when the snapshot is warm.
+ * Cold: one read per record (the old fan-out), stored as the snapshot, so the
+ * second dashboard open of the day is cheap rather than the 903 the first was.
+ *
+ * `heal` (the dashboard) still runs the self-heal that used to cost one read per
+ * record, but against the snapshot it costs one listing plus one read per record
+ * the snapshot does not already hold — i.e. two operations on a stable catalogue,
+ * and it still catches the three things the original pass existed for: a posted
+ * record that never made the index, a record deleted elsewhere, and an oversized
+ * note left behind by an older deploy. The public feed never heals: visitors
+ * should not be paying for the owner's hygiene.
+ */
+async function loadCatalogue(env, { heal = false } = {}) {
+  const snap = await readSnapshot(env)
+  if (snap) {
+    if (heal) await reconcileIndex(env, snap)
+    // ONE small read — `idx` is a list of ids, not the records — and it is what
+    // keeps the snapshot honest: the order the catalogue is served in is the
+    // index's, an id that appeared by another route gets adopted (one read, then
+    // cached), and an id that left the index stops showing up even if the
+    // snapshot still holds its record.
+    const ids = await readIndex(env)
+    const unseen = ids.filter((id) => !snap.byId[id])
+    if (unseen.length) {
+      const fetched = await Promise.all(unseen.map((id) => readVideo(env, id)))
+      unseen.forEach((id, index) => {
+        const record = fetched[index]
+        if (record && !record.tooLarge) snap.byId[id] = record
+      })
+    }
+    const living = []
+    for (const id of ids) if (snap.byId[id] && !living.includes(id)) living.push(id)
+    if (unseen.length || living.length !== snap.ids.length || living.some((id, index) => id !== snap.ids[index])) {
+      await writeSnapshot(env, living, snap.byId)
+    }
+    return { ids: living, records: living.map((id) => snap.byId[id]), cached: true }
+  }
+  // COLD — no snapshot yet (first request after a deploy, or after a change the
+  // Worker could not attribute to one record). Read each record ONCE, store what
+  // was read, and only then heal: the diff pass finds the same three problems the
+  // original full pass did (posted-but-unindexed, deleted-but-indexed, an
+  // oversized note) without re-reading the catalogue a second time. Measured at
+  // 300 clips: 604 reads here, 302 after, and every later request is 2–6.
+  const ids = await readIndex(env)
+  const fetched = await Promise.all(ids.map((id) => readVideo(env, id)))
+  const byId = {}
+  const living = []
+  ids.forEach((id, index) => {
+    const record = fetched[index]
+    if (record && !record.tooLarge) {
+      byId[id] = record
+      living.push(id)
+    }
+  })
+  const snap2 = { at: Date.now(), ids: living, byId }
+  if (heal) await reconcileIndex(env, snap2)
+  await writeSnapshot(env, snap2.ids, snap2.byId)
+  return { ids: snap2.ids, records: snap2.ids.map((id) => snap2.byId[id]), cached: false }
+}
+
+/** One delete: the next reader rebuilds from the records themselves. */
+async function invalidateSnapshot(env) {
+  try { await env.VIDEOS.delete(SNAP_KEY) } catch { /* best effort */ }
+}
+
+/**
+ * Keep the snapshot in step with a change in TWO operations (read, write)
+ * instead of deleting it and making the next reader pay for the whole list.
+ * With the owner working through a caption backlog this is the difference
+ * between ~900 reads per save and ~3.
+ */
+async function noteCatalogueChange(env, { upsert = [], removed = [] } = {}) {
+  const snap = await readSnapshot(env)
+  if (!snap) return // cold already: the next loadCatalogue rebuilds from records
+  const byId = snap.byId
+  for (const id of removed) delete byId[id]
+  for (const record of upsert) {
+    if (record && record.id && !record.tooLarge) byId[record.id] = record
+    else if (record && record.id) delete byId[record.id]
+  }
+  const seen = new Set()
+  let ids = []
+  for (const id of snap.ids) if (byId[id] && !seen.has(id)) { seen.add(id); ids.push(id) }
+  const head = []
+  for (const record of upsert) {
+    const id = record && record.id
+    if (id && byId[id] && !seen.has(id)) { seen.add(id); head.push(id) }
+  }
+  ids = head.concat(ids)
+  await writeSnapshot(env, ids, byId)
+}
+
+/** Where the owner's dashboard switch lives. One key, one value, no migration. */
+const COUNT_FLAG_KEY = 'cfg:views'
+const COUNT_FLAG_MEMO_MS = 60_000
+
+/**
+ * View counting is OFF by default and has to be switched on deliberately.
+ *
+ * Counting honestly costs KV writes: a counted view is a marker read/write for the
+ * per-session dedupe, a read+write on the per-video counter, and a read+write on
+ * the daily bucket — measured at **4 reads and 3 writes per visitor view**, against
+ * a free ceiling of 1,000 writes/day. That is ~330 views before the whole day's
+ * budget is gone, which is how a quiet site ends up with a spent KV day: the bot
+ * cannot publish, the dashboard cannot rename a clip, and the numbers on the card
+ * were never what anyone was waiting for.
+ *
+ * So a view POST now does nothing (not even a record read) unless counting is on:
+ * `COUNT_VIEWS=on` in the Worker environment is the deploy-time switch, the
+ * dashboard's Stats tab is the no-redeploy switch, and the env var wins if the two
+ * disagree. The cards keep their derived placeholder either way
+ * (`src/lib/telegramFeed.ts` falls back when `views` is 0), and the dashboard says
+ * counting is off instead of showing a real-looking zero.
+ */
+function envCountFlag(env) {
+  const raw = String(env.COUNT_VIEWS ?? '').trim().toLowerCase()
+  if (!raw) return null
+  return raw === 'on' || raw === '1' || raw === 'true'
+}
+
+async function viewsCountingEnabled(env) {
+  const hard = envCountFlag(env)
+  if (hard !== null) return hard
+  const m = feedMemo(env)
+  if (m.countFlag !== null && Date.now() - m.countFlagAt < COUNT_FLAG_MEMO_MS) return m.countFlag
+  let value = false
+  try {
+    value = (await env.VIDEOS.get(COUNT_FLAG_KEY)) === 'on'
+  } catch {
+    value = false // an unreadable store means the cheap answer, not a failed POST
+  }
+  m.countFlag = value
+  m.countFlagAt = Date.now()
+  return value
+}
+
+async function writeCountViews(env, on) {
+  await env.VIDEOS.put(COUNT_FLAG_KEY, on ? 'on' : 'off')
+  const m = feedMemo(env)
+  m.countFlag = null // this isolate must not keep answering from the old value
+  return on
+}
+
 async function handleFeed(env, origin) {
   const m = feedMemo(env)
   if (m.ttl > 0 && m.feedBody && m.feedGen === m.gen && m.feedOrigin === origin && Date.now() - m.feedAt < m.ttl) {
@@ -356,11 +557,9 @@ async function handleFeed(env, origin) {
       },
     })
   }
-  const ids = await readIndex(env)
-  const [records, counts] = await Promise.all([
-    Promise.all(ids.map((id) => readVideo(env, id))),
-    Promise.all(ids.map((id) => readViewCount(env, id))),
-  ])
+  const { ids, records } = await loadCatalogue(env)
+  // One read per video counter, and only when counting is switched on at all.
+  const counts = await viewsCountingEnabled(env) ? await Promise.all(ids.map((id) => readViewCount(env, id))) : []
   const viewsById = new Map(ids.map((id, index) => [id, counts[index] || 0]))
   const videos = records
     .filter((v) => v && !v.tooLarge)
@@ -519,11 +718,24 @@ async function dailyViewsSnapshot(env) {
     day: days[0],
     count: values[0],
     yesterday: values[1],
+    // 'Counting off' beats a zero that looks like a bad day of traffic.
+    counting: await viewsCountingEnabled(env),
     history: days.map((day, index) => ({ day, count: values[index] })).reverse(),
   }
 }
 
+/**
+ * `POST /api/videos/:id/view`. With counting off — the default — this is the whole
+ * function: no record read, no counter read, no marker, no daily bucket. The only
+ * thing it can touch is the switch itself, memoized per instance, so a burst of
+ * views costs at most ONE KV read per minute instead of four reads and three writes
+ * each. And the site stops sending the request entirely once `/api/settings` has told
+ * it counting is off. The response shape is unchanged so no client has to care.
+ */
 async function handleView(env, id, request) {
+  if (!(await viewsCountingEnabled(env))) {
+    return json({ ok: true, counted: false, views: 0, counting: false }, 200, PUBLIC_API_CORS)
+  }
   const video = await readVideo(env, id)
   if (!video) return json({ error: 'not-found', message: `No video ${id}` }, 404, PUBLIC_API_CORS)
   let session = ''
@@ -564,7 +776,17 @@ async function handleSettings(env) {
   }
   const [redirectUrl, ads] = await Promise.all([readRedirect(env), readAds(env)])
   return json(
-    { mode, modes: MODES, updatedAt, redirectUrl, ads },
+    {
+      mode,
+      modes: MODES,
+      updatedAt,
+      redirectUrl,
+      ads,
+      // The site skips its view POSTs when this is false, which is the whole
+      // point of exposing it: no request fired, no KV operation behind it.
+      // Memoized per isolate, so asking costs a read at most once a minute.
+      count_views: await viewsCountingEnabled(env),
+    },
     200,
     // The site asks on every load; never let a switch (or an ad edit) sit in a
     // cache. `Vary` keeps shared caches honest.
@@ -878,9 +1100,23 @@ async function scheduleRebuild(env) {
   return 'dispatched'
 }
 
-/** Record a catalogue change; safe to await, cheap when disabled. */
-async function markCatalogChanged(env) {
+/**
+ * Record a catalogue change; safe to await, cheap when disabled.
+ *
+ * Pass `change` when the caller knows exactly which records it touched — the
+ * rename path does, and it is the one the owner lives in. Then the snapshot is
+ * patched rather than dropped, and the next dashboard read costs ~2 operations
+ * instead of rebuilding 900. Without it, the snapshot is deleted and the next
+ * reader takes the cold path: always correct, occasionally slow.
+ */
+async function markCatalogChanged(env, change) {
   bumpFeedMemo(env)
+  try {
+    if (change) await noteCatalogueChange(env, change)
+    else await invalidateSnapshot(env)
+  } catch {
+    /* a cache that will not move must not fail an edit that already stuck */
+  }
   try {
     return await scheduleRebuild(env)
   } catch {
@@ -895,7 +1131,16 @@ async function drainQueuedRebuild(env) {
   } catch {
     return 'idle'
   }
-  return markCatalogChanged(env)
+  // scheduleRebuild, NOT markCatalogChanged. Draining a queue is not a catalogue
+  // change, and going through the change path both bumped the feed memo and
+  // dropped the snapshot on every dashboard open that still found the queue set —
+  // which is exactly what happens when the build hook cannot be reached (the
+  // dispatch fails, the queue stays '1', so every refresh paid a full fan-out).
+  try {
+    return await scheduleRebuild(env)
+  } catch {
+    return 'failed'
+  }
 }
 
 async function handleAdmin(request, env, url) {
@@ -968,6 +1213,7 @@ async function handleAdmin(request, env, url) {
       return json({ error: 'bad-mode', message: `mode must be one of ${MODES.join(', ')}` }, 400, cors)
     }
     if (redirectUrl !== undefined) await writeRedirect(env, redirectUrl)
+    if (body.count_views !== undefined) await writeCountViews(env, Boolean(body.count_views))
     if (body.ads !== undefined) {
       const result = await writeAds(env, body.ads)
       if (result.error) return json({ error: 'bad-ads', message: result.error }, 400, cors)
@@ -988,15 +1234,12 @@ async function handleAdmin(request, env, url) {
 
   // --- videos ------------------------------------------------------------
   if (path === 'videos' && method === 'GET') {
-    // Opening the dashboard doubles as the self-heal step for the rare
-    // stored-but-unindexed ("posted but nowhere") record.
-    await reconcileIndex(env)
+    // The self-heal that used to run here (a `v:` listing plus one read per
+    // record, EVERY dashboard open) now belongs to the cold snapshot path —
+    // `loadCatalogue` reconciles only when it has to read the records anyway.
     await drainQueuedRebuild(env)
-    const ids = await readIndex(env)
-    const [records, counts] = await Promise.all([
-      Promise.all(ids.map((id) => readVideo(env, id))),
-      Promise.all(ids.map((id) => readViewCount(env, id))),
-    ])
+    const { ids, records } = await loadCatalogue(env, { heal: true })
+    const counts = await viewsCountingEnabled(env) ? await Promise.all(ids.map((id) => readViewCount(env, id))) : []
     const viewsById = new Map(ids.map((id, index) => [id, counts[index] || 0]))
     const list = records.filter(Boolean)
     return json(
@@ -1061,6 +1304,7 @@ async function handleAdmin(request, env, url) {
     }
     const updated = []
     const missing = []
+    const changed = []
     for (const id of ids) {
       const video = await readVideo(env, id)
       if (!video) {
@@ -1071,8 +1315,11 @@ async function handleAdmin(request, env, url) {
       video.updatedAt = Date.now()
       await writeVideoRecord(env, id, video)
       updated.push(id)
+      changed.push(video)
     }
-    if (updated.length) await markCatalogChanged(env)
+    // Patched, not dropped: a 200-clip bulk category move used to leave the next
+    // dashboard open reading every record again.
+    if (updated.length) await markCatalogChanged(env, { upsert: changed })
     return json({ ok: true, updated, missing, category: body.category }, 200, cors)
   }
 
@@ -1111,7 +1358,9 @@ async function handleAdmin(request, env, url) {
     }
     existing.updatedAt = Date.now()
     await writeVideoRecord(env, id, existing)
-    await markCatalogChanged(env)
+    // The rename path, in full: 1 record write + 1 snapshot read + 1 snapshot
+    // write (+ the rebuild cue). It used to be that plus a 903-read refetch.
+    await markCatalogChanged(env, { upsert: [existing] })
     return json({ ok: true, video: { id, ...existing } }, 200, cors)
   }
 
@@ -1252,6 +1501,9 @@ async function settingsSnapshot(env, request) {
     adsUpdatedAt: Number(await env.VIDEOS.get('cfg:ads:at')) || null,
     github: Boolean(env.GITHUB_TOKEN && env.GITHUB_REPO),
     autoRebuild: rebuildEnabled(env),
+    // So the site can skip the view POST entirely instead of firing requests
+    // that the Worker is going to answer with a no-op.
+    count_views: await viewsCountingEnabled(env),
     feedUrl: new URL(request.url).origin,
   }
 }
@@ -1811,7 +2063,7 @@ async function ingest(env, video, caption, source) {
   // leaves nothing dangling; skip the rebuild cue for the same reason.
   if (!record.tooLarge) {
     await pushIndex(env, id)
-    await markCatalogChanged(env)
+    await markCatalogChanged(env, { upsert: [record] })
   }
   return { duplicate: false, record }
 }
@@ -3873,7 +4125,7 @@ async function publishDraft(env, draft) {
   }
   await writeVideoRecord(env, id, record)
   await pushIndex(env, id)
-  await markCatalogChanged(env)
+  await markCatalogChanged(env, { upsert: [record] })
   return record
 }
 
@@ -4061,6 +4313,10 @@ async function applyRename(env, chatId, videoId, title) {
   video.title = clean
   video.updatedAt = Date.now()
   await writeVideoRecord(env, video.id, video)
+  // Bookkeeping, not decoration: without this the sitemap kept the OLD title
+  // until something else changed the catalogue, and the promise in the message
+  // below rested on a 60-second cache rather than on the change being recorded.
+  await markCatalogChanged(env, { upsert: [video] })
   return send(env, chatId, `✅ Renamed to:\n"${clean}"\n\nThe website picks this up within a minute.`)
 }
 
@@ -4122,6 +4378,7 @@ async function setVideoCategory(env, chatId, videoId, index, messageId) {
   video.category = category
   video.updatedAt = Date.now()
   await writeVideoRecord(env, video.id, video)
+  await markCatalogChanged(env, { upsert: [video] })
   if (messageId) await editMessage(env, chatId, messageId, `🏷 Category set to ${category}.`)
   return send(env, chatId, `✅ "${truncate(video.title, 80)}" is now in ${category}.`)
 }
@@ -4229,10 +4486,59 @@ async function pushIndex(env, id) {
  * re-lists a video the bot said it posted; records intentionally deleted
  * are never resurrected (their `v:` key is gone).
  */
-async function reconcileIndex(env) {
+async function reconcileIndex(env, snap = null) {
   if (typeof env.VIDEOS.list !== 'function') return 0
   let added = 0
   try {
+    if (snap) {
+      const [ids, listed] = await Promise.all([
+        readIndex(env),
+        env.VIDEOS.list({ prefix: 'v:', limit: 1000 }),
+      ])
+      const indexed = new Set(ids)
+      const keys = new Set()
+      for (const key of listed?.keys || []) {
+        const id = String(key?.name || '').replace(/^v:/, '')
+        if (id && /^[A-Za-z0-9_-]+$/.test(id)) keys.add(id)
+      }
+      const byId = snap.byId
+      let changed = false
+      for (const id of Object.keys(byId)) {
+        // gone from storage (deleted by the bot, expired, removed by hand)
+        if (!keys.has(id)) { delete byId[id]; changed = true }
+      }
+      for (const id of ids) {
+        if (byId[id] || !keys.has(id)) continue
+        const record = await readVideo(env, id)
+        if (record && !record.tooLarge) { byId[id] = record; changed = true; continue }
+        // an oversized note is not content: same sweep the full pass runs
+        if (record?.tooLarge) { await env.VIDEOS.delete(`v:${id}`); changed = true; continue }
+        if (!record) changed = true
+      }
+      for (const id of keys) {
+        if (indexed.has(id) || byId[id]) continue
+        const record = await readVideo(env, id)
+        // A fresh oversize note stays unindexed, exactly as before.
+        if (record && !record.tooLarge) { byId[id] = record; added += 1; changed = true }
+      }
+      const healed = []
+      for (const id of ids) if (byId[id] && !healed.includes(id)) healed.push(id)
+      for (const id of keys) {
+        if (indexed.has(id) || !byId[id]) continue
+        healed.unshift(id)
+        if (!added) added += 0
+      }
+      const next = healed.slice(0, MAX_INDEX)
+      if (added || changed || next.length !== ids.length || next.some((id, index) => id !== ids[index])) {
+        await env.VIDEOS.put('idx', JSON.stringify(next))
+        snap.ids = next
+        await writeSnapshot(env, next, byId)
+      } else {
+        snap.ids = next
+      }
+      return added
+    }
+
     const ids = await readIndex(env)
     const living = []
     for (const id of ids) {
@@ -4285,7 +4591,7 @@ async function removeVideo(env, id) {
   await env.VIDEOS.delete(`views:${id}`)
   const ids = (await readIndex(env)).filter((x) => x !== id)
   await env.VIDEOS.put('idx', JSON.stringify(ids))
-  await markCatalogChanged(env)
+  await markCatalogChanged(env, { removed: [id] })
   return true
 }
 

@@ -55,6 +55,14 @@ export interface AdminDailyViews {
   yesterday: number
   /** Oldest → newest, up to seven entries (KV keeps one week). */
   history: { day: string; count: number }[]
+  /**
+   * Is the Worker counting views at all? Off is the shipped default, because a
+   * counted view costs KV writes (measured: 4 reads + 3 writes) and the free plan
+   * only offers 1,000 writes a day — a few hundred visitors spent the whole budget
+   * and left the bot unable to publish. `null` = a Worker deployed before the
+   * switch existed, which counted unconditionally.
+   */
+  counting: boolean | null
 }
 
 export interface AdminSettings {
@@ -67,6 +75,8 @@ export interface AdminSettings {
   adsUpdatedAt: number | null
   github: boolean
   feedUrl: string
+  /** Whether the Worker is writing view counters (see AdminDailyViews.counting). */
+  count_views: boolean
 }
 
 export { AD_SLOT_NAMES, EMPTY_ADS }
@@ -192,7 +202,7 @@ function chunk<T>(items: T[], size = 200): T[][] {
  * version; the owner just sees defaults until they redeploy the Worker.
  */
 /** Settings fields added after the Worker API first shipped, oldest last. */
-const SETTINGS_VERSION_FIELDS = ['redirectUrl', 'ads', 'slots', 'adsUpdatedAt'] as const
+const SETTINGS_VERSION_FIELDS = ['redirectUrl', 'ads', 'slots', 'adsUpdatedAt', 'count_views'] as const
 
 /**
  * Which of those fields the most recent settings reply was missing. A non-empty
@@ -219,6 +229,9 @@ function normaliseSettings(raw: unknown): AdminSettings {
     adsUpdatedAt: Number(source.adsUpdatedAt) || null,
     github: Boolean(source.github),
     feedUrl: typeof source.feedUrl === 'string' ? source.feedUrl : '',
+    // Absent means an older Worker — and an older Worker really does count, so
+    // the dashboard must not claim the switch is off when it cannot see it.
+    count_views: source.count_views !== false,
   }
 }
 
@@ -264,6 +277,13 @@ export const admin = {
   /** Empty string turns the home-page redirect off. */
   setRedirect: (redirectUrl: string) =>
     saveSettings({ redirectUrl }, (s) => s.redirectUrl === redirectUrl.trim(), 'home-page redirect'),
+  /**
+   * Switch real view counting on/off (Stats tab). Off is the default: a counted
+   * view is a KV write, and the free plan's 1,000 writes a day are the reason the
+   * bot stops working when traffic arrives.
+   */
+  setCountViews: (on: boolean) =>
+    saveSettings({ count_views: on }, (s) => s.count_views === on, 'view counting'),
   /** Partial ad update: send only the slots that changed, plus `enabled`. */
   setAds: (ads: Partial<AdConfig>) =>
     saveSettings({ ads }, (s) => {
@@ -301,6 +321,7 @@ export const admin = {
       history: Array.isArray(raw.history)
         ? raw.history.map((entry) => ({ day: String(entry?.day || ''), count: Number(entry?.count) || 0 }))
         : [],
+      counting: typeof raw.counting === 'boolean' ? raw.counting : null,
     }
   },
   updateVideo: (id: string, patch: Partial<Pick<AdminVideo, 'title' | 'category' | 'description' | 'tags'>>) =>

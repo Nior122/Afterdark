@@ -15,7 +15,7 @@
  */
 import { Send } from 'lucide-react'
 
-export const TELEGRAM_CTA_URL = 'https://t.me/KasiQueenbot'
+export const TELEGRAM_CTA_URL = 'https://t.me/instagrammake'
 
 export default function TelegramCta({ className = '' }: { className?: string }) {
   return (

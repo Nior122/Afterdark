@@ -157,10 +157,18 @@ Worker → **Settings** → **Variables and Secrets** → **Add** → type **Sec
 | `WEBHOOK_SECRET` | a long random string **you invent**: 30+ letters and digits, no spaces (e.g. mash the keyboard, then add `7Kq` in the middle). You will paste this again in Part 5 |
 | `ADMIN_TOKEN` | a **different** long random string — this is the password for your `/admin/` dashboard. 30+ characters |
 
+Nothing else is required, and there is one variable you may add later. It is type
+**Text** (it is not a password, and the Worker reads it as plain text):
+
+| Name | Value | What it does |
+| --- | --- | --- |
+| `COUNT_VIEWS` | `on` (or leave the variable off) | Turns real view counting on, overriding the dashboard switch. Off is the default and the right answer on the free plan: a counted view is a KV write, and writes are capped at 1,000/day. A visitor costs nothing while this is off |
+
 Two beginner-proof rules:
 
 - **Secret**, never **Text**: variables of type "Text" are readable in the
-  dashboard by anyone with access; secrets are write-only.
+  dashboard by anyone with access; secrets are write-only. (`COUNT_VIEWS` is the one
+  exception — it is a plain text variable, because it is not a credential.)
 - Write `WEBHOOK_SECRET` and `ADMIN_TOKEN` down in your phone's notes (or a
   password manager) before you click save — Cloudflare will not show them again.
 
@@ -380,22 +388,78 @@ Rules to keep (all enforced by `npm run verify`):
 
 ### What the Worker's own share looks like
 
-Per page view the browser calls the Worker about twice — `/api/settings` and
-`/api/videos` — plus one `POST /api/videos/<id>/view` when a clip actually plays.
-The middleware's own settings read is cached for 60 s
-(`cf: { cacheTtl }`), so it is ~one call per minute, not per visitor. That puts
-the free ceiling around a few tens of thousands of views/day.
+Per page view the browser calls the Worker **twice** — `/api/settings` and
+`/api/videos` — and that is all it needs to be. The middleware's own settings read
+is cached for 60 s (`cf: { cacheTtl }`), so it is ~one call per minute, not per
+visitor. That puts the free ceiling around a few tens of thousands of page
+views/day.
 
-The limit people hit first is **KV writes**, and the exact maths matter:
+It no longer posts a view. **Real view counting is off by default** in this build,
+because a counted view is a KV *write*, and writes are the scarcest thing the free
+plan gives (see the table above). Two switches control it, and the Worker answers
+`{ counted: false }` without touching KV when it is off:
+
+| switch | where | who it is for |
+| --- | --- | --- |
+| `COUNT_VIEWS=on` | Worker environment → Settings → Variables (re-deploy not needed, but it wins if both are set) | a hard on/off you can set once and forget |
+| **Turn view counting on** | dashboard, on the *Views today* card (`cfg:views` in KV) | flipping it on for a week to see whether traffic is real |
+
+Nothing else on the site changes when counting is off. Every card still shows a
+view count — the placeholder the pages have always derived per clip
+(`deriveViews` in `src/lib/telegramFeed.ts`, used whenever the feed's `views` is 0)
+— and the dashboard says *counting is off* instead of showing a zero that looks
+like a bad day. Settings responses carry `count_views`, so the browser stops
+sending the POST at all rather than sending one that is refused for free.
+
+If you do switch counting on, the maths that mattered before still do:
 [the cap](https://developers.cloudflare.com/kv/platform/limits/) is *1,000 writes
 to **different keys** per day* (plus 1 write/second to the *same* key). An accepted
 view writes three keys — `views:<id>`, `vday:<day>` and the dedupe marker — but the
 first two are the same keys all day, so they cost throttling, not quota. The
 marker is a new key per viewer-session, so the ceiling is about **1,000 distinct
-new viewer-sessions/day**, not 333 views. A viral minute can also push two writes
-to one counter key inside a second, which Cloudflare rejects — that is why every
-counter write in the Worker is wrapped in a best-effort `try`: the number stops,
-the video never does.
+new viewer-sessions/day**. A viral minute can also push two writes to one counter
+key inside a second, which Cloudflare rejects — that is why every counter write in
+the Worker is wrapped in a best-effort `try`: the number stops, the video never
+does.
+
+### KV *reads*: the catalogue is one key, not one-per-clip
+
+Reads are the roomier budget (100,000/day) and were being spent far faster than
+writes. Measured on a 300-clip catalogue, against the Worker as it was:
+
+| what you did | KV operations |
+| --- | --- |
+| open `https://<yoursite>/api/videos` (one visitor, one page) | **601 reads** |
+| open the dashboard (`/api/admin/videos`) | **903 reads + 2 lists** |
+| rename one clip (the save itself) | 3 reads + 5 writes |
+| rename a clip **and let the dashboard refresh** | **≈913 operations** |
+| a counted view from a new session | 4 reads + 3 writes |
+
+The list endpoints were reading `idx`, then one `v:<id>` record **and** one
+`views:<id>` counter per clip, and the self-heal pass read every record a second
+time. So 100 visitors ≈ 60,000 reads, and an afternoon spent fixing captions in
+the dashboard spent the rest.
+
+`worker/worker.js` now keeps a **catalogue snapshot** — one KV key (`snap:v1`)
+holding the ids and the records the list endpoints were already building:
+
+- **warm read = 2–6 operations** for the whole catalogue, at 300 clips or 3,000 (measured:
+  a dashboard open 6, a public feed 2);
+- **cold read** — the first request after a deploy, or after a change the Worker could not
+  attribute to one record — reads each record once (~302 operations at 300 clips) and writes
+  the snapshot. Before this build that same first request cost 601 for the feed and 905 for the
+  dashboard, and the dashboard paid it on *every* open;
+- writes are unchanged in kind: the record is still saved to `v:<id>` first, so the
+  snapshot is a cache and never the source of truth. A snapshot that fails to write
+  costs speed, not correctness;
+- a rename, a category change or a publish **patches** the snapshot (2 operations)
+  instead of dropping it, because the dashboard is the screen those edits happen on;
+- the self-heal ("posted but nowhere", an oversized note left by an older deploy)
+  still runs when the dashboard opens, but as a diff against the snapshot: one
+  `list` plus one read per record the snapshot has never seen — 2 operations on a
+  stable catalogue instead of 900;
+- the snapshot expires after 24 h (`SNAP_TTL_SEC`) as a backstop for a record
+  changed outside this Worker.
 
 Beyond that the fix is one switch: the **Workers Paid plan, $5/month**, includes
 10M requests and unlimited KV reads and writes for the whole account, which covers
@@ -403,7 +467,7 @@ both the Pages Functions and the bot Worker.
 
 ### "But nobody is visiting — why are the numbers moving?"
 
-Five things generate requests without a visitor. In the order they usually turn
+Seven things generate requests without a visitor. In the order they usually turn
 out to be the culprit:
 
 1. **A tab you left open.** Until this build the site asked the Worker for the
@@ -414,7 +478,9 @@ out to be the culprit:
    `document.visibilityState`**: a hidden tab is silent, and coming back
    re-reads immediately, so the numbers are fresh exactly when you are looking.
    `verify-bundle` has scenarios that fire the captured interval callbacks three
-   times while hidden and assert the request count does not move.
+   times while hidden and assert the request count does not move. And with view
+   counting off — the default — the dashboard stops polling the daily bucket
+   entirely: a meter that cannot move is not worth seven KV reads a minute.
 2. **Reloads and re-watches.** The view POST used to fire once per video *per page
    load*, and the Worker answered `{ counted: false }` after reading three KV keys.
    `src/lib/views.ts` now remembers which ids it already reported for the session
@@ -450,13 +516,22 @@ out to be the culprit:
    `/api/admin/*` guesses dominate your number, that is the day a custom domain
    earns its price.
 
-4. **Telegram retrying your webhook.** If the Worker answers non-2xx to an update,
+4. **Working in the dashboard.** This is the one that made a quiet site spend half
+   a day's KV quota with no visitors at all: every save in the Videos tab refetched
+   the whole catalogue, and the list endpoints read a key per clip (plus one per
+   view counter, plus a self-heal pass over everything). 100 renames were ≈ 91,300
+   operations — nearly the entire 100,000/day read budget — and every one of them
+   was *you*, not a visitor. That is what the catalogue snapshot above is for: the
+   same 100 renames are now ≈ 2,000 operations, a dashboard open is 6, and a view
+   POST costs nothing while counting is off. **It needs the Worker re-pasted**
+   (Part 2) — the dashboard's own copy of the list is not the problem.
+5. **Telegram retrying your webhook.** If the Worker answers non-2xx to an update,
    Telegram re-delivers it for hours. It looks exactly like traffic. Ask the bot
    API directly: `GET https://api.telegram.org/bot<TOKEN>/getWebhookInfo` and read
    `pending_update_count` + `last_error_message`; a wall of `401` on
    `/telegram/webhook` in the Worker's status-code chart means `WEBHOOK_SECRET`
    and what Telegram was told no longer match (Part 5).
-5. **The build, with nobody visiting.** Every deploy of the Pages project composes
+6. **The build, with nobody visiting.** Every deploy of the Pages project composes
    the SEO preview cards, and composing one means fetching that clip's poster from
    the Worker. On top of the per-clip fetch, each build asks `/api/videos` once and
    `/health` once. Publishes, a push, a manual run and the nightly backstop all pay
@@ -478,7 +553,7 @@ out to be the culprit:
      gate fails open.
    Cloudflare Pages still rebuilds on every push (that is its own trigger, not this
    repo's), so the per-clip saving on those builds comes from reuse, not skipping.
-6. **A leftover trigger or project.** `worker/wrangler.toml` configures no cron
+7. **A leftover trigger or project.** `worker/wrangler.toml` configures no cron
    schedule — but a rule added in the dashboard (Worker → Settings → **Triggers**)
    runs all day by itself, and the account-level request chart adds up *every*
    Worker and Pages project, including preview deployments and old experiments.

@@ -1136,6 +1136,13 @@ async function main() {
   check('deleted video gone from feed', !(await feedOf(adminEnv)).some((v) => v.id === linkVideo.id))
 
   console.log('— view tracking')
+  // Counting is OFF unless it is asked for (the KV-quota suite below pins that),
+  // so this suite switches it on exactly the way the owner would — the Stats tab
+  // — and then exercises the counter that has been there all along.
+  const flipOn = await (await admin('settings', {
+    method: 'POST', headers: auth, body: JSON.stringify({ count_views: true }),
+  })).json()
+  check('the dashboard switch turns counting on', flipOn.count_views === true, JSON.stringify(flipOn).slice(0, 160))
   const feedForViews = await feedOf(adminEnv)
   const watched = feedForViews[0]
   const otherWatched = feedForViews[1]
@@ -1913,6 +1920,93 @@ async function main() {
     const feed3 = await (await call(menv, 'https://worker.test/api/videos')).json()
     check('a publish invalidates the memo on the very next request',
       mreads > 0 && feed3.videos.length === 2, JSON.stringify({ reads: mreads, n: feed3.videos.length }))
+  }
+
+  console.log('— KV burn: one catalogue read, and view counting off by default')
+  {
+    // Measured the same way the 50 %-in-a-day complaint was diagnosed: count every
+    // KV operation, then ask what a rename actually costs.
+    const kv = new MockKV()
+    const kenv = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: kv, ADMIN_TOKEN: 'admin-secret', FEED_MEMO_MS: '0' }
+    let reads = 0, writes = 0, lists = 0
+    const o = { get: kv.get.bind(kv), put: kv.put.bind(kv), del: kv.delete.bind(kv), list: kv.list.bind(kv) }
+    kv.get = async (...a) => { reads += 1; return o.get(...a) }
+    kv.put = async (...a) => { writes += 1; return o.put(...a) }
+    kv.delete = async (...a) => { writes += 1; return o.del(...a) }
+    kv.list = async (...a) => { lists += 1; return o.list(...a) }
+    const zero = () => { reads = 0; writes = 0; lists = 0 }
+    const spent = () => reads + writes + lists
+    const kadmin = (path, method = 'GET', body) =>
+      call(kenv, `https://worker.test/api/admin/${path}`, {
+        method,
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin-secret' },
+        ...(body === undefined ? {} : { body }),
+      })
+
+    await webhook(kenv, textMsg(111, '/start')) // first /start claims ownership
+    for (let i = 0; i < 12; i += 1) await webhook(kenv, videoMsg(111, `burn${i}`))
+
+    zero()
+    const cold = await (await kadmin('videos')).json()
+    const coldOps = spent()
+    check('the first dashboard open still reads the catalogue', cold.videos.length === 12 && coldOps >= 12,
+      JSON.stringify({ ops: coldOps, n: cold.videos.length }))
+    check('and it stored the catalogue as one value', typeof kv.map.get('snap:v1') === 'string')
+
+    zero()
+    const warm = await (await kadmin('videos')).json()
+    check('a warm dashboard open reads the catalogue ONCE, not per clip', spent() <= 8 && warm.videos.length === 12,
+      JSON.stringify({ ops: spent(), reads, lists }))
+
+    zero()
+    const targetId = warm.videos[0].id
+    await kadmin(`videos/${targetId}`, 'PATCH', JSON.stringify({ title: 'Renamed Under Audit' }))
+    const renameOps = spent()
+    check('a rename costs a handful of operations', renameOps <= 10, JSON.stringify({ ops: renameOps }))
+    zero()
+    const afterRename = await (await kadmin('videos')).json()
+    check('the refetch after a rename is not a fan-out', spent() <= 8, JSON.stringify({ ops: spent() }))
+    check('and the refetch shows the new title',
+      afterRename.videos.find((v) => v.id === targetId)?.title === 'Renamed Under Audit',
+      JSON.stringify(afterRename.videos.find((v) => v.id === targetId)?.title))
+    zero()
+    const feed = await feedOf(kenv)
+    check('the public feed reads the catalogue once too', spent() <= 6 && feed.length === 12, JSON.stringify({ ops: spent() }))
+    check('a renamed clip reads renamed on the public feed as well',
+      feed.find((v) => v.id === targetId)?.title === 'Renamed Under Audit')
+
+    // --- view counting: off by default, and provably free when off
+    zero()
+    const off = await (await call(kenv, `https://worker.test/api/videos/${targetId}/view`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session: 'sess-off-0001' }),
+    })).json()
+    check('a view POST costs zero KV operations when counting is off', spent() === 0, JSON.stringify({ ops: spent() }))
+    check('and it answers the same shape the client expects',
+      off.ok === true && off.counted === false && off.views === 0 && off.counting === false, JSON.stringify(off))
+    check('no counter was invented behind the switch', kv.map.get(`views:${targetId}`) == null)
+    const pubSettings = await (await call(kenv, 'https://worker.test/api/settings')).json()
+    check('public settings report counting as off, so the site can stop asking', pubSettings.count_views === false)
+    const adminDaily = await (await kadmin('views/daily')).json()
+    check('the dashboard card knows counting is off', adminDaily.counting === false, JSON.stringify(adminDaily).slice(0, 120))
+    check('a view POST on an unknown id is not checked when counting is off',
+      (await (await call(kenv, 'https://worker.test/api/videos/does-not-exist/view', { method: 'POST', body: '{}' })).status) === 200)
+
+    const on = await (await kadmin('settings', 'POST', JSON.stringify({ count_views: true }))).json()
+    check('the Stats switch turns counting on', on.count_views === true, JSON.stringify(on).slice(0, 120))
+    zero()
+    const v1 = await (await call(kenv, `https://worker.test/api/videos/${targetId}/view`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session: 'sess-on-00001' }),
+    })).json()
+    check('with counting on, a view is counted and does cost KV',
+      v1.counted === true && v1.views >= 1 && writes > 0, JSON.stringify({ v1, writes }))
+    check('the daily bucket exists because counting was switched on',
+      [...kv.map.keys()].some((k) => k.startsWith('vday:')))
+    await kadmin('settings', 'POST', JSON.stringify({ count_views: false }))
+    zero()
+    const v2 = await (await call(kenv, `https://worker.test/api/videos/${targetId}/view`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session: 'sess-on-00002' }),
+    })).json()
+    check('switching it back off stops the writes', spent() === 0 && v2.counted === false, JSON.stringify({ ops: spent(), v2 }))
   }
 
   console.log('\n' + `${passed} passed, ${failed} failed`)
