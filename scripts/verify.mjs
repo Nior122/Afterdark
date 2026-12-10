@@ -1423,8 +1423,11 @@ console.log('\u2014 KV budget: the catalogue is one read, and views are not coun
   check('draining a queued rebuild is NOT a catalogue change',
     /return await scheduleRebuild\(env\)/.test(drainBody) && !/markCatalogChanged/.test(drainBody),
     'calling the change helper there deletes the snapshot on every dashboard open while the build hook is unreachable')
+  check('the snapshot is sized for the whole 5,000-clip window',
+    /SNAP_MAX_BYTES = 20_000_000/.test(worker) && /const MAX_INDEX = 5000/.test(worker),
+    '5,000 records do not fit a 3 MB value: the cache would quietly stop being written exactly when the catalogue got big')
   check('the snapshot is bounded in size and in age',
-    /SNAP_MAX_BYTES = 3_000_000/.test(worker) && /SNAP_TTL_SEC = 86_400/.test(worker),
+    /SNAP_MAX_BYTES = 20_000_000/.test(worker) && /SNAP_TTL_SEC = 86_400/.test(worker),
     'a cache that can neither exceed a KV value nor outlive a day')
   check('self-heal still runs when the dashboard opens — as a diff, not a fan-out',
     /async function reconcileIndex\(env, snap = null\)/.test(worker)
@@ -1522,7 +1525,7 @@ console.log('\u2014 index repair: one 1,000-key KV page may not decide what is d
   check('and a rebuilt index comes back newest-first, with bounded reads',
     /candidates\.sort\(\(a, b\) => b\.at - a\.at\)/.test(worker)
       && /found\.sort\(\(a, b\) => b\.at - a\.at\)/.test(worker)
-      && /const ADOPTION_READ_BUDGET = 2000/.test(worker),
+      && /const ADOPTION_READ_BUDGET = 10_000/.test(worker),
     'a recovery pass must not read the whole namespace on every open')
   // The fixture used to lie: it always answered `list_complete: true`, which is
   // precisely why a page-1-only repair looked fine for as long as it did.
@@ -1530,10 +1533,11 @@ console.log('\u2014 index repair: one 1,000-key KV page may not decide what is d
     /list_complete: next >= all\.length/.test(suite) && /cursor: next < all\.length/.test(suite),
     'a non-paginating mock hides this entire class of bug')
   check('the suite covers a catalogue bigger than one page',
-    /const N_ALL = 1300/.test(suite)
+    /const N_ALL = 6000/.test(suite) && /const WINDOW = 5000/.test(suite)
       && /keeps every indexed clip/.test(suite)
       && /a KV read failure keeps those clips listed instead of deleting them/.test(suite)
-      && /rebuilt with the newest clips/.test(suite),
+      && /rebuilt newest-first, not an arbitrary slice of the alphabet/.test(suite)
+      && /an emptied index is rebuilt from the stored records in one open/.test(suite),
     "the regression that made the owner's videos disappear has to stay pinned")
 
   // And the story has to be in the docs, because the owner is the one who has to
@@ -1549,12 +1553,18 @@ console.log('\u2014 index repair: one 1,000-key KV page may not decide what is d
     'an owner reading this needs the cause, not just the fix')
   check('the bot docs answer "all my videos are gone" with the recovery path',
     /All the videos vanished from the site/.test(botDocs)
-      && /rebuilds `idx` from them/.test(botDocs)
+      && /rebuilds `idx`\n? ?newest-first/.test(botDocs.replace(/\n/g, ' '))
       && /do \*\*not\*\* press bulk delete/.test(botDocs)
-      && /2026-12-10\.3/.test(botDocs),
+      && /2026-12-10\.4/.test(botDocs),
     'the records survive; the docs have to say so, and say what NOT to do')
+  check('the docs give the owner a triage order instead of a guess',
+    /three checks, in this order/.test(walkthrough)
+      && /VITE_TELEGRAM_FEED_URL` set for \*\*Production\*\*/.test(walkthrough)
+      && /Do not bulk-delete/.test(walkthrough)
+      && /13 built-in seed clips/.test(botDocs),
+    'a sitemap carrying only the seed clips means the BUILD never saw the Worker, which is a different fault than an empty idx')
   check('MAX_INDEX (the served window) is documented and commented',
-    /`MAX_INDEX = 500`/.test(readme) && /How many clips the index/.test(worker),
+    /`MAX_INDEX = 5000`/.test(readme) && /const MAX_INDEX = 5000/.test(worker),
     '"and the rest are gone" is often this cap, not a bug — it has to be findable')
 }
 

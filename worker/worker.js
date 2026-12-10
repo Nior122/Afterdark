@@ -128,7 +128,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-10.3'
+const WORKER_BUILD = '2026-12-10.4'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -165,13 +165,31 @@ async function writeVideoRecord(env, id, record) {
  * Records beyond it stay in KV untouched and unlisted; a new publish evicts the
  * oldest, so the window is always the newest clips.
  *
- * This is a feed-SIZE ceiling, not a KV one: with the catalogue snapshot the whole
- * window costs the same ONE read whether it holds 500 ids or 5,000. Raising it
- * means every page of the site carries more JSON (roughly 600 bytes per clip in
- * `/api/videos`), which is what keeps it modest. It is also why the repair pass
- * must not "adopt" stored-but-unindexed records when the window is already full.
+ * Set to 5,000 (owner's call, 2026-12-10: the catalogue is 256 today, and a window
+ * that silently drops published clips is worse than a window that is too big).
+ * What the number actually buys and costs:
+ *
+ * - **KV operations: nothing.** With the catalogue cached as one key (`snap:v1`),
+ *   reading the whole window is one operation whether it holds 500 ids or 5,000.
+ * - **Feed weight: ~600 bytes per clip**, so a full 5,000-clip `/api/videos` is
+ *   roughly 3 MB per page load (memoized 60 s per Worker instance and `max-age=60`,
+ *   so it is bandwidth, not repeated KV reads). At a few hundred clips it is a few
+ *   hundred KB and nobody notices.
+ * - **The browser:** category pages (`/browse/<category>`) render every clip they
+ *   are given, with no slice. Card images are `loading="lazy"`, so this is DOM
+ *   weight rather than a request storm — but past a couple of thousand cards the
+ *   grid starts to feel it. If that day comes, the fix is a display cap in
+ *   `VideoGrid`, not a smaller `MAX_INDEX`: the sitemap and the admin list want
+ *   the whole catalogue even when a page does not.
+ * - **The snapshot:** 5,000 records is several MB, which is what `SNAP_MAX_BYTES`
+ *   below is sized for. A snapshot too big to store is not an error — the list
+ *   endpoints simply fall back to one read per record, so the ceiling has to be
+ *   raised together with this constant or the cache quietly stops working.
+ *
+ * It is also why the repair pass must not "adopt" stored-but-unindexed records
+ * when the window is already full: that is a rewrite, not a repair.
  */
-const MAX_INDEX = 500
+const MAX_INDEX = 5000
 const FILE_PATH_TTL_MS = 50 * 60 * 1000 // Telegram file paths last >= 1 hour
 
 // Drafts (scraped, not yet published)
@@ -375,8 +393,14 @@ async function readVideoMemo(env, id) {
  * merely slow for one request, not wrong.
  */
 const SNAP_KEY = 'snap:v1'
-/** KV values may be 25 MB; past this we stop caching rather than risk a big PUT. */
-const SNAP_MAX_BYTES = 3_000_000
+/**
+ * KV values may be 25 MB; past this we stop caching rather than risk a big PUT.
+ * Sized for the whole `MAX_INDEX` window: ~1.2 KB per record x 5,000 clips is
+ * around 6 MB, so 3 MB (the original ceiling) would have switched the snapshot off
+ * exactly when it mattered most — every dashboard open back to one read per record.
+ * Too big to cache is never an error, just the old slower path.
+ */
+const SNAP_MAX_BYTES = 20_000_000
 /**
  * A day, even though every edit rewrites it. The snapshot is only ever written by
  * this Worker, so a record that appeared some other way (an older deploy's key put,
@@ -4517,8 +4541,19 @@ async function pushIndex(env, id) {
  * view" — which must never be used to decide that a record is gone.
  * KV caps a page at 1,000 keys and signals the rest with `list_complete` + `cursor`.
  */
-/** How far one repair pass will read looking for unindexed records (see below). */
-const ADOPTION_READ_BUDGET = 2000
+/**
+ * How far one repair pass will read while looking for unindexed records. It bounds
+ * the *scan* (and therefore one request's KV reads), not the index: `MAX_INDEX`
+ * decides how many clips the window can hold.
+ *
+ * 10,000 is a deliberate slice of the 100,000 reads/day free ceiling, sized so that
+ * rebuilding a catalogue of any realistic size comes back in ONE dashboard open
+ * rather than crawling forward 2,000 clips at a time — because the pass can only
+ * sort by date what it has actually read, a smaller budget would rebuild an emptied
+ * index from the first page of the ALPHABET (the oldest ids, by an accidental
+ * naming scheme) instead of the newest clips the site is supposed to serve.
+ */
+const ADOPTION_READ_BUDGET = 10_000
 
 async function listVideoKeys(env, { maxKeys = 25_000 } = {}) {
   const ids = []
