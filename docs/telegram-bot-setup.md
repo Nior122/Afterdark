@@ -254,7 +254,7 @@ id: tg-25843dfea83a
 
 | Tap | What it does |
 | --- | --- |
-| **✅ Publish** | Writes the record and lists it. The id does not change, so a `/v/<id>/` link written down before the review still resolves |
+| **✅ Publish** | Writes the record and lists it, then replies with the clip's page link (`/watch/<id>/<slug>/`) so there is nothing to type. The id does not change, so a `/v/<id>/` link written down before the review still resolves |
 | **✏️ Caption** | The same one-message mapping: line 1 title, later lines description, `#hashtags` tags |
 | **🏷 Tags** | Replace the tag list — words or `#hashtags`, spaces or commas. The category and `Telegram` stay on it |
 | **📂 Category** | Move it to another category |
@@ -290,6 +290,7 @@ you want. Both modes keep every link working.
 | Command / button | What it does |
 | --- | --- |
 | `/videos` (or `/list`) | Every video the bot published, paged 5 at a time, with ids, categories and durations |
+| `/link <id>` | The clip's own page with its title in the address (`/watch/<id>/<slug>/`) — the one to paste into a chat, because it unfurls as a card. `/videos` puts the same link on a **🔗 Open** button per row, and a publish confirmation ends with it |
 | **✏️ Rename n** | Ask for a new title and save it |
 | **🗑 Delete n** | Asks for confirmation, then unpublishes |
 | `/rename <id> <new title>` | Rename in one message |

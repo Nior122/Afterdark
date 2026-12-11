@@ -9,6 +9,7 @@
  * counting with per-session dedupe, and the bulk admin endpoints
  * (videos/bulk-delete, videos/bulk-patch, drafts/discard-all).
  */
+import { readFile } from 'node:fs/promises'
 import worker from './worker.js'
 
 const TOKEN = 'TESTTOKEN'
@@ -559,6 +560,67 @@ async function main() {
   await webhook(env, textMsg(111, '/admin'))
   check('/admin links the dashboard once SITE_URL is set', lastText().includes('https://rawclips.pages.dev/admin'), lastText())
   delete env.SITE_URL
+
+  // ---------------------------------------------------------------------------
+  // The clip's page URL is written in three places: the browser
+  // (src/lib/site.ts watchPath/slugify), the build (scripts/seo.mjs videoHref) and
+  // this file (siteVideoUrl/siteSlug). Two of them are static and one is a bot
+  // message nobody diffs, so the drift shows up as a clip that has two addresses in
+  // Google. These vectors are produced by the SHIPPED browser function, read out of
+  // src/lib/site.ts at run time — not retyped here — and pushed through /link.
+  // ---------------------------------------------------------------------------
+  console.log('— the link this bot hands out is the site\'s titled page URL')
+  {
+    const siteSrc = await readFile(new URL('../src/lib/site.ts', import.meta.url), 'utf8')
+    const slugBody = siteSrc.match(/export function slugify\(title: string\): string \{\n([\s\S]*?)\n\}/)?.[1]
+    const slugMax = Number(siteSrc.match(/const SLUG_MAX = (\d+)/)?.[1])
+    if (!slugBody || !slugMax) throw new Error('could not read the shipped slugify out of src/lib/site.ts — the parity gate is blind')
+    const browserSlug = new Function('title', 'SLUG_MAX', slugBody)
+
+    const vectors = [
+      'My Clip',
+      'POV MILF Slut With Huge Watermelons Takes On A Huge Cock [Kat Mar10]',
+      'NextDoorStudios \u2013 Couple Invites A Third For Raw Threesome',
+      'Caf\u00e9 & C\u0153ur: "\u00c9lan" 1080p!!',
+      '   ',
+      '!!! ??? ...',
+      'Top 1\u20e3 Channel for young & fresh Pussy \u2764\ufe0f\u2764\ufe0f\u2764\ufe0f\ud83d\udca7\ud83d\udca7',
+      'A woman shares an intimate moment on a bed in a clip at home with her partner who came home early today',
+    ]
+    // A KV of its own: these rows are fixtures, not part of the feed the rest of
+    // this file asserts against.
+    const lenv = { ...env, SITE_URL: 'https://amateurbae.com/', VIDEOS: new MockKV() }
+    await lenv.VIDEOS.put('cfg:owner', await env.VIDEOS.get('cfg:owner'))
+    for (const [i, title] of vectors.entries()) {
+      const id = `lnk-${i}`
+      await lenv.VIDEOS.put(`v:${id}`, JSON.stringify({ id, title, category: 'POV', durationSec: 42 }))
+      await webhook(lenv, textMsg(111, `/link ${id}`))
+      const slug = browserSlug(title, slugMax)
+      check(`/link builds the site's own path for ${JSON.stringify(title.slice(0, 26))}`,
+        lastText().includes(`https://amateurbae.com/watch/${id}/${slug ? `${slug}/` : ''}`),
+        lastText().split('\n').find((l) => l.includes('/watch/')) || lastText())
+    }
+    // No origin at all: neither the variable nor a dashboard registration. A fresh
+    // KV is the only way to be sure of that, since cfg:site is written by the same
+    // file's later tests.
+    const nosite = { ...env, SITE_URL: '', VIDEOS: new MockKV() }
+    await nosite.VIDEOS.put('cfg:owner', await env.VIDEOS.get('cfg:owner'))
+    await nosite.VIDEOS.put('v:lnk-0', JSON.stringify({ id: 'lnk-0', title: 'My Clip', category: 'POV' }))
+    await webhook(nosite, textMsg(111, '/link lnk-0'))
+    check('/link says why there is no URL when no site is configured',
+      /no site origin is set/i.test(lastText()) && !lastText().includes('undefined/watch'), lastText())
+    await webhook(lenv, textMsg(111, '/link does-not-exist'))
+    check('/link on an unknown id says so', /No video with id/.test(lastText()), lastText())
+
+    // /videos must offer the same address as a tap, not only as text.
+    await lenv.VIDEOS.put('idx', JSON.stringify(['lnk-0']))
+    await webhook(lenv, textMsg(111, '/videos'))
+    const openBtn = lastKeyboard().flat().find((b) => b.url)
+    check('/videos gives every clip an Open button on the titled page',
+      Boolean(openBtn) && openBtn.url.includes('/watch/lnk-0/my-clip/'), JSON.stringify(openBtn || lastKeyboard()))
+    check('and the button URL is absolute https, which is what Telegram requires',
+      /^https:\/\/amateurbae\.com\/watch\/lnk-0\/my-clip\/$/.test(openBtn?.url || ''), JSON.stringify(openBtn))
+  }
 
   console.log('— publishing by forward (unchanged behaviour)')
   await webhook(env, videoMsg(111, 'uniqA'))

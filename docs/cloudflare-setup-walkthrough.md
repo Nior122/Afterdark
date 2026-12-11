@@ -57,7 +57,7 @@ Then check it worked:
 
 | Open | Old code | Updated code |
 | --- | --- | --- |
-| `/health` | `ok` | `ok · build 2026-12-11.1 · site https://amateurbae.com` — a date at least as new as the code you pasted, plus the site origin the bot links to |
+| `/health` | `ok` | `ok · build 2026-12-11.7 · site https://amateurbae.com` — a date at least as new as the code you pasted, plus the site origin the bot links to |
 | `/api/settings` | `Not found` (404) | `{"mode":"public","modes":["public","direct"],"updatedAt":…}` |
 
 | Keep exactly as it is | Why |
@@ -113,6 +113,14 @@ button. That's the whole of Part 1.
    Select everything there (`Ctrl/⌘ + A`), copy it, and paste it into the
    Cloudflare editor.
 7. Click **Deploy** (top right). Wait for "Deployed" / "Success".
+
+> The editor **saves a draft silently** — a paste that never reached step 7 changes
+> nothing, and the file looks fine in the tab. `/health` is the only honest answer, and
+> it is what the dashboard's *Worker build* line reads. Build `2026-12-11.7` is the one
+> where the bot starts handing out `/watch/<id>/<title-slug>/` links: `/link <id>`, the
+> **🔗 Open** button on every `/videos` row, and the end of a publish confirmation.
+> Earlier builds work; they just print an id and leave you to build the URL, which was
+> the `/v/<id>/` shape — it still opens, but the title is not in it.
 
 ✅ **Checkpoint:** open this in a new browser tab, with your own subdomain:
 
