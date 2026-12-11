@@ -184,20 +184,27 @@ Full guide: [docs/google-search-console.md](docs/google-search-console.md).
 Forward a video to a Telegram bot and it appears on the site for everyone — including videos
 from private chats/channels that the public embed cannot reach. A tiny Cloudflare Worker
 (`worker/worker.js`) receives the bot's updates, stores only Telegram file IDs in KV, publishes
-a JSON feed at `/api/videos` (each video carries a `views` count), and proxies
-playback/thumbnails so the bot token never reaches the browser. Both public read paths are
-memoized per Worker instance for 60 s (a publish, delete or repair invalidates instantly, and
-`FEED_MEMO_MS` tunes it), and the catalogue itself is cached as **one** KV key (`snap:v1`), so
-reading 300 clips costs 2 operations instead of 601 (and even the first read after a deploy is
-one get per record, ~302, not ~900) — KV quota scales with how often the
-catalogue *changes*, not with page views or dashboard clicks. The same proxy also serves
-scraped external `.mp4`s and posters, which is what makes hotlink-protecting blogs (the
+a JSON feed at `/api/videos` (no per-clip view counts — see
+[View counting](#view-counting-off-by-default)), and proxies
+playback/thumbnails so the bot token never reaches the browser. Three layers sit in front of a
+catalogue read, documented in
+[the walkthrough](docs/cloudflare-setup-walkthrough.md#the-public-feed-three-caches-and-why-each-one-exists):
+the catalogue is cached as **one** KV key (`snap:v1`), each Worker instance memoizes the assembled
+feed for 60 s (`FEED_MEMO_MS`), and `GET /api/videos` is also stored in Cloudflare's edge cache
+under a single query-less key (`FEED_EDGE_CACHE`, `FEED_EDGE_TTL_SEC`; a no-op on
+`*.workers.dev`, which is why the first two layers stay). A publish, rename or delete moves all
+of them as far as it can; where it cannot (another data centre), the 60 s TTL is the bound.
+The same proxy also serves scraped external `.mp4`s and posters, which is what makes
+hotlink-protecting blogs (the
 "broken link when I press play" case) play normally. The public feed hands out **only** the
 proxied URL for `.mp4` records — the source blog's raw link is never published to visitors (it
 lives in the Worker's KV and the admin API, which are the owner's pages), so there is nothing on
 the site for a scraper to copy. Index writes are verified and retried, and
-opening the admin dashboard re-indexes any record that was ever stored but never listed — so a
-video the bot confirmed as published can no longer quietly vanish. The site merges that feed into
+the dashboard's self-heal pass re-indexes any record that was ever stored but never listed — so a
+video the bot confirmed as published can no longer quietly vanish. That pass is throttled (see
+[docs/cloudflare-setup-walkthrough.md](docs/cloudflare-setup-walkthrough.md#how-often-the-self-heal-runs)):
+it runs on the first dashboard open after `HEAL_MINUTES`, at once when the index disagrees with the
+snapshot, and at once when you press **Refresh**. The site merges that feed into
 the catalogue when the build-time variable `VITE_TELEGRAM_FEED_URL` is set (GitHub repo variable
 for Pages deploys, or `.env.local` — see `.env.example`); unset, the site is unchanged. One-time
 setup (~10 minutes, all free) is documented step-by-step in
@@ -242,6 +249,10 @@ views/newest/title and totals them (`viewsTotal`); deleting a video clears its c
 
 With counting off, every card still shows a view count: the per-clip placeholder the pages have
 always derived (`deriveViews` in `src/lib/telegramFeed.ts`, used whenever the feed's `views` is 0),
+and that is now the only thing the public feed can show: since `2026-12-11.1` `handleFeed` reads no
+`views:*` key at all, **even with counting on** (it was one KV read per clip per un-memoized request
+DASH 5,002 reads at a full window). Real counts stay where they are useful: the counters keep being
+written, `/api/admin/videos` still reports them, and `viewsTotal` still totals them.
 and the dashboard says *View counting is off* rather than showing a zero that looks like a bad day.
 The card's 60 s poll also stops while counting is off — a meter that cannot move is not worth
 reading.

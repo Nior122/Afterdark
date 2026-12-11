@@ -304,8 +304,13 @@ export const admin = {
       body: JSON.stringify({ enabled }),
     })),
   }),
-  videos: async () => {
-    const raw = await request<{ videos: AdminVideo[]; total: number; viewsTotal?: number }>('videos')
+  // `heal: true` is the dashboard's Refresh button: it asks the Worker to run its
+  // self-heal now instead of waiting out the throttle window (worker.js calls that
+  // pass `reconcileIndex`, and it is the one read that scales with catalogue size).
+  videos: async (opts?: { heal?: boolean }) => {
+    const raw = await request<{ videos: AdminVideo[]; total: number; viewsTotal?: number }>(
+      `videos${opts?.heal ? '?heal=1' : ''}`,
+    )
     // Normalise so the table can sort/read `views` even against a Worker
     // deployed before view counting existed.
     const videos = (raw.videos || []).map((video) => ({ ...video, views: Number(video.views) || 0 }))

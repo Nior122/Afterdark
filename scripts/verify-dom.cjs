@@ -100,7 +100,11 @@ function mockFetch() {
         { status: 200 },
       )
     }
-    if (url.endsWith('/api/admin/videos')) return new Response(JSON.stringify({ videos: adminVideos, total: adminVideos.length }), { status: 200 })
+    // `?heal=1` is the dashboard's Refresh button (it also asks for a self-heal), so the
+    // fixture answers both spellings of the list endpoint.
+    if (/\/api\/admin\/videos(\?.*)?$/.test(url) && !url.includes('/videos/')) {
+      return new Response(JSON.stringify({ videos: adminVideos, total: adminVideos.length }), { status: 200 })
+    }
     if (url.endsWith('/api/admin/views/daily')) {
       if (dailyViewsMissing) return new Response('{"error":"not-found"}', { status: 404 })
       return new Response(JSON.stringify({
@@ -116,6 +120,38 @@ function mockFetch() {
       }), { status: 200 })
     }
     if (url.endsWith('/api/admin/drafts')) return new Response(JSON.stringify({ drafts: adminDrafts }), { status: 200 })
+    // The mutation endpoints, answered the way build 2026-12-11.1 answers them: the
+    // PATCH echoes the SAVED RECORD (and a KV record has no `views` field), the DELETE
+    // echoes the id. Those echoes are what let the dashboard update a row in place
+    // instead of re-listing the catalogue, so the fixtures must be honest about them.
+    const oneVideo = /^https:\/\/worker\.test\/api\/admin\/videos\/([A-Za-z0-9_-]+)$/.exec(url)
+    if (oneVideo && method === 'PATCH') {
+      const patch = JSON.parse(String((init && init.body) || '{}'))
+      const row = adminVideos.find((v) => v.id === oneVideo[1]) || { id: oneVideo[1], category: 'POV', title: '' }
+      const saved = { ...row, ...patch, updatedAt: 1700000000000 }
+      return new Response(JSON.stringify({
+        ok: true,
+        video: { id: saved.id, title: saved.title, category: saved.category, description: saved.description, tags: saved.tags, updatedAt: saved.updatedAt },
+      }), { status: 200 })
+    }
+    if (oneVideo && method === 'DELETE') {
+      adminVideos = adminVideos.filter((v) => v.id !== oneVideo[1])
+      return new Response(JSON.stringify({ ok: true, deleted: oneVideo[1] }), { status: 200 })
+    }
+    if (url.endsWith('/api/admin/videos/bulk-patch') && method === 'POST') {
+      const patch = JSON.parse(String((init && init.body) || '{}'))
+      const ids = (patch.ids || [])
+      adminVideos = adminVideos.map((v) => (ids.includes(v.id) ? { ...v, category: patch.category } : v))
+      return new Response(JSON.stringify({
+        ok: true, updated: ids, missing: [], category: patch.category,
+        videos: adminVideos.filter((v) => ids.includes(v.id)),
+      }), { status: 200 })
+    }
+    if (url.endsWith('/api/admin/kv-stats')) return new Response(JSON.stringify({
+      build: '2026-12-11.1', isolateUptimeMs: 45_000,
+      totals: { ops: 9, reads: 5, writes: 4, deletes: 0, lists: 0 },
+      routes: [{ route: 'admin GET videos', requests: 1, ops: 5, reads: 4, writes: 1 }],
+    }), { status: 200 })
     return new Response('{}', { status: 200 })
   }
 }
@@ -526,6 +562,79 @@ async function run() {
     await wait(400)
     check('caption chip: a titled draft raises no warning',
       !/title it before publishing/.test((dom.window.document.body.textContent || '').replace(/\s+/g, ' ')), '')
+  }
+
+  // — the edit DASH in-place invariant. This is the fix for the account that spent half a
+  //   day's KV read budget renaming fifteen titles: every save used to end with a request
+  //   for the WHOLE catalogue (one KV read per clip when the snapshot is cold). Renaming a
+  //   row must now touch one endpoint, update the row from the Worker's echo, keep the view
+  //   count the echo does not carry, and re-list only when Refresh is pressed.
+  {
+    adminVideos = [{
+      id: 'w-inplace', title: 'Before The Rename', category: 'POV', tags: ['POV'],
+      durationSec: 60, kind: 'telegram', views: 3, sourceUrl: null, streamUrl: null,
+      thumbUrl: null, site: 't.me', createdAt: Date.UTC(2026, 10, 20), updatedAt: null,
+      description: 'A clip that is about to be renamed without a re-list.',
+    }]
+    adminDrafts = []
+    dom = mountApp('/admin/', 'public', true, { 'afterdark.admin.v1': 'dom-admin-token' })
+    await wait(700)
+    const listUrl = 'https://worker.test/api/admin/videos'
+    const isList = (c) => c.method === 'GET' && /^https:\/\/worker\.test\/api\/admin\/videos(\?.*)?$/.test(c.url)
+    const listsBefore = requestLog.filter(isList).length
+    const callsBefore = requestLog.length
+
+    const doc = dom.window.document
+    doc.querySelector('[aria-label="Rename"]')?.click()
+    await wait(200)
+    const field = Array.from(doc.querySelectorAll('input')).find((el) => el.value === 'Before The Rename')
+    check('rename: the row opens an editor', Boolean(field))
+    if (field) {
+      const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set
+      setter.call(field, 'After The Rename')
+      field.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+      await wait(100)
+      doc.querySelector('[aria-label="Save title"]')?.click()
+      await wait(600)
+    }
+    const since = requestLog.slice(callsBefore)
+    const saved = since.filter((c) => c.url === `${listUrl}/w-inplace` && c.method === 'PATCH')
+    const relist = since.filter(isList)
+    check('rename: saving posts exactly one PATCH', saved.length === 1 && saved[0].body.includes('After The Rename'),
+      JSON.stringify(since.map((c) => `${c.method} ${c.url.replace('https://worker.test/api/admin/', '')}`)))
+    check('rename: and it does NOT re-fetch the catalogue', relist.length === 0, JSON.stringify(relist))
+    const body2 = (doc.body.textContent || '').replace(/\s+/g, ' ')
+    check('rename: the row shows the new title from the reply', body2.includes('After The Rename'), body2.slice(0, 200))
+    check('rename: the view count survives an echo that does not carry one',
+      /3\s*views/.test(body2), body2.slice(0, 300))
+
+    // Refresh is now the ONLY thing that re-lists, and it is a deliberate click.
+    const callsBeforeRefresh = requestLog.length
+    doc.querySelector('[data-refresh-videos]')?.click()
+    await wait(600)
+    const refreshed = requestLog.slice(callsBeforeRefresh).filter(isList)
+    check('refresh: the button is what re-reads the catalogue',
+      refreshed.length === 1 && /heal=1/.test(refreshed[0] && refreshed[0].url || ''),
+      JSON.stringify(refreshed.map((c) => c.url)))
+    check('refresh: a normal save never sent that request',
+      requestLog.filter(isList).length === listsBefore + 1,
+      JSON.stringify({ before: listsBefore, after: requestLog.filter(isList).length }))
+
+    // Delete must drop the row locally, and the total with it.
+    const callsBeforeDelete = requestLog.length
+    doc.querySelector('[aria-label="Delete"]')?.click()
+    await wait(200)
+    Array.from(doc.querySelectorAll('button')).find((b) => /^Delete$/.test((b.textContent || '').trim()))?.click()
+    await wait(600)
+    const afterDelete = requestLog.slice(callsBeforeDelete)
+    const body3 = (doc.body.textContent || '').replace(/\s+/g, ' ')
+    check('delete: one DELETE, no re-list',
+      afterDelete.some((c) => c.method === 'DELETE') && !afterDelete.some(isList),
+      JSON.stringify(afterDelete.map((c) => c.method)))
+    check('delete: the row is gone from the table', !body3.includes('After The Rename'), body3.slice(0, 200))
+    check('delete: and the empty state explains itself instead of spinning',
+      /No videos match this search|No video matches that filter|0 published/.test(body3),
+      body3.slice(0, 400))
   }
 
   adminVideos = []

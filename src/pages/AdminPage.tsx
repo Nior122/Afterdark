@@ -125,7 +125,7 @@ export default function AdminPage() {
 
   /** The one place that asks for the whole catalogue. Returns what it got. */
   const refreshVideos = useCallback(async () => {
-    const next = await admin.videos()
+    const next = await admin.videos({ heal: true })
     setVideos(next.videos)
     setViewsTotal(next.viewsTotal)
     return next.videos.length
