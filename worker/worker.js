@@ -128,7 +128,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-10.4'
+const WORKER_BUILD = '2026-12-10.5'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -245,10 +245,42 @@ const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) ' +
   'Chrome/124.0 Safari/537.36'
 
+/** A short, stable name for the KV ledger — one label per kind of work. */
+function kvRoute(pathname, method) {
+  if (pathname.startsWith('/api/admin/videos')) return `admin ${method} videos`
+  if (pathname.startsWith('/api/admin/views/daily')) return 'admin daily views'
+  if (pathname.startsWith('/api/admin/kv-stats')) return 'admin kv-stats'
+  if (pathname.startsWith('/api/admin/drafts')) return `admin ${method} drafts`
+  if (pathname.startsWith('/api/admin')) return `admin ${method} ${pathname.split('/')[3] || 'root'}`
+  if (pathname === '/api/videos') return 'public feed'
+  if (/^\/api\/videos\/[A-Za-z0-9-]+\/view$/.test(pathname)) return 'public view POST'
+  if (/^\/api\/videos\/[A-Za-z0-9-]+\/(stream|thumb)/.test(pathname)) return 'media proxy'
+  if (pathname === '/api/settings') return 'public settings'
+  if (pathname === '/telegram/webhook') return 'telegram webhook'
+  return pathname === '/health' || pathname === '/' ? 'health' : `other ${pathname}`
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url)
     const { pathname } = url
+
+    /**
+     * Count what this request spends in KV, then report it at
+     * `GET /api/admin/kv-stats`. No KV operation is used to keep the numbers, so
+     * measuring cannot make the bill worse.
+     */
+    const stopLedger = instrumentKv(env, kvRoute(pathname, request.method))
+    try {
+      return await routeRequest(request, env, ctx, url, pathname)
+    } finally {
+      if (stopLedger) stopLedger()
+    }
+  },
+}
+
+async function routeRequest(request, env, ctx, url, pathname) {
+  const method = request.method
 
     if (pathname === '/' || pathname === '/health') {
       // The build stamp answers "did my paste take?". This also answers the
@@ -264,30 +296,30 @@ export default {
       )
     }
 
-    if (pathname === '/telegram/webhook' && request.method === 'POST') {
+    if (pathname === '/telegram/webhook' && method === 'POST') {
       return handleWebhook(request, env, ctx)
     }
 
-    if (pathname === '/api/videos' && request.method === 'GET') {
+    if (pathname === '/api/videos' && method === 'GET') {
       return handleFeed(env, url.origin)
     }
 
     // CORS preflight for the public /api/ endpoints (the site POSTs a JSON
     // body to /view, which browsers preflight when the origins differ).
     // /api/admin answers its own preflight — it needs `authorization` allowed.
-    if (pathname.startsWith('/api/') && !pathname.startsWith('/api/admin') && request.method === 'OPTIONS') {
+    if (pathname.startsWith('/api/') && !pathname.startsWith('/api/admin') && method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: PUBLIC_API_CORS })
     }
 
     // Public view counter: POST /api/videos/:id/view { session } — deduped per
     // browser session so a reload does not inflate the dashboard.
     const view = pathname.match(/^\/api\/videos\/([A-Za-z0-9-]+)\/view$/)
-    if (view && request.method === 'POST') {
+    if (view && method === 'POST') {
       return handleView(env, view[1], request)
     }
 
     // Public site settings: which of the two modes the site renders.
-    if (pathname === '/api/settings' && request.method === 'GET') {
+    if (pathname === '/api/settings' && method === 'GET') {
       return handleSettings(env)
     }
 
@@ -297,7 +329,7 @@ export default {
     }
 
     const media = pathname.match(/^\/api\/videos\/([A-Za-z0-9-]+)\/(stream(?:\.mp4)?|thumb(?:\.jpg)?)$/)
-    if (media && request.method === 'GET') {
+    if (media && method === 'GET') {
       const [, id, kind] = media
       return kind.startsWith('stream')
         ? handleMedia(env, id, 'video', request)
@@ -305,7 +337,6 @@ export default {
     }
 
     return new Response('Not found', { status: 404 })
-  },
 }
 
 /* ------------------------------ public feed ------------------------------ */
@@ -342,6 +373,7 @@ function feedMemo(env) {
       feedBody: '', feedAt: 0, feedGen: -1, feedOrigin: '',
       recs: new Map(), recsAt: 0, recsGen: -1,
       countFlag: null, countFlagAt: 0,
+      setBody: '', setAt: 0, setGen: -1,
     }
     try {
       Object.defineProperty(env, '__memo', { value: m, writable: true, configurable: true })
@@ -355,6 +387,82 @@ function feedMemo(env) {
 function bumpFeedMemo(env) {
   const m = env.__memo
   if (m) m.gen += 1
+}
+
+/**
+ * A settings change must be visible on the very next request in this isolate, and
+ * within the memo window (10 s by default) everywhere else.
+ */
+function bumpSettingsMemo(env) {
+  const m = env.__memo
+  if (m) m.setGen = -1
+}
+
+/* ------------------------------ KV telemetry ------------------------------
+ *
+ * Added because "why is my KV quota moving?" could only be answered here by
+ * reasoning through the source, and the owner is the one with the meter. This
+ * counts KV operations IN THE ISOLATE: no KV key is read or written to keep it,
+ * so the diagnostic cannot itself spend the budget it is measuring.
+ *
+ * Two honest limits: a Worker isolate answers many requests concurrently, so a
+ * route's tally is attributed to whichever route was in flight (the totals are
+ * exact, the split is approximate); and the numbers are PER INSTANCE, not
+ * account-wide — a second container restarts its own ledger. Use it to see the
+ * SHAPE of the spending (is it the feed? the dashboard? a webhook loop?), which is
+ * the question the Cloudflare e-mail cannot answer.
+ */
+const KV_LEDGER = { calls: {}, totals: { get: 0, put: 0, delete: 0, list: 0 }, started: Date.now() }
+
+function instrumentKv(env, route) {
+  const raw = env.VIDEOS
+  if (!raw || typeof raw.get !== 'function' || raw.__counted) return null
+  const seen = { get: 0, put: 0, delete: 0, list: 0 }
+  const counted = {
+    __counted: true,
+    get: async (...args) => { seen.get += 1; KV_LEDGER.totals.get += 1; return raw.get(...args) },
+    put: async (...args) => { seen.put += 1; KV_LEDGER.totals.put += 1; return raw.put(...args) },
+    delete: async (...args) => { seen.delete += 1; KV_LEDGER.totals.delete += 1; return raw.delete(...args) },
+    list: async (...args) => { seen.list += 1; KV_LEDGER.totals.list += 1; return raw.list(...args) },
+  }
+  // `env` is a per-invocation object, and this Worker already annotates it
+  // (`__memo`), so swapping the binding for the counting one is safe.
+  try {
+    env.VIDEOS = counted
+  } catch {
+    return null
+  }
+  return function stop() {
+    const bucket = KV_LEDGER.calls[route] || (KV_LEDGER.calls[route] = { requests: 0, get: 0, put: 0, delete: 0, list: 0 })
+    bucket.requests += 1
+    bucket.get += seen.get
+    bucket.put += seen.put
+    bucket.delete += seen.delete
+    bucket.list += seen.list
+    env.VIDEOS = raw
+  }
+}
+
+function handleKvStats(env) {
+  const routes = Object.entries(KV_LEDGER.calls)
+    .map(([route, c]) => ({ route, requests: c.requests, reads: c.get, writes: c.put, deletes: c.delete, lists: c.list, ops: c.get + c.put + c.delete + c.list }))
+    .sort((a, b) => b.ops - a.ops)
+  const t = KV_LEDGER.totals
+  return json(
+    {
+      build: WORKER_BUILD,
+      isolateUptimeMs: Date.now() - KV_LEDGER.started,
+      note: 'Per Worker instance, not account-wide. Counts only what THIS container did since it started; the totals are exact, the per-route split is approximate under concurrency.',
+      totals: { ops: t.get + t.put + t.delete + t.list, reads: t.get, writes: t.put, deletes: t.delete, lists: t.list },
+      // Deliberately no await on viewsCountingEnabled() here: that is a KV read, and
+      // the value of this endpoint is that asking it can never spend the quota it is
+      // reporting. The dashboard already shows the switch on the Views card.
+      viewsCountingEnv: env.COUNT_VIEWS || null,
+      routes,
+    },
+    200,
+    { 'Cache-Control': 'no-store' },
+  )
 }
 
 /** readVideo with a short public-use TTL; negative results count too. */
@@ -574,6 +682,7 @@ async function viewsCountingEnabled(env) {
 }
 
 async function writeCountViews(env, on) {
+  bumpSettingsMemo(env) // /api/settings publishes count_views alongside the mode
   await env.VIDEOS.put(COUNT_FLAG_KEY, on ? 'on' : 'off')
   const m = feedMemo(env)
   m.countFlag = null // this isolate must not keep answering from the old value
@@ -802,6 +911,20 @@ async function readMode(env) {
 }
 
 async function handleSettings(env) {
+  const m = feedMemo(env)
+  const configured = Number(env.SETTINGS_MEMO_MS)
+  const memoMs = Number.isFinite(configured) && configured >= 0 ? configured : 10_000
+  // Four KV reads per request, and every page of the site asks — plus every crawler,
+  // link preview and the Pages middleware. That is the quiet one: with 10,000 page
+  // views a day it is 40,000 reads for a value that changes when the OWNER edits it.
+  // Memoize the assembled body per isolate; the write paths below clear it, so a
+  // mode switch or ad edit lands on the next request in this container and within the
+  // window everywhere else. `no-store` stays: the browser must not cache it.
+  if (memoMs > 0 && m.setBody && m.setGen === m.gen && Date.now() - m.setAt < memoMs) {
+    return new Response(m.setBody, {
+      headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', Vary: 'Accept-Encoding', 'X-Settings-Cache': 'hit' },
+    })
+  }
   const mode = await readMode(env)
   let updatedAt = null
   try {
@@ -810,26 +933,32 @@ async function handleSettings(env) {
     updatedAt = null
   }
   const [redirectUrl, ads] = await Promise.all([readRedirect(env), readAds(env)])
-  return json(
-    {
-      mode,
-      modes: MODES,
-      updatedAt,
-      redirectUrl,
-      ads,
-      // The site skips its view POSTs when this is false, which is the whole
-      // point of exposing it: no request fired, no KV operation behind it.
-      // Memoized per isolate, so asking costs a read at most once a minute.
-      count_views: await viewsCountingEnabled(env),
-    },
-    200,
-    // The site asks on every load; never let a switch (or an ad edit) sit in a
-    // cache. `Vary` keeps shared caches honest.
-    { 'Cache-Control': 'no-store', Vary: 'Accept-Encoding' },
-  )
+  const body = JSON.stringify({
+    mode,
+    modes: MODES,
+    updatedAt,
+    redirectUrl,
+    ads,
+    // The site skips its view POSTs when this is false, which is the whole
+    // point of exposing it: no request fired, no KV operation behind it.
+    count_views: await viewsCountingEnabled(env),
+  })
+  // The site asks on every load; never let a switch (or an ad edit) sit in a
+  // browser or CDN cache. `Vary` keeps shared caches honest.
+  const response = new Response(body, {
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', Vary: 'Accept-Encoding' },
+  })
+  if (memoMs > 0) {
+    // The string that was already built: no re-reading the response body.
+    m.setBody = body
+    m.setAt = Date.now()
+    m.setGen = m.gen
+  }
+  return response
 }
 
 async function writeMode(env, mode) {
+  bumpSettingsMemo(env)
   if (!MODES.includes(mode)) return false
   await env.VIDEOS.put('cfg:mode', mode)
   await env.VIDEOS.put('cfg:mode:at', String(Date.now()))
@@ -872,6 +1001,7 @@ function validateRedirect(value) {
 }
 
 async function writeRedirect(env, url) {
+  bumpSettingsMemo(env)
   await env.VIDEOS.put('cfg:redirect', url)
   await env.VIDEOS.put('cfg:redirect:at', String(Date.now()))
 }
@@ -929,6 +1059,7 @@ async function readAds(env) {
 
 /** Merge a patch into the stored ad config. Returns `{ ads }` or `{ error }`. */
 async function writeAds(env, patch) {
+  bumpSettingsMemo(env)
   const next = await readAds(env)
   if (patch && typeof patch.enabled === 'boolean') next.enabled = patch.enabled
   if (patch && typeof patch.preview === 'boolean') next.preview = patch.preview
@@ -1267,6 +1398,14 @@ async function handleAdmin(request, env, url) {
     return json(await dailyViewsSnapshot(env), 200, cors)
   }
 
+  // --- KV ledger -----------------------------------------------------------
+  // "What is spending my KV quota?" — answered from memory, so this costs nothing
+  // to ask. Reachable from the dashboard's Views card, or:
+  //   curl -H "Authorization: Bearer $ADMIN_TOKEN" https://<worker>/api/admin/kv-stats
+  if (path === 'kv-stats' && method === 'GET') {
+    return handleKvStats(env)
+  }
+
   // --- videos ------------------------------------------------------------
   if (path === 'videos' && method === 'GET') {
     // The self-heal that used to run here (a `v:` listing plus one read per
@@ -1355,7 +1494,7 @@ async function handleAdmin(request, env, url) {
     // Patched, not dropped: a 200-clip bulk category move used to leave the next
     // dashboard open reading every record again.
     if (updated.length) await markCatalogChanged(env, { upsert: changed })
-    return json({ ok: true, updated, missing, category: body.category }, 200, cors)
+    return json({ ok: true, updated, missing, category: body.category, videos: changed }, 200, cors)
   }
 
   const videoMatch = /^videos\/([A-Za-z0-9-]+)$/.exec(path)
@@ -1435,7 +1574,15 @@ async function handleAdmin(request, env, url) {
       published.push(await publishDraft(env, draft))
       await removeDraftEverywhere(env, draft.id)
     }
-    return json({ ok: true, published: published.map((video) => ({ id: video.id, title: video.title })) }, 200, cors)
+    return json(
+      {
+        ok: true,
+        published: published.map((video) => ({ id: video.id, title: video.title })),
+        videos: published,
+      },
+      200,
+      cors,
+    )
   }
   // Bulk discard for the dashboard's bulk scrape: remove the given drafts
   // (or every pending draft when no ids are sent). Nothing is published.
@@ -1460,7 +1607,9 @@ async function handleAdmin(request, env, url) {
     if (draftMatch[2] && method === 'POST') {
       const video = await publishDraft(env, draft)
       await removeDraftEverywhere(env, id)
-      return json({ ok: true, video: { id: video.id, title: video.title } }, 200, cors)
+      // The dashboard inserts this row where the catalogue belongs. Re-listing to
+      // discover one new clip costs one KV read per video, forever.
+      return json({ ok: true, video }, 200, cors)
     }
     if (method === 'PATCH') {
       if (typeof body.title === 'string') {
@@ -1760,6 +1909,17 @@ async function handleWebhook(request, env, ctx) {
 }
 
 async function processUpdate(update, env) {
+  // Telegram is answered with a 200 before this runs, so the request-level ledger
+  // has already closed. Count this work under its own route.
+  const stopLedger = instrumentKv(env, 'telegram update (async)')
+  try {
+    return await updateCatalogue(update, env)
+  } finally {
+    if (stopLedger) stopLedger()
+  }
+}
+
+async function updateCatalogue(update, env) {
   // Changes that queued a rebuild while the bot sat idle get fired here,
   // inside this already-backgrounded call — no visitor or owner pays for it.
   await drainQueuedRebuild(env)

@@ -284,12 +284,22 @@ baked into the build, so none of it needs a rebuild:
   `ADOPTION_READ_BUDGET = 10_000` record reads per pass, enough to rebuild a full 5,000-clip
   window in one dashboard open. That pass is the
   reason a lost `idx` is recoverable instead of fatal.
+- **What your own actions cost in KV** — `GET /api/admin/kv-stats` reports the KV
+  operations this Worker instance has done since it started, split per route and sorted by the
+  biggest spender; the counter lives in memory, so asking costs no KV operation at all. Read it
+  after a session of dashboard work and you know which route to look at. It is per instance, not
+  account-wide — the account meter is Cloudflare's (Workers KV — Metrics) and it rolls at
+  00:00 UTC, so a 50% warning today does not reset when you redeploy.
 - **Bulk video management** — the *Videos* tab has search, a category filter and sorting
   (most views / newest / title A–Z), pagination, and checkbox selection with a bulk bar: delete
   many at once or recategorise the selection (`POST /api/admin/videos/bulk-delete` and
-  `…/videos/bulk-patch`, one call per 200 ids). A save still refreshes the list, but that refresh
-  is now ~6 KV operations instead of ~905, because the Worker answers the whole catalogue from one
-  cached key (`snap:v1`) — see [View counting (off by default)](#view-counting-off-by-default).
+  `…/videos/bulk-patch`, one call per 200 ids). **A save refreshes nothing**: the row is patched
+  from the reply the Worker already sends (`video`, and `videos` on bulk calls), so the cost of
+  editing is constant in catalogue size — 15 renames are ~30 KV operations whether you hold
+  256 clips or 5,000. The Worker still answers a full list from one cached key (`snap:v1`,
+  ~6 operations instead of ~905), and re-reading the catalogue is now a **Refresh** button in
+  the Videos header — use it after posting from Telegram or a rebuild. See
+  [View counting (off by default)](#view-counting-off-by-default).
   Every row shows
   the thumbnail, view count,
   added date, per-row category/rename/delete, plus **copy link** (canonical `/v/<id>/` URL) and

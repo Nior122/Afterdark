@@ -1475,6 +1475,37 @@ console.log('\u2014 KV budget: the catalogue is one read, and views are not coun
   // The row that answers the e-mail "you've used N% of your KV operations" has to
   // send the owner to the re-paste — that account state is what started this work.
   const botDocs = await readFile(join(root, 'docs', 'telegram-bot-setup.md'), 'utf8')
+  // Round two of the same incident: with the server side cheap, the DASHBOARD was
+  // still asking for the whole catalogue after every save. Same quota, same owner,
+  // so the rule lives in code now: no mutation re-lists, and the Worker sends back
+  // what the mutation produced.
+  const refreshCalls = (adminPage.match(/await refreshVideos\(\)/g) || []).length
+  check('no save or delete re-lists the catalogue',
+    refreshCalls === 2 && /applyVideoEdit\(id, patch, saved\.video\)/.test(adminPage)
+      && /removeVideosLocally\(\[id\]\)/.test(adminPage)
+      && /applyVideosFromServer\(result\.videos\)/.test(adminPage),
+    `expected exactly the Refresh button and the add-from-link panel to call refreshVideos, found ${refreshCalls}`)
+  check('re-reading everything is an explicit button',
+    /data-refresh-videos=/.test(adminPage) && /Re-read the whole catalogue from the Worker/.test(adminPage),
+    'if a full list is ever needed the owner has to ask for it, not trigger it by saving')
+  check('and every mutation hands back what it changed',
+    /ok: true, video: \{ id, \.\.\.existing \}/.test(worker) && /videos: changed/.test(worker)
+      && /videos: published/.test(worker) && /ok: true, video \}, 200, cors/.test(worker),
+    'the client patches its rows from these; without them a save needs a re-list again')
+  check('/api/settings is memoized per instance and cleared by writes',
+    /env\.SETTINGS_MEMO_MS/.test(worker) && /X-Settings-Cache/.test(worker)
+      && /m\.setBody = body/.test(worker)
+      && (worker.match(/bumpSettingsMemo\(env\)/g) || []).length >= 5,
+    'the site asks on every load; five KV reads per question is spending proportional to traffic')
+  check('the Worker can say what spent the KV budget, without spending any',
+    /function instrumentKv\(env, route\)/.test(worker) && /function handleKvStats\(env\)/.test(worker)
+      && /path === 'kv-stats' && method === 'GET'/.test(worker)
+      && !/env\.VIDEOS\.[a-z]+\([^)]*\)[^\n]*handleKvStats/.test(worker),
+    'the answer to a quota e-mail has to be a request, not a guess')
+  check('the docs name both tools and the rule they enforce',
+    /\/api\/admin\/kv-stats/.test(walkthrough) && /Refresh/.test(walkthrough)
+      && /SETTINGS_MEMO_MS/.test(walkthrough) && /kv-stats/.test(readme),
+    'the walkthrough section is where the owner lands from the Cloudflare warning')
   check('the KV-operations troubleshooting row names the real culprits and the fix',
     /you've used N% of your KV operations/.test(botDocs)
       && /Re-paste `worker\/worker\.js`/.test(botDocs)

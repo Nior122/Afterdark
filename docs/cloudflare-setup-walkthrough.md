@@ -537,7 +537,7 @@ touching anything in the dashboard:
 
 ### "But nobody is visiting — why are the numbers moving?"
 
-Seven things generate requests without a visitor. In the order they usually turn
+Eight things generate requests without a visitor. In the order they usually turn
 out to be the culprit:
 
 1. **A tab you left open.** Until this build the site asked the Worker for the
@@ -591,17 +591,90 @@ out to be the culprit:
    the whole catalogue, and the list endpoints read a key per clip (plus one per
    view counter, plus a self-heal pass over everything). 100 renames were ≈ 91,300
    operations — nearly the entire 100,000/day read budget — and every one of them
-   was *you*, not a visitor. That is what the catalogue snapshot above is for: the
-   same 100 renames are now ≈ 2,000 operations, a dashboard open is 6, and a view
-   POST costs nothing while counting is off. **It needs the Worker re-pasted**
-   (Part 2) — the dashboard's own copy of the list is not the problem.
-5. **Telegram retrying your webhook.** If the Worker answers non-2xx to an update,
+   was *you*, not a visitor. The catalogue snapshot above made the *server* side of
+   that cheap (a dashboard open is 3 reads and a list, not one read per clip), and
+   build `2026-12-10.5` removed the client side: **a save no longer refetches
+   anything.** The row you edited is updated from what you typed plus the fields the
+   Worker echoes back in the save reply (`video`), deletes and category moves patch
+   the rows they touch, and publishing a draft inserts the one new row. Re-reading
+   the catalogue is now the **Refresh** button in the Videos header — use it after
+   posting from Telegram, or after a rebuild, and not while editing. The rule this
+   buys: **editing cost no longer depends on how many clips you have.** Measured with a
+   mock KV namespace (`N=256` and `N=5000`, this build):
+
+   | | 256 clips | 5,000 clips |
+   | --- | ---: | ---: |
+   | dashboard open, cold catalogue | 261 reads, 1 list | 5,005 reads, 5 lists |
+   | dashboard open, warm | 4 reads, 1 list | 4 reads, 5 lists |
+   | **15 renames, as the dashboard does them now** | **30 reads, 30 writes** | **30 reads, 30 writes** |
+   | 100 asks to `/api/settings` | 4 reads | 4 reads |
+   | a public feed page | 2 reads | 2 reads |
+   | a view POST, counting off (the default) | 0 | 0 |
+
+   **Why the cold row is the dangerous one, and what makes it cold.** A cold catalogue read is
+   one KV read per clip: 5,005 operations in a single dashboard open at a full window, 5 % of the
+   day. `snap:v1` exists so that happens once a day instead of once a click. It stops working
+   silently in two cases you can actually hit:
+   * **the snapshot does not fit.** Builds up to `2026-12-10.3` refused to cache anything over
+     **3 MB**, which is roughly 1,200 real clips once captions are included. Past that size the
+     cache was *deleted* rather than grown, so every open and every post-save refetch paid the
+     full per-clip fan-out — fifteen renames at a 3,000-clip catalogue was about 45,000 reads,
+     which is the 50 % e-mail. `2026-12-10.4` raised the ceiling to 20 MB (5,000 clips fit with
+     room to spare); the new client removes the refetch as well, so the two together are what
+     keep the cold path cold.
+   * **the repair pass ran.** Rebuilding `idx` deliberately invalidates the snapshot (it is the
+     one thing that must not be served from cache while it is being corrected), so the open
+     *after* a repair is a full read. Press Rebuild once, wait for it, then stop.
+
+   Anything else in the account that writes to the same namespace — a second Worker, an old
+   project still pasted somewhere, `wrangler kv key put` in a script — can also cold-read it
+   repeatedly, and no code in this repo can see that. That is what the ledger below is for.
+
+   **The warning is already in your face? Then, in this order:**
+   1. **Re-paste the Worker** (Part 2) so `build` reads `2026-12-10.5` or newer, and load
+      `/admin/` **once**. That single open pays the cold fan-out and writes the snapshot; every
+      open after it costs a handful of reads. Repeatedly reopening the dashboard today is the one
+      thing that makes the warning worse.
+   2. **Do not press Rebuild index, and do not bulk-delete**, while diagnosing (see
+      "My videos are gone" above). Neither is needed to fix a quota problem.
+   3. **Wait for 00:00 UTC.** The counter in that e-mail is a daily total for the *account*, not
+      for a deployment: a re-paste cannot refund it, and writes are refused with HTTP 500
+      (`Write failed: 429, Too Many Requests`) until it rolls. Reads keep working, so a site that
+      is already built stays online through the block; publishing from Telegram does not.
+   4. **If you cannot wait**, the $5/mo Workers subscription raises KV to 10M reads/day and
+      removes the write cap immediately, with no code change.
+
+   **Do not guess next time.** `GET /api/admin/kv-stats` (with your dashboard token) answers it
+   directly:
+
+   ```bash
+   curl -s -H "Authorization: Bearer $ADMIN_TOKEN" https://<your-worker>/api/admin/kv-stats
+   ```
+
+   It returns the KV operations this Worker instance has done since it started, split per route
+   (`admin GET videos`, `public settings`, `telegram webhook`, `media proxy`, ...) and sorted by
+   what spent the most. Two honest limits, both printed in the reply: it is **per instance**, not
+   account-wide, and the per-route split is approximate under concurrency — the *totals* are exact.
+   It costs nothing to ask: the numbers are counted in memory, so the diagnostic cannot itself
+   spend the quota it is measuring. If `admin GET videos` or `public settings` towers over the
+   rest, you are looking at one of items 4 and 5 above.
+5. **Every page of the site, through `/api/settings`.** The site (and the Pages
+   middleware) asks the Worker which mode to render on every load, and that reply
+   used to read **five KV keys each time**: mode, mode timestamp, redirect, ads, the
+   view counter. That is traffic-proportional spending for a value that only ever
+   changes when *you* edit it — 10,000 page views was 50,000 reads, half the daily
+   budget, and a crawler counts as a page view. From `2026-12-10.5` the assembled
+   reply is memoized in the Worker instance (10 s, `SETTINGS_MEMO_MS`, where `0`
+   disables it) and every write path clears it, so your `/mode`, ad and counter
+   changes land on the next request in that instance and within seconds everywhere
+   else. The reply is still `no-store`, so no browser or CDN ever holds a stale mode.
+6. **Telegram retrying your webhook.** If the Worker answers non-2xx to an update,
    Telegram re-delivers it for hours. It looks exactly like traffic. Ask the bot
    API directly: `GET https://api.telegram.org/bot<TOKEN>/getWebhookInfo` and read
    `pending_update_count` + `last_error_message`; a wall of `401` on
    `/telegram/webhook` in the Worker's status-code chart means `WEBHOOK_SECRET`
    and what Telegram was told no longer match (Part 5).
-6. **The build, with nobody visiting.** Every deploy of the Pages project composes
+7. **The build, with nobody visiting.** Every deploy of the Pages project composes
    the SEO preview cards, and composing one means fetching that clip's poster from
    the Worker. On top of the per-clip fetch, each build asks `/api/videos` once and
    `/health` once. Publishes, a push, a manual run and the nightly backstop all pay
@@ -623,7 +696,7 @@ out to be the culprit:
      gate fails open.
    Cloudflare Pages still rebuilds on every push (that is its own trigger, not this
    repo's), so the per-clip saving on those builds comes from reuse, not skipping.
-7. **A leftover trigger or project.** `worker/wrangler.toml` configures no cron
+8. **A leftover trigger or project.** `worker/wrangler.toml` configures no cron
    schedule — but a rule added in the dashboard (Worker → Settings → **Triggers**)
    runs all day by itself, and the account-level request chart adds up *every*
    Worker and Pages project, including preview deployments and old experiments.
