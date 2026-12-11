@@ -22,6 +22,11 @@ compatibility_date = "2025-01-01"
 # FEED_EDGE_CACHE = "on"
 # FEED_EDGE_TTL_SEC = "60"
 # HEAL_MINUTES = "30"
+# UPLOAD_REVIEW is on unless you say otherwise: a video sent to the bot (or posted in an
+# ALLOWED_CHANNEL_IDS channel) waits as a draft until you press ✅, and the bot asks for the
+# caption and tags a bare upload lacked. Set "off" to publish forwards instantly again, for
+# the week of fifty clips. Scraped links always keep their review card.
+# UPLOAD_REVIEW = "on"
 
 [[kv_namespaces]]
 binding = "VIDEOS"

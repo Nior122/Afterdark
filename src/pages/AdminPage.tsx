@@ -1793,13 +1793,16 @@ function DraftList({
   busy: string
   onPublish: (id: string) => void
   onDiscard: (id: string) => void
-  onSave: (id: string, patch: { title?: string; category?: string }) => void
+  onSave: (id: string, patch: { title?: string; category?: string; description?: string; tags?: string[] }) => void
   onPublishAll: () => void
   onDiscardAll: () => void
 }) {
   const [editing, setEditing] = useState<string | null>(null)
   const [draftTitle, setDraftTitle] = useState('')
+  const [draftDescription, setDraftDescription] = useState('')
+  const [draftTags, setDraftTags] = useState('')
   const batches = useMemo(() => new Set(drafts.map((draft) => draft.batchId)).size, [drafts])
+  const uploads = useMemo(() => drafts.filter((draft) => draft.kind === 'telegram').length, [drafts])
   const captionFlags = useMemo(
     () => new Map(drafts.map((draft) => [draft.id, captionIssues(draft, drafts)])),
     [drafts],
@@ -1809,8 +1812,10 @@ function DraftList({
   if (!drafts.length) {
     return (
       <p className="mt-4 rounded-2xl border border-line bg-panel p-6 text-[13px] text-muted">
-        No drafts waiting. Use <strong>Add from link</strong> to scrape a page or a whole batch of
-        links — nothing is published until you confirm it here.
+        No drafts waiting. A video sent to the Telegram bot and a link pasted into{' '}
+        <strong>Add from link</strong> both land here first — nothing is published until you confirm
+        it. (The bot can also be switched back to instant publishing with the Worker variable{' '}
+        <code>UPLOAD_REVIEW=off</code>.)
       </p>
     )
   }
@@ -1820,7 +1825,8 @@ function DraftList({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[12.5px] text-muted">
           {drafts.length} draft{drafts.length === 1 ? '' : 's'}
-          {batches > 1 ? ` in ${batches} batches` : ''} · nothing is public until published
+          {batches > 1 ? ` in ${batches} batches` : ''}
+          {uploads ? ` · ${uploads} from Telegram` : ''} · nothing is public until published
           {untitled ? (
             <>
               {' · '}
@@ -1856,6 +1862,11 @@ function DraftList({
         {drafts.map((draft) => {
           const isEditing = editing === draft.id
           const portrait = (draft.width ?? 0) > 0 && (draft.height ?? 0) > (draft.width ?? 0)
+          // An upload has no source URL: it is a file the owner sent, waiting for the
+          // caption/tags the file arrived without. The bot asked in Telegram, but nobody
+          // is always at their phone, so the same fields are editable here.
+          const uploaded = draft.kind === 'telegram'
+          const waiting = uploaded && (draft.needsCaption || draft.needsTags)
           return (
             <div key={draft.id} className="flex flex-wrap items-start gap-3 p-3">
               {draft.thumbUrl ? (
@@ -1879,31 +1890,62 @@ function DraftList({
 
               <div className="min-w-[200px] flex-1">
                 {isEditing ? (
-                  <input
-                    value={draftTitle}
-                    onChange={(event) => setDraftTitle(event.target.value)}
-                    autoFocus
-                    className="h-8 w-full rounded-md border border-line bg-surface px-2 text-[13px] text-ink"
-                  />
+                  <div className="space-y-1.5">
+                    <input
+                      value={draftTitle}
+                      onChange={(event) => setDraftTitle(event.target.value)}
+                      autoFocus
+                      placeholder="Title"
+                      className="h-8 w-full rounded-md border border-line bg-surface px-2 text-[13px] text-ink"
+                    />
+                    <textarea
+                      value={draftDescription}
+                      onChange={(event) => setDraftDescription(event.target.value)}
+                      rows={2}
+                      placeholder="Description (links are stripped on save)"
+                      className="w-full rounded-md border border-line bg-surface px-2 py-1.5 text-[12.5px] leading-relaxed text-ink"
+                    />
+                    <input
+                      value={draftTags}
+                      onChange={(event) => setDraftTags(event.target.value)}
+                      placeholder="Tags: words or #hashtags, spaces or commas"
+                      className="h-8 w-full rounded-md border border-line bg-surface px-2 text-[12.5px] text-ink"
+                    />
+                  </div>
                 ) : (
                   <p className="text-[13.5px] font-semibold leading-snug text-ink">{draft.title}</p>
                 )}
-                {captionFlags.get(draft.id)?.length ? (
+                {!isEditing && draft.tags?.length ? (
+                  <p className="mt-0.5 truncate text-[11px] text-muted">
+                    {draft.tags.map((tag) => `#${tag.replace(/\s+/g, '_')}`).join(' ')}
+                  </p>
+                ) : null}
+                {waiting ? (
+                  <p className="mt-1 text-[11px] font-semibold text-amber-600">
+                    {draft.needsCaption ? 'No caption yet' : 'No tags yet'} — this clip came from Telegram
+                    and the bot is waiting for the {draft.needsCaption ? 'caption' : 'tags'}
+                    {draft.needsCaption ? ' (line 1 title, later lines description, #hashtags tags)' : ''}.
+                    Publishing it as-is is possible; it just is not what the owner asked for.
+                  </p>
+                ) : captionFlags.get(draft.id)?.length ? (
                   <p className="mt-1 text-[11px] font-semibold text-brand-600">
                     {captionReason(draft, drafts, captionFlags.get(draft.id))} — title it before publishing
                   </p>
                 ) : null}
                 <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted">
+                  {uploaded ? <span>{draft.source === 'channel' ? '📺 channel upload' : '📲 Telegram upload'}</span> : null}
                   {draft.site && <span>{draft.site}</span>}
                   {draft.durationSec ? <span>{formatDuration(draft.durationSec)}</span> : null}
-                  <a
-                    href={draft.sourceUrl}
-                    target="_blank"
-                    rel="noreferrer noopener"
-                    className="inline-flex max-w-[320px] items-center gap-0.5 truncate text-brand-600 hover:underline"
-                  >
-                    {draft.sourceUrl} <ExternalLink size={10} />
-                  </a>
+                  {draft.sourceUrl ? (
+                    <a
+                      href={draft.sourceUrl}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="inline-flex max-w-[320px] items-center gap-0.5 truncate text-brand-600 hover:underline"
+                    >
+                      {draft.sourceUrl} <ExternalLink size={10} />
+                    </a>
+                  ) : null}
                 </p>
                 {draft.description && (
                   <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-muted">{draft.description}</p>
@@ -1915,10 +1957,21 @@ function DraftList({
                 {isEditing ? (
                   <>
                     <IconButton
-                      label="Save title"
+                      label="Save caption, description and tags"
                       onClick={() => {
+                        // Mirrors the bot: one reply, three fields. An untouched box is not
+                        // a request to clear the field, so only changed ones are sent.
+                        const patch: { title?: string; description?: string; tags?: string[] } = {}
                         const title = draftTitle.trim()
-                        if (title) onSave(draft.id, { title })
+                        if (title && title !== draft.title) patch.title = title
+                        const description = draftDescription.trim()
+                        if (description !== (draft.description || '')) patch.description = description
+                        const tags = draftTags
+                          .split(/[\s,;]+/)
+                          .map((tag) => tag.replace(/^#+/, '').trim())
+                          .filter(Boolean)
+                        if (draftTags.trim() && tags.join('|') !== (draft.tags || []).join('|')) patch.tags = tags
+                        if (Object.keys(patch).length) onSave(draft.id, patch)
                         setEditing(null)
                       }}
                     >
@@ -1930,10 +1983,12 @@ function DraftList({
                   </>
                 ) : (
                   <IconButton
-                    label="Edit title"
+                    label="Edit caption, description and tags"
                     onClick={() => {
                       setEditing(draft.id)
                       setDraftTitle(draft.title)
+                      setDraftDescription(draft.description || '')
+                      setDraftTags((draft.tags || []).join(', '))
                     }}
                   >
                     <Pencil size={15} />

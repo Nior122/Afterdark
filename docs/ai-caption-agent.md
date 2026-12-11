@@ -2,12 +2,17 @@
 
 When you send a video to the bot, a Workers AI agent turns the raw upload into
 a proper catalogue entry: a short, emoji-led description plus a handful of
-hashtags, generated fresh for that video. No API keys, no external accounts —
+hashtags, generated fresh for that video. Since build 2026-12-11.3 that output is a
+**suggestion**: the upload is held as a draft, the agent's text is shown on the review card,
+and nothing publishes until you press ✅. An upload that arrived with no caption is *asked*
+for one — a single message where line 1 is the title, later lines are the description and
+`#hashtags` are the tags — so the title and tags you want get set in Telegram instead of
+re-typed in the dashboard afterwards. No API keys, no external accounts —
 it runs on Cloudflare Workers AI, bound to the same Worker as the bot.
 
 Scraped link-imports are **not** captioned by the agent (their pages already
 carry descriptions); the agent runs only on Telegram video uploads. Those
-scraped descriptions *are* published — with links removed: promo URLs are
+scraped descriptions *are* published, on your ✅ like everything else, with links removed: promo URLs are
 stripped when the draft is created, and the public feed re-strips stored text
 on every response, so even records published by an older Worker serve clean
 pages without any republishing.
@@ -17,7 +22,10 @@ pages without any republishing.
 | Input | Result |
 | --- | --- |
 | Caption line 1 | becomes the video **title**, verbatim (links removed) |
-| Later caption lines, `#hashtags`, the file name | **context for the model only** — they are never published as-is |
+| Later caption lines | the **description** (links stripped) |
+| `#hashtags` | the **tags** — and they answer the tags question, so it is not asked again |
+| The file name | context for the model, and the title only when the caption was empty and `UPLOAD_REVIEW=off` |
+| The agent's own description and tags | a **suggestion on the review card**: ✅ Publish accepts them, anything you send replaces them and is marked `manual` |
 | Published description | the AI-written caption + the AI-picked hashtags on one line below it |
 | Published tags | baseline metadata tags (category, orientation, length, resolution, `Telegram`) + the AI's picks |
 
@@ -39,7 +47,9 @@ Send `/caption` to the bot any time for the live status (`on · <model>`,
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `CAPTION_AGENT` | on | `off` (or `false`/`0`/`no`) disables the agent — uploads publish with the fallback caption instead. The legacy name `HASHTAG_AGENT` still works. |
+| `CAPTION_AGENT` | on | `off` (or `false`/`0`/`no`) disables the agent — the review card then shows the deterministic
+fallback caption instead of a written one, and still waits for your ✅. The legacy name
+`HASHTAG_AGENT` still works. |
 | `CAPTION_AGENT_MODEL` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | the text model; Cloudflare rotates model ids, override here if one is retired |
 | `CAPTION_AGENT_VISION_MODEL` | `@cf/llava-hf/llava-1.5-7b-hf` | describes the Telegram poster for an extra hint; `off` keeps the agent text-only (the old `HASHTAG_AGENT_VISION_MODEL` alias still works). Image bytes are fetched, passed to the model and discarded — never stored. |
 
@@ -61,7 +71,8 @@ Where a caption came from is recorded per video (`captionAgent.source` /
 and `manual` once you edit it) and surfaced as `captionSource` /
 `hashtagSource` in `/api/videos` and the dashboard. Editing a description or
 tags in `/admin/` marks them `manual`, and nothing re-runs automatically over
-your edit. The bot's `✅ Posted` reply quotes the generated caption and tags.
+your edit. The review card prints the description and the tag line it is about to publish,
+and `🏷 Tags` re-asks them without touching the caption.
 
 The hashtag list is capped (10) and filtered against a fixed vocabulary — the
 site categories plus `Vertical Video`, `Landscape Video`, `Short Clip`,

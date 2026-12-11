@@ -65,6 +65,11 @@
  *                                 Optional: the dashboard can store the origin it is
  *                                 served from instead (KV key cfg:site, via
  *                                 POST /api/admin/site); this variable always wins.
+ *   Var     UPLOAD_REVIEW         'off' restores instant publishing of forwarded
+ *                                 videos. Anything else (or unset) holds every upload
+ *                                 as a draft until the owner presses ✅ Publish, and the
+ *                                 bot asks for the caption and tags a bare upload lacked.
+ *                                 Channel auto-posts are held the same way.
  *   Var     FEED_MEMO_MS          KV-read memo window for the public feed and
  *                                 proxied media, in ms (default 60000; 0 turns
  *                                 it off). Publishes, deletes and re-paste
@@ -104,17 +109,22 @@
  *   /id               show your Telegram user ID
  *   /videos           every video this bot published, with Rename / Delete
  *   /list             same as /videos
- *   /pending          scraped drafts waiting for your review
+ *   /pending          everything waiting for a ✅: held uploads and scraped drafts
+ *                     (the list has one "Publish all" tap for a bulk week)
  *   /caption          show the AI caption agent's status and model
  *   /hashtags         alias for /caption (kept for older setups)
  *   /add <url>        scrape a page and create drafts (a bare URL also works)
  *   /rename <id> <t>  rename a published video
  *   /remove <id>      unpublish a video
  *   /cancel           abort a pending edit
- *   (send a video)    publish it. Caption line 1 = title; links are removed
- *                     from the caption. Workers AI writes a fresh description
- *                     with emojis and hashtags for every upload; other caption
- *                     text/hashtags are context, not published.
+ *   (send a video)    HELD FOR REVIEW, not published. Caption line 1 = title; links
+ *                     are removed from it. Workers AI drafts a description + tags as a
+ *                     SUGGESTION. If the file came with no caption the bot asks for one
+ *                     (line 1 = title, later lines = description, #hashtags = tags), then
+ *                     asks for tags unless the caption carried some, then shows the card.
+ *                     ✅ Publish writes the record under the id the file hashed to, so a
+ *                     link to /v/<id>/ is stable from the moment of upload.
+ *                     UPLOAD_REVIEW=off restores the old instant publish.
  *   (send a link)     scrape it -> review card(s) -> Publish / Edit / Cancel
  *
  * Telegram Bot API limit: bots can only download files up to 20 MB, so
@@ -132,7 +142,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-11.2'
+const WORKER_BUILD = '2026-12-11.3'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -201,6 +211,18 @@ const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000
 const MAX_DRAFTS = 200
 const MAX_BATCH_DRAFTS = 24 // videos taken from a single listing page
 const STATE_TTL_MS = 10 * 60 * 1000 // "waiting for your new title" window
+
+/**
+ * Uploads wait for a tap. `UPLOAD_REVIEW=off` restores the old instant-publish path
+ * without a re-paste, for the week you are posting fifty clips and do not want to
+ * press ✅ fifty times. Everything else ' the draft, the caption and tags prompts, the
+ * dashboard's Drafts tab ' is the same machinery the scraper already used.
+ */
+const UPLOAD_REVIEW_OFF = ['off', 'false', '0', 'no']
+
+function uploadReviewOn(env) {
+  return !UPLOAD_REVIEW_OFF.includes(String(env.UPLOAD_REVIEW ?? '').trim().toLowerCase())
+}
 
 // AI caption + hashtag agent. The text model is current as of October 2026 and
 // supports Workers AI JSON mode; the poster model is a beta image-to-text
@@ -1896,6 +1918,19 @@ async function handleAdmin(request, env, url) {
         const title = body.title.trim().slice(0, 180)
         if (!title) return json({ error: 'bad-title', message: 'Title cannot be empty.' }, 400, cors)
         draft.title = title
+        draft.needsCaption = false
+      }
+      // The same fields the bot asks for, editable from the browser: a clip held at 2am
+      // should not have to wait for someone to open Telegram.
+      if (typeof body.description === 'string') {
+        draft.description = stripCaptionLinks(body.description).slice(0, 1200)
+        draft.captionAgent = { ...(draft.captionAgent || {}), source: 'manual', at: Date.now() }
+        draft.needsCaption = false
+      }
+      if (Array.isArray(body.tags)) {
+        const given = uniqueHashtags(body.tags.map((tag) => String(tag).trim()).filter(Boolean))
+        if (given.length) applyTagsReply(draft, given.join(' '))
+        else draft.needsTags = false
       }
       if (typeof body.category === 'string') {
         if (!CATEGORIES.includes(body.category)) {
@@ -1958,6 +1993,8 @@ async function settingsSnapshot(env, request) {
   return {
     mode,
     modes: MODES,
+    // What the Drafts tab needs to explain itself: held uploads are a policy, not a bug.
+    upload_review: uploadReviewOn(env),
     redirectUrl,
     ads,
     slots: AD_SLOTS,
@@ -2232,7 +2269,8 @@ async function processCallback(query, env) {
   const [op, a, b] = data.split(':')
 
   if (op === 'p') return publishDraftById(env, chatId, a, query.message?.message_id)
-  if (op === 'e') return beginEdit(env, chatId, userId, 'title', { draftId: a }, 'draft')
+  if (op === 'e') return beginEdit(env, chatId, userId, 'caption', { draftId: a }, 'draft')
+  if (op === 't') return beginEdit(env, chatId, userId, 'tags', { draftId: a }, 'draft')
   if (op === 'c') return sendCategoryPicker(env, chatId, a, 'draft')
   if (op === 'k') return setDraftCategory(env, chatId, a, Number(b), query.message?.message_id)
   if (op === 'x') return cancelDraft(env, chatId, a, query.message?.message_id)
@@ -2240,6 +2278,7 @@ async function processCallback(query, env) {
   if (op === 'aa') return publishBatch(env, chatId, a)
   if (op === 'ar') return reviewBatch(env, chatId, a)
   if (op === 'ca') return cancelBatch(env, chatId, a)
+  if (op === 'pa') return publishAllPending(env, chatId)
 
   if (op === 'r') return beginRename(env, chatId, userId, a)
   if (op === 'd') return confirmDelete(env, chatId, a)
@@ -2390,7 +2429,17 @@ async function processMessage(msg, env) {
             'Tip: set the SITE_URL variable in the Worker settings and this command can link straight to it.')
     }
     if (command === '/cancel') {
+      const pending = await getState(env, userId)
       await clearState(env, userId)
+      if (pending?.draftId) {
+        const draft = await readDraft(env, pending.draftId)
+        if (draft) {
+          // Cancelling a question is not cancelling the clip: it stays where the dashboard
+          // can reach it, so walking away from the bot never loses an upload.
+          await send(env, chatId, 'Kept as a draft — nothing was published. /pending lists it, and so does the dashboard.')
+          return sendDraftCard(env, chatId, draft)
+        }
+      }
       return send(env, chatId, 'Cancelled.')
     }
     return send(env, chatId, 'Unknown command. Send me a video or a link — /help lists everything I take.')
@@ -2408,6 +2457,10 @@ async function processMessage(msg, env) {
     if (result.duplicate) {
       return send(env, chatId, `↩️ That video is already on the website: "${result.record.title}" (${result.record.id}).`)
     }
+    if (result.pending) {
+      await send(env, chatId, `🕒 That clip is already waiting for your review (id ${result.record.id}) — nothing was added twice.`)
+      return sendDraftCard(env, chatId, result.record)
+    }
     const v = result.record
     if (v.tooLarge) {
       return send(env, chatId,
@@ -2415,6 +2468,11 @@ async function processMessage(msg, env) {
         'so it cannot go on the website. I keep no copy of it: this note disappears on its own 5 minutes after it arrived, ' +
         'nothing for you to clean up. To still put it up: send a compressed/smaller version, or post it in a public channel ' +
         'and share the t.me link with me instead.')
+    }
+    if (result.draft) {
+      // The clip is stored, not live. Ask for whatever the upload did not carry, then show
+      // the card; ✅ is the only thing that puts it on the site.
+      return askIntake(env, chatId, userId, v)
     }
     return send(env, chatId,
       `✅ Posted to the website!\n"${v.title}" · ${v.category} · ${formatDuration(v.durationSec)}\n` +
@@ -2445,8 +2503,15 @@ async function processChannelPost(post, env) {
   if (chatId == null || !video) return
   const allowed = parseIdList(env.ALLOWED_CHANNEL_IDS)
   if (allowed.some((id) => sameChatId(id, chatId))) {
-    await ingest(env, video, post.caption || '', 'channel')
-    return
+    const result = await ingest(env, video, post.caption || '', 'channel')
+    // Channel forwarding is the bulk path, so the review has to reach the owner where they
+    // read the bot, not into the channel. The clip waits as a draft either way.
+    if (!result.draft) return
+    const ownerChat = await ownerChatId(env)
+    if (!ownerChat) return
+    await send(env, ownerChat,
+      `📺 From "${post.chat.title || chatId}": held for review, not published.\n${truncate(result.record.title, 90)}`)
+    return sendDraftCard(env, ownerChat, result.record)
   }
   // Unknown channel: tell the owner once a day per channel how to enable it.
   const ownerChat = await ownerChatId(env)
@@ -2490,6 +2555,10 @@ async function ingest(env, video, caption, source) {
     }
     return { duplicate: true, record: existing }
   }
+  // Re-sending the same file while it is still waiting for review is a reminder, not a
+  // second draft: the id comes from the file's unique id, so this lookup is one read.
+  const waiting = await readDraft(env, id)
+  if (waiting && uploadReviewOn(env)) return { pending: true, record: waiting }
 
   const parsed = parseCaption(caption, video.fileName)
   // Automatic placement: no #Category hashtag means the owner expressed no
@@ -2534,15 +2603,49 @@ async function ingest(env, video, caption, source) {
     captionAgent: agent.captionMeta,
     hashtagAgent: agent.hashtagMeta,
   }
-  await writeVideoRecord(env, id, record)
-  // An unpostable copy is a note, not content: keep it out of the index so
-  // it reaches no list (feed, dashboard, /videos) and its 5-minute expiry
-  // leaves nothing dangling; skip the rebuild cue for the same reason.
-  if (!record.tooLarge) {
-    await pushIndex(env, id)
-    await markCatalogChanged(env, { upsert: [record] })
+  if (record.tooLarge) {
+    // An unpostable copy is a note, not content: keep it out of the index so
+    // it reaches no list (feed, dashboard, /videos) and its 5-minute expiry
+    // leaves nothing dangling; skip the rebuild cue for the same reason.
+    await writeVideoRecord(env, id, record)
+    return { duplicate: false, record }
   }
+  if (uploadReviewOn(env)) {
+    // Nothing reaches the site without the owner's tap. The clip waits as a draft
+    // carrying EXACTLY the record it would become (same id, same fields), so publishing
+    // is a copy from `draft:` to `v:` and a video page URL decided at upload time never
+    // changes depending on when the review happened.
+    const draft = {
+      ...record,
+      draft: true,
+      // What the upload did not supply, the bot asks for. A caption that arrived with the
+      // file is a SUGGESTION on the card, never a silent publish; hashtags in it count as
+      // the owner's tags, so the tags question is skipped when they sent some.
+      needsCaption: !String(caption || '').trim(),
+      needsTags: !parsed.hasUserHashtags,
+      updatedAt: Date.now(),
+    }
+    await writeDraftRecord(env, draft)
+    return { duplicate: false, draft: true, record: draft }
+  }
+  await publishVideoRecord(env, record)
   return { duplicate: false, record }
+}
+
+/** The publish half, shared by the instant path and by a confirmed draft. */
+async function publishVideoRecord(env, record) {
+  await writeVideoRecord(env, record.id, record)
+  await pushIndex(env, record.id)
+  await markCatalogChanged(env, { upsert: [record] })
+  return record
+}
+
+/** Store a waiting upload and make sure the dashboard can see it. */
+async function writeDraftRecord(env, draft) {
+  await env.VIDEOS.put(`draft:${draft.id}`, JSON.stringify(draft))
+  await addDraftToIndex(env, draft.id)
+  await trimDrafts(env)
+  return draft
 }
 
 function parseCaption(caption, fileName) {
@@ -4517,28 +4620,75 @@ async function removeDraftEverywhere(env, id) {
   await env.VIDEOS.put('drafts:idx', JSON.stringify(list.filter((entry) => entry !== id)))
 }
 
+/** The tags of a waiting clip, as the owner will read them. */
+function draftTagLine(draft) {
+  const tags = (draft.tags || []).slice(0, 8)
+  if (!tags.length) return '🎏 none yet'
+  return `🎏 ${tags.map((tag) => `#${String(tag).replace(/\s+/g, '_')}`).join(' ')}`
+}
+
+/**
+ * The review card. One for everything that waits: a Telegram upload (which has no URL and
+ * carries the file), and a scraped listing (which has a URL and a page caption to confirm).
+ * The buttons are the same because the fields are the same ' caption, tags, category ' and
+ * ✅ is the only thing that puts anything on the site.
+ */
 async function sendDraftCard(env, chatId, draft) {
   if (!draft) return send(env, chatId, 'That draft expired or was already handled.')
+  const upload = draft.kind === 'telegram'
+  const size = upload && draft.fileSize ? ` · ${(draft.fileSize / 1048576).toFixed(1)} MB` : ''
   const lines = [
-    '🆕 Draft — not published yet',
+    upload ? '🆕 Upload — waiting for you (nothing is live yet)' : '🆕 Draft — not published yet',
     '',
     `📝 ${draft.title}`,
-    `🏷 ${draft.category}${draft.durationSec ? ` · ⏱ ${formatDuration(draft.durationSec)}` : ''}`,
-    draft.site ? `🌐 ${draft.site}` : '',
-    `🔗 ${draft.sourceUrl}`,
+    `🏷 ${draft.category}${draft.durationSec ? ` · ⏱ ${formatDuration(draft.durationSec)}` : ''}${size}`,
+    draftTagLine(draft),
+    upload ? (draft.site ? `🌐 ${draft.site}` : '') : (draft.site ? `🌐 ${draft.site}` : ''),
+    upload ? '' : `🔗 ${draft.sourceUrl}`,
     draft.description ? `\n${truncate(draft.description, 240)}` : '',
     `\nid: ${draft.id}`,
   ].filter(Boolean)
   return sendWithKeyboard(env, chatId, lines.join('\n'), [
     [
       { text: '✅ Publish', callback_data: `p:${draft.id}` },
-      { text: '✏️ Edit title', callback_data: `e:${draft.id}` },
+      { text: '✏️ Caption', callback_data: `e:${draft.id}` },
     ],
     [
-      { text: '🏷 Category', callback_data: `c:${draft.id}` },
-      { text: '❌ Cancel', callback_data: `x:${draft.id}` },
+      { text: '🏷 Tags', callback_data: `t:${draft.id}` },
+      { text: '📂 Category', callback_data: `c:${draft.id}` },
     ],
+    [{ text: '❌ Discard', callback_data: `x:${draft.id}` }],
   ])
+}
+
+/**
+ * The intake question for an upload that arrived with nothing on it. Asked ONCE per clip,
+ * in the order the fields matter: caption (which sets title + description), then tags if
+ * the caption had no hashtags in it. A draft already exists when this runs, so /cancel or
+ * simply walking away leaves the clip in the dashboard's Drafts tab for seven days rather
+ * than losing it ' which is the whole reason the answer is not "reply or it is gone".
+ */
+async function askIntake(env, chatId, userId, draft) {
+  if (draft.needsCaption) {
+    await setState(env, userId, { action: 'draft-caption', draftId: draft.id })
+    return send(env, chatId,
+      `📵 This clip came with no caption, so I am not publishing it as "${truncate(draft.title, 60)}".\n\n` +
+      'Send the caption in one message:\n' +
+      '  • 1st line = the title\n' +
+      '  • later lines = the description\n' +
+      '  • #hashtags = the tags\n\n' +
+      `My suggestion, if you want to edit it instead of writing one:\n${truncate(draft.description || '(none)', 200)}\n\n` +
+      '/cancel keeps my suggestion and shows you the card.')
+  }
+  if (draft.needsTags) {
+    await setState(env, userId, { action: 'draft-tags', draftId: draft.id })
+    return send(env, chatId,
+      `🏷 What tags should "${truncate(draft.title, 70)}" carry?\n\n` +
+      'Send them as words or #hashtags, separated by spaces or commas. Your list replaces mine; ' +
+      'the category and Telegram always stay on it.\n\n' +
+      `I would have used: ${draftTagLine(draft)}\n\n/cancel to keep those.`)
+  }
+  return sendDraftCard(env, chatId, draft)
 }
 
 async function publishDraftById(env, chatId, draftId, messageId) {
@@ -4572,6 +4722,23 @@ async function advanceBatch(env, chatId, batchId) {
 }
 
 async function publishDraft(env, draft) {
+  if (draft.kind === 'telegram') {
+    // A waiting upload is already the record. Publishing moves it from `draft:` to `v:`
+    // unchanged, keeping the id the file hashed to, so a link shared before the review
+    // would still resolve. The provenance says a human confirmed it.
+    const record = { ...draft }
+    delete record.draft
+    delete record.needsCaption
+    delete record.needsTags
+    record.title = String(record.title || 'Telegram video').slice(0, 180)
+    record.description = stripCaptionLinks(record.description || '').slice(0, 1200)
+    record.tags = uniqueHashtags((record.tags || []).map((tag) => String(tag).trim()).filter(Boolean).slice(0, 12))
+    if (record.category && !record.tags.some((tag) => tag.toLowerCase() === record.category.toLowerCase())) {
+      record.tags = [record.category, ...record.tags]
+    }
+    record.updatedAt = Date.now()
+    return publishVideoRecord(env, record)
+  }
   const id = `w-${randomId(10)}`
   const record = {
     id,
@@ -4659,25 +4826,50 @@ async function cancelDraft(env, chatId, draftId, messageId) {
 }
 
 async function sendPending(env, chatId) {
-  const ids = await readDraftIndex(env)
-  const drafts = []
-  for (const id of ids) {
-    const draft = await readDraft(env, id)
-    if (draft) drafts.push(draft)
-  }
+  const drafts = await listDrafts(env)
   if (!drafts.length) {
-    return send(env, chatId, 'No drafts waiting. Paste a link and I will scrape it for review.')
+    return send(env, chatId, 'Nothing waiting. Send me a video or paste a link and I will hold it here for your ✅.')
   }
   const shown = drafts.slice(0, 10)
-  const lines = ['🕒 Drafts waiting for review:', '']
+  const lines = [`🕒 ${drafts.length} clip${drafts.length === 1 ? '' : 's'} waiting — nothing published yet:`, '']
   for (const [index, draft] of shown.entries()) {
-    lines.push(`${index + 1}. ${truncate(draft.title, 70)}\n    ${draft.category} · ${draft.sourceUrl}`)
+    const from = draft.kind === 'telegram'
+      ? (draft.source === 'channel' ? '📺 channel upload' : '📲 upload')
+      : `🔗 ${draft.site || 'scraped'}`
+    lines.push(
+      `${index + 1}. ${truncate(draft.title, 70)}\n    ${draft.category} · ${from} · ${draftTagLine(draft).replace('🎏 ', '')}`,
+    )
   }
   if (drafts.length > shown.length) lines.push(`…and ${drafts.length - shown.length} more.`)
   const keyboard = shown.map((draft) => ([
-    { text: `✅ ${index1(shown, draft)} ${truncate(draft.title, 28)}`, callback_data: `p:${draft.id}` },
+    { text: `✅ ${index1(shown, draft)} ${truncate(draft.title, 24)}`, callback_data: `p:${draft.id}` },
+    { text: '✏️', callback_data: `e:${draft.id}` },
   ]))
+  keyboard.unshift([{ text: `✅ Publish all (${drafts.length})`, callback_data: 'pa:' }])
   return sendWithKeyboard(env, chatId, truncate(lines.join('\n'), TEXT_LIMIT), keyboard)
+}
+
+/**
+ * The bulk path the old instant-publish behaviour gave, kept as one deliberate tap.
+ * Each publish queues the rebuild on its own, so fifty clips still cost one rebuild.
+ */
+async function publishAllPending(env, chatId) {
+  const drafts = await listDrafts(env)
+  if (!drafts.length) return send(env, chatId, 'Nothing waiting.')
+  let done = 0
+  let failed = 0
+  for (const draft of drafts) {
+    try {
+      await publishDraft(env, draft)
+      await removeDraftEverywhere(env, draft.id)
+      done += 1
+    } catch {
+      failed += 1 // one unreadable clip must not stop the rest of the queue
+    }
+  }
+  return send(env, chatId,
+    `✅ Published ${done} clip${done === 1 ? '' : 's'}. The site updates within a minute.` +
+    (failed ? `\n⚠️ ${failed} could not be published and is still in /pending.` : ''))
 }
 
 function index1(list, item) {
@@ -4861,13 +5053,23 @@ async function setVideoCategory(env, chatId, videoId, index, messageId) {
 }
 
 async function beginEdit(env, chatId, userId, action, payload, target) {
-  if (target === 'draft') {
-    const draft = await readDraft(env, payload.draftId)
-    if (!draft) return send(env, chatId, 'That draft expired.')
-    await setState(env, userId, { action: `draft-${action}`, draftId: draft.id })
-    return send(env, chatId, `✏️ Send the new title for:\n"${draft.title}"\n\nOr /cancel.`)
+  if (target !== 'draft') return send(env, chatId, 'Nothing to edit.')
+  const draft = await readDraft(env, payload.draftId)
+  if (!draft) return send(env, chatId, 'That draft expired.')
+  if (action === 'tags') {
+    await setState(env, userId, { action: 'draft-tags', draftId: draft.id })
+    return send(env, chatId,
+      `🏷 Send the tags for "${truncate(draft.title, 70)}" as words or #hashtags, split by spaces or commas.\n\n` +
+      `Your list replaces mine; the category stays on it either way.\nCurrently: ${draftTagLine(draft)}\n\n/cancel to leave them alone.`)
   }
-  return send(env, chatId, 'Nothing to edit.')
+  // 'title' and 'caption' are the same step now: one reply, and the first line is the
+  // title. Asking for a title on its own was the old behaviour and it is what left
+  // descriptions full of AI prose nobody read.
+  await setState(env, userId, { action: 'draft-caption', draftId: draft.id })
+  return send(env, chatId,
+    `✏️ Send the caption for "${truncate(draft.title, 70)}":\n` +
+    '  • 1st line = the title\n  • later lines = the description\n  • #hashtags = the tags\n\n' +
+    `It currently reads:\n${truncate(draft.description || '(no description)', 200)}\n\n/cancel to leave it alone.`)
 }
 
 async function setState(env, userId, state) {
@@ -4897,6 +5099,57 @@ async function clearState(env, userId) {
   await env.VIDEOS.delete(`state:${userId}`)
 }
 
+/**
+ * One caption reply, three fields: line 1 is the title, the later lines are the
+ * description, any #hashtags are the tags. Hashtags in the reply count as the owner's
+ * answer to the tags question, so it is not asked again. Provenance becomes `manual`,
+ * which is also what stops the agent re-running over it later.
+ */
+function applyCaptionReply(draft, text) {
+  const parsed = parseCaption(text, draft.fileName || '')
+  if (parsed.title && parsed.title !== 'Telegram video') draft.title = parsed.title.slice(0, 180)
+  if (parsed.ownerDescription) draft.description = stripCaptionLinks(parsed.ownerDescription).slice(0, 1200)
+  if (parsed.categoryExplicit) draft.category = parsed.category
+  if (parsed.userHashtags.length) draft.tags = parsed.tags
+  draft.captionAgent = { ...(draft.captionAgent || {}), source: 'manual', at: Date.now() }
+  if (parsed.userHashtags.length) {
+    draft.hashtagAgent = { ...(draft.hashtagAgent || {}), source: 'manual', at: Date.now() }
+  }
+  draft.needsCaption = false
+  draft.needsTags = draft.needsTags && !parsed.userHashtags.length
+  draft.updatedAt = Date.now()
+  return draft
+}
+
+/** Tags the owner typed win outright; the category (and Telegram) still ride along. */
+function applyTagsReply(draft, text) {
+  const given = uniqueHashtags(
+    String(text || '')
+      .split(/[\s,;]+/)
+      .map((raw) => raw.replace(/^#+/, '').replace(/_/g, ' ').trim())
+      .filter(Boolean)
+      .map((tag) => titleCase(tag)),
+  )
+  draft.needsTags = false
+  draft.updatedAt = Date.now()
+  if (!given.length) return draft
+  const keep = [draft.category, ...(draft.kind === 'telegram' ? ['Telegram'] : [])].filter(Boolean)
+  draft.tags = uniqueHashtags([
+    ...keep,
+    ...given.filter((tag) => !keep.some((k) => k.toLowerCase() === tag.toLowerCase())),
+  ])
+  draft.hashtagAgent = { ...(draft.hashtagAgent || {}), source: 'manual', at: Date.now() }
+  return draft
+}
+
+async function askIntakeTags(env, chatId, userId, draft) {
+  await setState(env, userId, { action: 'draft-tags', draftId: draft.id })
+  return send(env, chatId,
+    `🏷 And the tags for "${truncate(draft.title, 70)}"?\n\n` +
+    'Words or #hashtags, spaces or commas. The category stays on the list either way.\n\n' +
+    `Keeping mine would give: ${draftTagLine(draft)}\n\n/cancel to keep those.`)
+}
+
 /** Applies the "send me the new title" step. Returns a Response or null. */
 async function consumeEditState(env, msg) {
   const state = await getState(env, msg.from.id)
@@ -4904,6 +5157,33 @@ async function consumeEditState(env, msg) {
   const chatId = msg.chat.id
   const text = (msg.text || '').trim()
   if (!text) return null
+
+  if (state.action === 'draft-caption') {
+    const draft = await readDraft(env, state.draftId)
+    await clearState(env, msg.from.id)
+    if (!draft) {
+      await send(env, chatId, 'That draft expired.')
+      return new Response('ok')
+    }
+    applyCaptionReply(draft, text)
+    await writeDraftRecord(env, draft)
+    // One reply set the caption; the tags question only follows when the clip still has
+    // none of its own and the caption did not carry hashtags either.
+    if (draft.needsTags) return askIntakeTags(env, chatId, msg.from.id, draft)
+    return sendDraftCard(env, chatId, draft)
+  }
+
+  if (state.action === 'draft-tags') {
+    const draft = await readDraft(env, state.draftId)
+    await clearState(env, msg.from.id)
+    if (!draft) {
+      await send(env, chatId, 'That draft expired.')
+      return new Response('ok')
+    }
+    applyTagsReply(draft, text)
+    await writeDraftRecord(env, draft)
+    return sendDraftCard(env, chatId, draft)
+  }
 
   if (state.action === 'draft-title') {
     const draft = await readDraft(env, state.draftId)
@@ -5278,7 +5558,7 @@ const BOT_MENU = [
   { command: 'start', description: 'Re-introduce the bot' },
   { command: 'help', description: 'What this bot can do' },
   { command: 'videos', description: 'Published videos' },
-  { command: 'pending', description: 'Drafts waiting for publish' },
+  { command: 'pending', description: 'Clips waiting for your ✅ (uploads + scrapes)' },
   { command: 'add', description: 'Scrape a link: /add <url>' },
   { command: 'rename', description: '/rename <id> <new title>' },
   { command: 'remove', description: '/remove <id>' },
@@ -5308,15 +5588,17 @@ async function syncBotMenu(env) {
 /** The shared how-to, shown by /start and /help alike. */
 function helpText() {
   return (
-    'Forward or send me a video and I will post it on the website with its real thumbnail.\n' +
-    'Or paste a link (page, gallery, embed) and I will scrape it into a draft you can review.\n' +
-    '• Caption line 1 becomes the title; links are removed from caption text\n' +
-    '• Workers AI writes a fresh description with emojis and hashtags on every upload\n' +
-    '• Extra caption text and hashtags guide the AI but are not published directly\n' +
-    '• Videos must be 20 MB or smaller (Telegram bot limit)\n\n' +
-    'Commands: /videos · /pending · /caption · /add <url> · /rename <id> <title> · /remove <id> · /id\n' +
+    'Send or forward me a video and I hold it for your ✅ — nothing goes on the site on its own.\n' +
+    '• No caption on the file? I ask you for one: 1st line = title, later lines = description, #hashtags = tags\n' +
+    '• Then I ask for tags, unless your caption already carried them\n' +
+    '• Caption on the file? I use it and show you the card, so it is one tap\n' +
+    '• ✏️ Caption / 🏷 Tags / 📂 Category on every card, and /cancel never loses the clip\n' +
+    'Or paste a link (page, gallery, embed) and I scrape it into the same review cards, using the page\'s own\n' +
+    'caption for you to confirm or edit. Videos must be 20 MB or smaller (Telegram bot limit).\n\n' +
+    'Commands: /pending (what is waiting) · /videos · /caption · /add <url> · /rename <id> <title> · /remove <id> · /id\n' +
     'Site: /mode · /redirect <url|off> · /ads <on|off>\n' +
-    'Nothing scraped is published until you press ✅ Publish.'
+    'Waiting clips also live in the dashboard\'s Drafts tab for 7 days. UPLOAD_REVIEW=off on the Worker' +
+    ' restores instant publishing.'
   )
 }
 

@@ -1801,6 +1801,50 @@ console.log('— deploy stamp (the Worker is pasted into a dashboard, so it need
   }
 }
 
+console.log('— the bot holds uploads for review (nothing goes public without a tap)')
+{
+  const source = await readFile(join(root, 'worker/worker.js'), 'utf8')
+  const setup = await readFile(join(root, 'docs/telegram-bot-setup.md'), 'utf8')
+  const flat = source.replace(/\n\s*/g, ' ')
+  check('the hold is the default, with UPLOAD_REVIEW=off as the documented escape hatch',
+    source.includes("const UPLOAD_REVIEW_OFF = ['off', 'false', '0', 'no']") &&
+      source.includes('function uploadReviewOn(env)') &&
+      /return \{ duplicate: false, draft: true, record: draft \}/.test(source) &&
+      setup.includes('UPLOAD_REVIEW=off'),
+    'a forwarded video must never be indexed on arrival')
+  check('the caption and tags the upload lacked are ASKED for, in one message each',
+    source.includes('1st line = the title') && source.includes('later lines = the description') &&
+      source.includes('#hashtags = the tags') && source.includes('draft.needsCaption') &&
+      source.includes('draft.needsTags'),
+    'the bot is where the title and tags get set, not the dashboard afterwards')
+  check('the review card carries caption, tags and category taps plus a publish-all',
+    source.includes('callback_data: `t:${draft.id}`') && source.includes("callback_data: 'pa:'") &&
+      source.includes('if (op === \'pa\') return publishAllPending(env, chatId)'))
+  check('publishing an uploaded clip keeps the id it was given at upload',
+    // The telegram branch copies the draft to a record unchanged (no new w- id), clears the
+    // review flags and goes through the shared publish helper — a /v/<id>/ link written down
+    // while the clip waited must still resolve afterwards.
+    /if \(draft\.kind === 'telegram'\) \{[\s\S]*?const record = \{ \.\.\.draft \}/.test(source) &&
+      source.includes('return publishVideoRecord(env, record)') &&
+      source.includes('delete record.needsCaption') && source.includes('delete record.needsTags') &&
+      // ...and the copy happens before the scraped path mints a fresh w- id, so an upload
+      // can never come out of publishDraft under a new address.
+      source.indexOf('const record = { ...draft }') < source.indexOf('const id = `w-${randomId(10)}`'),
+    'a /v/<id>/ link written down before the review must still resolve')
+  check('a re-sent file while it waits is a reminder, not a second draft',
+    source.includes('const waiting = await readDraft(env, id)') &&
+      source.includes('return { pending: true, record: waiting }'))
+  check('the dashboard can finish the same fields the bot asks for',
+    source.includes("if (typeof body.description === 'string')") &&
+      source.includes('if (Array.isArray(body.tags))') &&
+      source.includes('upload_review: uploadReviewOn(env)'))
+  const admin = await readFile(join(root, 'src/pages/AdminPage.tsx'), 'utf8')
+  check('and the Drafts tab edits caption, description and tags, not just the title',
+    admin.includes('setDraftDescription') && admin.includes('setDraftTags') &&
+      admin.includes('patch.tags = tags'),
+    'the worker grew the fields; the UI has to reach them')
+}
+
 console.log('— summary')
 check(`all ${videos.length} video pages prerendered`, pages === videos.length, `${pages} page(s)`)
 console.log(failures ? `\n${failures} check(s) failed` : `\nall checks passed (${pages} video page(s))`)
