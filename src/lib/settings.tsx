@@ -206,6 +206,17 @@ export interface SettingsProbe {
   /** What the Worker called itself, when the body could be read. */
   build: string
   message: string
+  /**
+   * The ad decisions a visitor's page actually received, read from the public route — NOT
+   * from what the dashboard has saved. Comparing the two is what separates "the site was
+   * told to show this" from "the ad network served this visitor nothing", and it is the
+   * only way to see the difference without opening DevTools on a second device.
+   */
+  ads: {
+    enabled: boolean
+    preview: boolean
+    slots: { name: string; chars: number; on: boolean }[]
+  } | null
 }
 
 /**
@@ -230,6 +241,7 @@ export async function probePublicSettings(fetchImpl: typeof fetch = fetch): Prom
       state: 'unset',
       build: '',
       message: 'this site build has no Worker URL (VITE_TELEGRAM_FEED_URL), so pages read no settings at all',
+      ads: null,
     }
   }
   const url = `${base}/api/settings`
@@ -239,11 +251,16 @@ export async function probePublicSettings(fetchImpl: typeof fetch = fetch): Prom
       cache: 'no-store',
     })
     if (!response.ok) {
-      return { state: 'unreachable', build: '', message: `the Worker answered ${response.status} for /api/settings` }
+      return {
+        state: 'unreachable',
+        build: '',
+        message: `the Worker answered ${response.status} for /api/settings`,
+        ads: null,
+      }
     }
     const body = (await response.json()) as { mode?: unknown; ads?: unknown; build?: unknown }
     if (typeof body?.mode !== 'string') {
-      return { state: 'unreachable', build: '', message: 'the settings answer carried no mode' }
+      return { state: 'unreachable', build: '', message: 'the settings answer carried no mode', ads: null }
     }
     const build = typeof body.build === 'string' ? body.build : ''
     if (!body.ads || typeof body.ads !== 'object') {
@@ -251,12 +268,25 @@ export async function probePublicSettings(fetchImpl: typeof fetch = fetch): Prom
         state: 'stale',
         build,
         message: 'the Worker answers /api/settings, but its reply carries no ad slots',
+        ads: null,
       }
     }
+    // normaliseAds is the same function the site itself renders slots from, so this table
+    // describes the visitor's page rather than the raw JSON.
+    const delivered = normaliseAds(body.ads)
     return {
       state: 'ok',
       build: build || 'unknown (this Worker predates the build stamp on the settings route)',
       message: '',
+      ads: {
+        enabled: delivered.enabled,
+        preview: delivered.preview,
+        slots: AD_SLOT_NAMES.map((name) => ({
+          name,
+          chars: String(delivered[name] || '').trim().length,
+          on: delivered.slotsOn[name],
+        })),
+      },
     }
   } catch {
     // Nothing readable — but did a Worker answer at all?
@@ -267,12 +297,14 @@ export async function probePublicSettings(fetchImpl: typeof fetch = fetch): Prom
         build: '',
         message: 'the Worker answered, but this browser is not allowed to read the body: '
           + 'that route is missing Access-Control-Allow-Origin',
+        ads: null,
       }
     } catch {
       return {
         state: 'unreachable',
         build: '',
         message: `nothing at ${base} answered this browser for /api/settings`,
+        ads: null,
       }
     }
   }

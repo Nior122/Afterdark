@@ -126,8 +126,8 @@ Owner-pasted ad code, switched on/off live — no rebuild, no redeploy:
 | `native` | In-feed unit at the end of the content column |
 | `sidebar` | Under the sidebar navigation |
 | `footer` | Above the footer, every page |
-| `video` | Under the player on `/v/<id>/` pages |
-| `popunder` | One global script (popunder / interstitial networks) |
+| `video` | Under the player on **every opened clip** — on `/watch/<id>/` and on the standalone `/v/<id>/` page, in both site modes |
+| `popunder` | One global script (popunder / interstitial networks). Fires on the page load, and **arms again when a new clip is opened** — an SPA never reloaded the document, so a plain once-per-load flag made it fire exactly once per visit |
 
 Paste each network's snippet in the dashboard's **Ads** tab, then switch ads on (there, or with
 `/ads on` in the bot). Code is injected verbatim and `<script>` tags are re-created so they

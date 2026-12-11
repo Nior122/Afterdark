@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { useLocation } from 'react-router-dom'
 import { useSiteSettings, type AdSlotName } from '../lib/settings'
 
 /** Reserved height per slot, so an ad never shifts the layout when it arrives. */
@@ -79,6 +80,11 @@ export default function AdSlot({ slot, className = '' }: Props) {
     <div
       className={`flex w-full max-w-full items-center justify-center overflow-hidden ${RESERVED_HEIGHT[slot]} ${className}`}
       data-ad-slot={slot}
+      // 'on' = the visitor's page was told to run this slot. Anything else and the slot is
+      // empty by policy, not by failure — which is the difference between a settings problem
+      // and an ad network that capped this visitor. Readable in DevTools without the console.
+      data-ad-state="on"
+      data-ad-chars={String(code.length)}
       aria-label="Advertisement"
       role="complementary"
     >
@@ -88,21 +94,39 @@ export default function AdSlot({ slot, className = '' }: Props) {
 }
 
 /**
- * Global ad script (popunder / interstitial networks). Mounted once per page
- * view; the module flag stops React StrictMode's double render from injecting
- * the same network script twice, which many networks treat as fraud. Preview
- * mode never injects — the popunder has no visual slot to outline.
+ * Which view the global script was last given. A module variable, not component state,
+ * because React StrictMode mounts every effect twice and an ad network that sees its script
+ * load twice in one page view treats that as fraud.
+ *
+ * It used to be a plain `true` once it had fired — and on a single-page app that meant the
+ * popunder ran on the visitor's first page and then never again for the rest of the visit,
+ * however many clips they opened. That is the "shows once and stops" behaviour the owner ran
+ * into: the ad was not being blocked, the site simply stopped asking. The rule now is one
+ * arm per **opened clip**, which is what a multi-page tube site was doing with a full
+ * reload per click. The network's own per-visitor cap still applies on top of this.
  */
-let injected = false
+let armedFor = ''
+
+/** The clip this path is showing, or '' when it is not a clip page. */
+function openedClip(pathname: string): string {
+  const match = /^\/(?:watch|v)\/([^/]+)/.exec(pathname)
+  return match ? match[1] : ''
+}
 
 export function GlobalAdScript() {
   const { ads } = useSiteSettings()
+  const location = useLocation()
   const code =
     !ads.preview && ads.enabled && ads.slotsOn.popunder ? String(ads.popunder || '').trim() : ''
+  const armKey = openedClip(location.pathname) || '__visit__'
 
   useEffect(() => {
-    if (!code || injected) return
-    injected = true
+    if (!code) return
+    // Same view (including StrictMode's second mount of it): never a second load.
+    if (armedFor === armKey) return
+    // Coming back off a clip to a listing is not a new content view — do not spend one.
+    if (armKey === '__visit__' && armedFor !== '' && armedFor !== '__visit__') return
+    armedFor = armKey
     const template = document.createElement('template')
     template.innerHTML = code
     const inert = Array.from(template.content.querySelectorAll('script'))
@@ -115,7 +139,7 @@ export function GlobalAdScript() {
       script.text = old.textContent || ''
       old.replaceWith(script)
     }
-  }, [code])
+  }, [code, armKey])
 
   return null
 }

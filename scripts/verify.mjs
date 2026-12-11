@@ -1878,6 +1878,28 @@ console.log('— ads: the route the site reads them from is readable by the site
     'the fix is a dashboard paste; the confirmation should not be a reload-and-hope')
 }
 
+console.log('— ads fire the same way on every page, not once per visit')
+{
+  const watch = await readFile(join(root, 'src/pages/WatchPage.tsx'), 'utf8')
+  const adSlot = await readFile(join(root, 'src/components/AdSlot.tsx'), 'utf8')
+  const admin = await readFile(join(root, 'src/pages/AdminPage.tsx'), 'utf8')
+  check('the video slot is mounted on the browsing watch page, not only the standalone one',
+    watch.includes('<AdSlot slot="video"') && watch.includes("import AdSlot from '../components/AdSlot'"),
+    'a slot that renders in one mode and never in the other reads as "my ads work sometimes"')
+  check('the global script arms per opened clip and refuses to arm when leaving one',
+    adSlot.includes('let armedFor =') && adSlot.includes('function openedClip(') &&
+      adSlot.includes("if (armKey === '__visit__' && armedFor !== ''") &&
+      adSlot.includes('}, [code, armKey])'),
+    'a once-per-document flag on an SPA means once per visit')
+  check('a rendered slot states its own decision in the DOM',
+    adSlot.includes('data-ad-state="on"') && adSlot.includes('data-ad-chars='),
+    'so the browser agent can answer "did the site ask for an ad here?" without the console')
+  check('the Ads tab shows what a visitor was told, per slot, and says there is no priority control',
+    admin.includes('What a visitor&rsquo;s page was actually told') &&
+      admin.includes('will render') && admin.includes('no priority setting'),
+    'the owner asked what priority was for; this site has none and now says so where they looked')
+}
+
 console.log('— summary')
 check(`all ${videos.length} video pages prerendered`, pages === videos.length, `${pages} page(s)`)
 console.log(failures ? `\n${failures} check(s) failed` : `\nall checks passed (${pages} video page(s))`)

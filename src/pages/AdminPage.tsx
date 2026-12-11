@@ -134,6 +134,9 @@ export default function AdminPage() {
   // turns "everything says on" into "nothing renders" — and only this page can see both
   // halves, because the dashboard itself talks to the admin route, which has always had CORS.
   const [publicRead, setPublicRead] = useState<SettingsProbe | null>(null)
+  // Narrowed once, so the slot chips below can read it inside their map callback.
+  const delivered = publicRead?.state === 'ok' ? publicRead.ads : null
+  const deliveredBuild = publicRead?.state === 'ok' ? publicRead.build : ''
 
   useEffect(() => {
     applyNeutralMeta()
@@ -792,8 +795,19 @@ export default function AdminPage() {
               </h2>
               <p className="mt-1 max-w-2xl text-[12.5px] leading-relaxed text-muted">
                 Paste each network's code into the slot where it should appear. It is injected exactly as
-                given, on every page, in both modes — popunders, native units, banners, iframes. Slots
-                reserve their height, so the page does not jump when an ad loads.
+                given, in both modes — popunders, native units, banners, iframes. Slots reserve their
+                height, so the page does not jump when an ad loads.
+              </p>
+              <p className="mt-1 max-w-2xl text-[12.5px] leading-relaxed text-muted">
+                <strong>There are three switches here and no others:</strong> Ads on/off (the whole site),
+                a per-slot enable (hide one network without touching the others) and Preview outlines
+                (dashed boxes where the slots sit, while <em>no</em> ad code runs). There is
+                <strong> no priority setting</strong> — this site never chooses between networks. Each
+                enabled slot simply runs the code you pasted into it and the network decides what to
+                send back. A “Priority” control is in your ad network's own zone or campaign screen, and
+                that same screen is where a <strong>per-visitor frequency cap</strong> lives: it is the
+                usual reason a popunder or social bar appears once and then stays silent until the
+                visitor's cookies are cleared. Nothing on this site limits how often an ad may show.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
@@ -900,6 +914,52 @@ export default function AdminPage() {
               </button>
             </div>
           )}
+          {delivered && (
+            <div className="mt-3 rounded-lg border border-line bg-surface px-3 py-2.5">
+              <p className="text-[12px] font-semibold text-ink">What a visitor&rsquo;s page was actually told</p>
+              <p className="mt-0.5 text-[11.5px] leading-relaxed text-muted">
+                Read back from the public route a visitor&rsquo;s browser uses
+                {deliveredBuild ? <> &middot; Worker build <Code>{deliveredBuild}</Code></> : null} &mdash;
+                not from what this tab has saved.{' '}
+                {delivered.enabled
+                  ? 'Ads are ON there.'
+                  : 'Ads are OFF there, so no slot renders and the popunder never loads.'}
+                {delivered.preview ? ' Preview outlines are ON: the site draws boxes and runs no ad code.' : ''}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {delivered.slots.map((slot) => (
+                  <span
+                    key={slot.name}
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                      !slot.chars
+                        ? 'bg-faint text-muted'
+                        : slot.on && delivered.enabled
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-amber-100 text-amber-700'
+                    }`}
+                  >
+                    {slot.name} &middot;{' '}
+                    {slot.chars ? `${slot.chars.toLocaleString()} chars` : 'empty'} &middot;{' '}
+                    {!slot.chars
+                      ? 'nothing pasted'
+                      : !slot.on
+                        ? 'slot hidden'
+                        : delivered.enabled
+                          ? 'will render'
+                          : 'code held, ads off'}
+                  </span>
+                ))}
+              </div>
+              <p className="mt-2 text-[11.5px] leading-relaxed text-muted">
+                A slot marked <strong>will render</strong> that shows nothing on a live page means the
+                site asked and the network answered with nothing &mdash; a per-visitor cap (their cookie,
+                cleared by “clear cache”), a blocked request (uBlock, Brave, DNS filter) or a zone that
+                needs traffic to fill. Compare in a private window before changing anything here. The
+                live DOM says the same thing: every rendered slot carries{' '}
+                <Code>data-ad-slot</Code> and <Code>data-ad-state="on"</Code>.
+              </p>
+            </div>
+          )}
           {settings?.ads.preview && (
             <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-[12px] leading-relaxed text-amber-700">
               <strong>Preview outlines are on.</strong> Open pages draw a dashed box wherever each slot
@@ -915,8 +975,8 @@ export default function AdminPage() {
                 ['native', 'Native / in-feed', 'Between sections at the end of the content column.'],
                 ['sidebar', 'Sidebar', 'In the left navigation, under the links.'],
                 ['footer', 'Footer', 'Above the footer, on every page.'],
-                ['video', 'Video page', 'Under the player on /v/<id>/ pages.'],
-                ['popunder', 'Popunder / interstitial', 'One global script. Fires once per page view.'],
+                ['video', 'Video page', 'Under the player on every opened clip, in both modes.'],
+                ['popunder', 'Popunder / interstitial', 'One global script. Fires on page load, and again each time a new clip is opened.'],
               ] as [AdSlotName, string, string][]
             ).map(([slot, label, hint]) => (
               <div key={slot}>
