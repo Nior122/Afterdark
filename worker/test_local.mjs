@@ -892,6 +892,24 @@ async function main() {
   const settings1 = await (await call(env, 'https://worker.test/api/settings')).json()
   check('mode switched to direct', settings1.mode === 'direct', JSON.stringify(settings1))
   check('settings is public (no auth)', (await call(env, 'https://worker.test/api/settings')).status === 200)
+
+  {
+    // The site lives on ANOTHER origin than this Worker and fetches this route on every
+    // page load. A 200 the browser is not allowed to read is, to the page, a failure:
+    // settings fall back to EMPTY_ADS, so no ad slot renders and no popunder injects,
+    // while the dashboard — reading /api/admin/settings, which does answer with CORS —
+    // keeps telling the owner their ads are on. This is the "my ads are not showing" bug.
+    const settingsRes = await call(env, 'https://worker.test/api/settings')
+    check('settings is readable cross-origin, which is what lets the site see its ads',
+      settingsRes.headers.get('Access-Control-Allow-Origin') === '*',
+      JSON.stringify(Object.fromEntries(settingsRes.headers)))
+    check('and it is never cacheable, so a switch lands on the next page load',
+      settingsRes.headers.get('Cache-Control') === 'no-store', String(settingsRes.headers.get('Cache-Control')))
+    const preflight = await call(env, 'https://worker.test/api/settings', { method: 'OPTIONS' })
+    check('the preflight answers with the same permission',
+      preflight.status === 204 && preflight.headers.get('Access-Control-Allow-Origin') === '*',
+      String(preflight.status))
+  }
   await webhook(env, callback(111, 'mode:public'))
   check('mode switched back', (await (await call(env, 'https://worker.test/api/settings')).json()).mode === 'public')
   sentMessages = []
@@ -2036,6 +2054,15 @@ async function main() {
     const tenSettings = spent()
     check('ten settings asks cost one fill, not ten fan-outs', tenSettings <= 6,
       JSON.stringify({ ops: tenSettings }))
+    // The memo path returns a Response built somewhere else in the file, so a header fix
+    // applied to only the cold path would pass a naive test and still break every
+    // repeat visitor in the container.
+    const memoSettings = await call(kenv, 'https://worker.test/api/settings')
+    check('a memoised settings answer is still readable cross-origin',
+      memoSettings.headers.get('X-Settings-Cache') === 'hit' &&
+        memoSettings.headers.get('Access-Control-Allow-Origin') === '*',
+      JSON.stringify({ cache: memoSettings.headers.get('X-Settings-Cache'),
+        acao: memoSettings.headers.get('Access-Control-Allow-Origin') }))
     zero()
     const moved = await (await kadmin('videos/bulk-patch', 'POST',
       JSON.stringify({ ids: [targetId, warm.videos[1].id], category: 'Homemade' }))).json()

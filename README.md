@@ -131,7 +131,11 @@ Owner-pasted ad code, switched on/off live — no rebuild, no redeploy:
 
 Paste each network's snippet in the dashboard's **Ads** tab, then switch ads on (there, or with
 `/ads on` in the bot). Code is injected verbatim and `<script>` tags are re-created so they
-execute — the standard way to run third-party tags. Each slot **reserves its height**, so ads
+execute — the standard way to run third-party tags. The slots are filled at runtime from the
+Worker's `GET /api/settings`, which the page fetches **cross-origin**: that route has to answer
+with `Access-Control-Allow-Origin`, or every slot on the site renders empty while the dashboard
+still reports them on (builds up to `2026-12-11.3` did exactly that; `2026-12-11.4` sends the
+header, and the Ads tab now says so in red when a browser cannot read the public route). Each slot **reserves its height**, so ads
 never shift the layout, and with ads off (the default) nothing at all is rendered. The dashboard
 stays ad-free so you always have a page that loads without third-party scripts. Ads are limited
 to 20 KB per slot and shown on video pages in both modes.

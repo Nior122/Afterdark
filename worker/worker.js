@@ -42,7 +42,9 @@
  *                                    add ?poster=1 for the largest one on record
  *                                    — what a chat preview card wants)
  *                                    external posters proxied for the same reason)
- *   GET  /api/settings             Runtime site config: mode, redirect, ads
+ *   GET  /api/settings             Runtime site config: mode, redirect, ads (cross-origin:
+ *                                the site fetches this from another host, so it must
+ *                                carry Access-Control-Allow-Origin)
  *   GET  /api/admin/views/daily    Daily view totals (Lagos-day buckets, 7-day history)
  *   /api/admin/*                   Dashboard API (Bearer ADMIN_TOKEN): videos incl.
  *                                  view counts, bulk delete/recategorise, drafts,
@@ -142,7 +144,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-11.3'
+const WORKER_BUILD = '2026-12-11.4'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -385,6 +387,23 @@ const PUBLIC_API_CORS = {
   'Access-Control-Max-Age': '86400',
   // A preflight is not the feed: never let a shared cache hold it as if it were content.
   'Cache-Control': 'no-store',
+}
+
+/**
+ * `GET /api/settings` is a browser fetch from the SITE's origin, so it needs the
+ * same cross-origin permission as the feed — and it had none. Without
+ * `Access-Control-Allow-Origin` the browser hands the page a rejected promise,
+ * `fetchSiteSettings()` falls back to EMPTY_ADS (`enabled: false`), and the site
+ * renders no ad slot and no popunder while the dashboard — which reads the
+ * `/api/admin/settings` route, that does answer with CORS — keeps showing the
+ * owner's saved code as "on". The symptom is exactly "my ads are not showing",
+ * and the feed keeps working because it was the one route that had the header.
+ */
+const SETTINGS_HEADERS = {
+  'Content-Type': 'application/json; charset=utf-8',
+  'Cache-Control': 'no-store',
+  Vary: 'Accept-Encoding',
+  'Access-Control-Allow-Origin': '*',
 }
 
 /**
@@ -1194,9 +1213,7 @@ async function handleSettings(env) {
   // mode switch or ad edit lands on the next request in this container and within the
   // window everywhere else. `no-store` stays: the browser must not cache it.
   if (memoMs > 0 && m.setBody && m.setGen === m.gen && Date.now() - m.setAt < memoMs) {
-    return new Response(m.setBody, {
-      headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', Vary: 'Accept-Encoding', 'X-Settings-Cache': 'hit' },
-    })
+    return new Response(m.setBody, { headers: { ...SETTINGS_HEADERS, 'X-Settings-Cache': 'hit' } })
   }
   const mode = await readMode(env)
   let updatedAt = null
@@ -1218,9 +1235,7 @@ async function handleSettings(env) {
   })
   // The site asks on every load; never let a switch (or an ad edit) sit in a
   // browser or CDN cache. `Vary` keeps shared caches honest.
-  const response = new Response(body, {
-    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', Vary: 'Accept-Encoding' },
-  })
+  const response = new Response(body, { headers: SETTINGS_HEADERS })
   if (memoMs > 0) {
     // The string that was already built: no re-reading the response body.
     m.setBody = body

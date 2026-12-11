@@ -191,6 +191,35 @@ export async function fetchSiteMode(): Promise<SiteMode | null> {
   return (await fetchSiteSettings())?.mode ?? null
 }
 
+/**
+ * Can a browser read this Worker's PUBLIC settings route?
+ *
+ * The site fetches `/api/settings` from another origin, so the answer only exists if the
+ * Worker sends `Access-Control-Allow-Origin` — and until build 2026-12-11.4 it did not.
+ * The dashboard could not tell: it reads `/api/admin/settings`, which always carried CORS,
+ * so the owner saw "Ads on · code saved" while every visitor's page rendered no slot at
+ * all. The dashboard is the one place with both halves of the comparison, so it asks here.
+ *
+ * Resolves when the public read works. Throws with the reason when it does not — a rejected
+ * fetch here means either the route has no CORS header or the Worker is an older build.
+ */
+export async function probePublicSettings(fetchImpl: typeof fetch = fetch): Promise<void> {
+  const base = FEED_BASE
+  if (!base) {
+    throw new Error('this build has no Worker URL, so the site reads no settings at all')
+  }
+  const response = await fetchImpl(`${base}/api/settings`, {
+    headers: { accept: 'application/json' },
+    cache: 'no-store',
+  })
+  if (!response.ok) throw new Error(`the Worker answered ${response.status} for /api/settings`)
+  const body = (await response.json()) as { mode?: unknown; ads?: unknown }
+  if (typeof body?.mode !== 'string') throw new Error('the settings answer carried no mode')
+  if (!body.ads || typeof body.ads !== 'object') {
+    throw new Error('the settings answer carried no ads — this Worker predates the ad slots')
+  }
+}
+
 interface SettingsValue {
   /** null while the first request is in flight. */
   mode: SiteMode | null
