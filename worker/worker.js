@@ -391,6 +391,7 @@ function feedMemo(env) {
       countFlag: null, countFlagAt: 0,
       setBody: '', setAt: 0, setGen: -1,
       healAt: 0, edgeKeys: new Set(),
+      site: null, siteAt: 0,
     }
     try {
       Object.defineProperty(env, '__memo', { value: m, writable: true, configurable: true })
@@ -1110,6 +1111,7 @@ const DEFAULT_MODE = 'public'
  * request carrying ADMIN_TOKEN can write it, and it is one KV key.
  */
 const SITE_KEY = 'cfg:site'
+const SITE_MEMO_MS = 60_000
 const SITE_HOST_RE = /^https:\/\/[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/
 
 function cleanSite(value) {
@@ -1121,19 +1123,31 @@ function cleanSite(value) {
 async function resolveSite(env) {
   const fromVar = cleanSite(env.SITE_URL)
   if (fromVar) return { site: fromVar, source: 'variable' }
+  // The stored origin is configuration: it changes when a person presses a button, not
+  // when traffic arrives. Reading it on every dashboard open would add a KV read per
+  // request to the one consumer this account is trying to stop billing itself, so the
+  // answer is held for a minute per instance. The write below clears it here at once, and
+  // a second instance catching up within SITE_MEMO_MS is not a correctness problem.
+  const m = feedMemo(env)
+  if (m.site && Date.now() - m.siteAt < SITE_MEMO_MS) return m.site
   let stored = ''
   try {
     stored = cleanSite(await env.VIDEOS.get(SITE_KEY))
   } catch {
     stored = ''
   }
-  return stored ? { site: stored, source: 'stored' } : { site: '', source: 'unset' }
+  const answer = stored ? { site: stored, source: 'stored' } : { site: '', source: 'unset' }
+  m.site = answer
+  m.siteAt = Date.now()
+  return answer
 }
 
 async function writeSite(env, url) {
   const site = cleanSite(url)
   if (!site) return { error: 'Send the site origin only, e.g. https://example.com — no path, no trailing slash.' }
   await env.VIDEOS.put(SITE_KEY, site)
+  const m = feedMemo(env)
+  m.site = null // this instance must not keep answering the old origin for a minute
   return { site, source: 'stored' }
 }
 

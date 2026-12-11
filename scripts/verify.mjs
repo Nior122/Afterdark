@@ -1006,11 +1006,12 @@ console.log('— the SEO surface is documented, not just shipped')
   // serves reveals the fact. The dashboard can register the origin it is served from, and
   // the variable always wins, because the variable is the owner's stated intent.
   check('the origin comes from config only, never from a request header',
-    /const fromVar = cleanSite\(env\.SITE_URL\)[\s\S]{0,200}cleanSite\(await env\.VIDEOS\.get\(SITE_KEY\)\)/.test(workerSource) &&
-      !/function resolveSite[\s\S]{0,500}request\.headers/.test(workerSource),
+    /const fromVar = cleanSite\(env\.SITE_URL\)[\s\S]{0,900}cleanSite\(await env\.VIDEOS\.get\(SITE_KEY\)\)/.test(workerSource) &&
+      !/function resolveSite[\s\S]{0,900}request\.headers/.test(workerSource),
     'a header-derived origin would let any pre-warm request park an attacker host in KV for the bot to link')
   check('the write is shape-checked before it is stored',
     /if \(!site\) return \{ error: 'Send the site origin only/.test(workerSource) &&
+      /m\.site = null/.test(workerSource) &&
       /SITE_HOST_RE\.test\(raw\)/.test(workerSource) &&
       /if \(result\.error\) return json\(\{ error: 'bad-url'/.test(workerSource),
     'this string ends up inside a link sent to the site owner, so http:// and /admin paths are refused')
