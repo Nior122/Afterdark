@@ -1,7 +1,6 @@
 import { CATEGORIES, type Video } from '../data/seed'
 import { asset } from './asset'
 import { channelForVideo } from './uploader'
-import { deriveViews } from './stats'
 import { formatViews, timeAgo } from './video'
 
 /**
@@ -129,15 +128,17 @@ export function mapFeedVideo(v: FeedVideo, thumbs: Set<string> | null = null): V
   // where the file lives — no 'Source: Telegram' text on viewer-facing pages.
   const description =
     v.description?.trim() || `${category} · ${duration}.`
-  // Real counted views once the video has any; until then the derived
-  // placeholder keeps a just-published video from showing "0 views".
+  // Only a REAL count is ever displayed. Build 2026-12-11.2 removed the derived
+  // placeholder (src/lib/stats.ts): a fabricated audience number on a public page is
+  // a claim the site cannot support, it is what made "0 views" look broken, and it is
+  // the wrong thing to have near Google's structured data. No count = no number shown.
   const counted = typeof v.views === 'number' && v.views > 0 ? v.views : null
   return {
     id: v.id,
     title: v.title?.trim() || 'Telegram video',
     thumbnail: thumbFor(v.id, v.thumbUrl, thumbs),
     duration,
-    views: counted !== null ? formatViews(counted) : deriveViews(v.id, v.createdAt),
+    views: counted !== null ? formatViews(counted) : '',
     publishedAt: v.createdAt ? timeAgo(v.createdAt) : 'Just now',
     addedAt: v.createdAt && Number.isFinite(v.createdAt) && Number.isFinite(new Date(v.createdAt).getTime())
       ? new Date(v.createdAt).toISOString()

@@ -113,8 +113,11 @@ export default function VideoCard({ video }: { video: FeedItem }) {
             )}
           </div>
 
+          {/* No count, no chip: an empty `views` means the Worker is not counting
+              (see lib/telegramFeed.ts). Nothing here fabricates a number. */}
           <p className="mt-0.5 whitespace-nowrap text-[13px] text-muted">
-            {video.views} · {video.publishedAt}
+            {video.views ? `${video.views} · ` : ''}
+            {video.publishedAt}
           </p>
         </div>
 

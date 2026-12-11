@@ -7,8 +7,10 @@ import {
   ExternalLink,
   Eye,
   Film,
+  Gauge,
   Globe,
   Layers,
+  Link,
   Loader2,
   LogOut,
   Megaphone,
@@ -35,6 +37,7 @@ import {
   type AdminVideo,
 } from '../lib/admin'
 import { captionHint, captionIssues, captionReason } from '../lib/captions'
+import { readFeedCacheMarkers, type FeedCacheProbe } from '../lib/feedcache'
 import { applyNeutralMeta } from '../lib/meta'
 import { adminPath, deployBase, videoPath, videoUrl } from '../lib/site'
 import {
@@ -117,6 +120,12 @@ export default function AdminPage() {
   const countingOff = useRef(false)
   // What the Worker instance has spent in KV. Free to read: counted in memory.
   const [kvStats, setKvStats] = useState<KvStats | null>(null)
+  // SITE_URL is a Worker variable, so a domain move can leave the bot unable to link
+  // to the site. The dashboard can fix that from where it is actually served.
+  const [siteKnown, setSiteKnown] = useState<{ site: string; source: 'variable' | 'stored' | 'unset' } | null>(null)
+  // The answer to "is the feed cache actually holding?" lives in two response headers, and
+  // the only place they can be read is a request from a browser that reached the Worker.
+  const [feedCache, setFeedCache] = useState<FeedCacheProbe | null>(null)
 
   useEffect(() => {
     applyNeutralMeta()
@@ -223,13 +232,14 @@ export default function AdminPage() {
   }, [])
 
   const loadAll = useCallback(async () => {
-    const [nextSettings, nextVideos, nextDrafts, nextDaily, nextKv] = await Promise.all([
+    const [nextSettings, nextVideos, nextDrafts, nextDaily, nextKv, nextSite] = await Promise.all([
       admin.settings(),
       admin.videos(),
       admin.drafts(),
       // A Worker predating the endpoint must never break the dashboard.
       admin.dailyViews().catch(() => null),
       admin.kvStats().catch(() => null),
+      admin.site().catch(() => null),
     ])
     setSettings(nextSettings)
     setDaily(nextDaily)
@@ -237,6 +247,7 @@ export default function AdminPage() {
     setViewsTotal(nextVideos.viewsTotal)
     setDrafts(nextDrafts.drafts)
     setKvStats(nextKv)
+    setSiteKnown(nextSite)
     setRedirectDraft(nextSettings.redirectUrl || '')
     setAdDraft((current) => (adsDirty ? current : { ...EMPTY_ADS, ...nextSettings.ads }))
   }, [adsDirty])
@@ -505,6 +516,30 @@ export default function AdminPage() {
 
       {error && <Notice tone="error">{error}</Notice>}
       {notice && <Notice tone="ok">{notice}</Notice>}
+
+      {/* The bot cannot link to the site until the Worker knows its origin, and a
+          domain move is exactly when that gets forgotten. Say so once, here. */}
+      <FeedCacheCard
+        probe={feedCache}
+        busy={busy === 'cacheprobe'}
+        onProbe={() =>
+          void run('cacheprobe', async () => {
+            setFeedCache(await readFeedCacheMarkers())
+          })
+        }
+      />
+
+      <SiteLinkCard
+        site={siteKnown}
+        busy={busy === 'site'}
+        onLink={() =>
+          void run('site', async () => {
+            const next = await admin.setSite(window.location.origin)
+            setSiteKnown({ site: next.site, source: 'stored' })
+            setNotice(`The bot will link to ${next.site} from now on.`)
+          })
+        }
+      />
 
       {/* Daily views — counts real (deduped) views and resets at 12:00 AM Lagos time. */}
       <DailyViewsCard
@@ -1961,6 +1996,120 @@ function formatCountdown(ms: number): string {
   const hours = Math.floor(totalMinutes / 60)
   const minutes = totalMinutes % 60
   return `${hours}h ${String(minutes).padStart(2, '0')}m`
+}
+
+/**
+ * SITE_URL as the Worker actually resolves it: the variable, what this dashboard stored,
+ * or nothing. Only rendered when there is something the owner can act on, because a
+ * correctly configured site should not be nagged at.
+ */
+function SiteLinkCard({
+  site,
+  busy = false,
+  onLink,
+}: {
+  site: { site: string; source: 'variable' | 'stored' | 'unset' } | null
+  busy?: boolean
+  onLink?: () => void
+}) {
+  if (!site) return null
+  const here = typeof window !== 'undefined' ? window.location.origin : ''
+  const mismatch = site.source !== 'unset' && !!site.site && !!here && site.site !== here
+  if (!mismatch && site.source !== 'unset') return null
+  return (
+    <section
+      className="mt-4 rounded-2xl border border-line bg-panel p-4"
+      data-site-link=""
+      data-site-source={site.source}
+    >
+      <p className="text-[13px] font-bold text-ink">
+        {site.source === 'unset'
+          ? 'The bot cannot link to your site yet'
+          : `The bot links to ${site.site}, not to ${here}`}
+      </p>
+      <p className="mt-1.5 text-[12.5px] leading-relaxed text-muted">
+        {site.source === 'unset'
+          ? 'SITE_URL is a Worker variable, so nothing about a domain move updates it on its own. Until the Worker knows this origin, the /admin link the bot sends the owner is plain text instead of a button.'
+          : 'SITE_URL is a Worker variable and the origin stored here is a fallback. Whichever of the two you fix, the bot messages change on the next one.'}
+      </p>
+      {onLink && (
+        <p className="mt-2.5">
+          <button
+            type="button"
+            onClick={onLink}
+            disabled={busy || !here}
+            data-site-link-button=""
+            className="flex h-8 items-center gap-1.5 rounded-full bg-raise px-3 text-[12px] font-semibold text-ink hover:bg-sunken disabled:opacity-50"
+          >
+            {busy ? <Loader2 size={13} className="animate-spin" /> : <Link size={13} />}
+            Link this domain{here ? ` (${here})` : ''}
+          </button>
+        </p>
+      )}
+    </section>
+  )
+}
+
+/**
+ * One click, two requests: a `?fresh=1` that fills the entry, then a plain one that either
+ * reads it back (`X-Edge-Cache: hit`) or does not (`miss`). Whether Cloudflare's edge cache
+ * holds anything on a `*.workers.dev` hostname is not knowable from this repository — it is
+ * knowable from here, and the difference decides whether the 60 s freshness is being paid
+ * for by KV reads or by nothing at all.
+ */
+function FeedCacheCard({
+  probe,
+  busy = false,
+  onProbe,
+}: {
+  probe: FeedCacheProbe | null
+  busy?: boolean
+  onProbe?: () => void
+}) {
+  const verdict = probe
+    ? probe.edge === 'hit'
+      ? 'The edge cache is holding: a cold instance read the entry back instead of the catalogue.'
+      : probe.edge === 'off'
+        ? 'Edge caching is switched off on the Worker (FEED_EDGE_CACHE=off), so every cold instance reads the catalogue once per 60 s window.'
+        : probe.edge === 'unavailable'
+          ? 'This runtime did not give the Worker a cache to use, so only the per-instance memo is in play.'
+          : `The edge entry did not come back on the second request. Nothing is broken — the per-instance memo ` +
+            `still answers ${probe.feed || 'nothing'} — but on this hostname the cold-instance saving is not being made.`
+    : ''
+  return (
+    <section className="mt-4 rounded-2xl border border-line bg-panel p-4" data-feed-cache="" data-edge-cache={probe?.edge || 'unchecked'}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-[13px] font-bold text-ink">Feed cache</p>
+        <button
+          type="button"
+          onClick={onProbe}
+          disabled={busy}
+          data-feed-cache-probe=""
+          className="flex h-8 items-center gap-1.5 rounded-full bg-raise px-3 text-[12px] font-semibold text-ink hover:bg-sunken disabled:opacity-50"
+        >
+          {busy ? <Loader2 size={13} className="animate-spin" /> : <Gauge size={13} />}
+          Check the cache
+        </button>
+      </div>
+      {probe ? (
+        <>
+          <p className="mt-1.5 text-[12.5px] leading-relaxed text-muted" data-feed-cache-verdict="">
+            {verdict}
+          </p>
+          <p className="mt-1.5 text-[11.5px] text-faint" data-feed-cache-markers="">
+            instance {probe.feed || '?'} · edge {probe.edge || '?'} · {probe.cacheControl || 'no cache-control'}
+            {probe.videos ? ` · ${probe.videos.toLocaleString()} clips` : ''}
+          </p>
+        </>
+      ) : (
+        <p className="mt-1.5 text-[12.5px] leading-relaxed text-muted">
+          Not measured yet. The Worker answers every feed request with two headers that say which cache
+          served it; this sends one bypassing request and one normal one and reads them back. Costs two
+          feed requests, nothing in KV.
+        </p>
+      )}
+    </section>
+  )
 }
 
 function DailyViewsCard({

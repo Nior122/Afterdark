@@ -58,9 +58,13 @@
  *   Var     ALLOWED_USER_IDS      comma-separated Telegram user IDs allowed to
  *                                 publish. If unset, the first person to send
  *                                 /start becomes the owner (stored in KV).
- *   Var     SITE_URL              your site's origin (e.g. https://rawclips.
- *                                 pages.dev) — /admin turns it into a link to
- *                                 the dashboard.
+ *   Var     SITE_URL              your site's origin (e.g. https://amateurbae.com).
+ *                                 /admin turns it into a link to the dashboard and
+ *                                 /health prints it, so a domain move can be checked
+ *                                 from outside (scripts/check-domain.mjs --worker).
+ *                                 Optional: the dashboard can store the origin it is
+ *                                 served from instead (KV key cfg:site, via
+ *                                 POST /api/admin/site); this variable always wins.
  *   Var     FEED_MEMO_MS          KV-read memo window for the public feed and
  *                                 proxied media, in ms (default 60000; 0 turns
  *                                 it off). Publishes, deletes and re-paste
@@ -128,7 +132,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-11.1'
+const WORKER_BUILD = '2026-12-11.2'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -289,10 +293,15 @@ async function routeRequest(request, env, ctx, url, pathname) {
       // it only ever shows up inside a bot reply. Print it here and `curl
       // https://<worker>/health` settles it (scripts/check-domain.mjs --worker
       // does exactly that and compares the hostname against the site it checked).
-      const site = String(env.SITE_URL || '').trim().replace(/\/+$/, '')
+      const located = await resolveSite(env)
+      const site = located.site
+        ? `${located.site} (${located.source})`
+        : 'unset — set the SITE_URL variable on the Worker, or sign in to /admin/ and press ' +
+          '"Link this domain" (that stores the origin the dashboard is served from). Until ' +
+          'then the bot cannot turn /admin into a clickable link.'
       return new Response(
-        `AfterDark Telegram bot worker: ok · build ${WORKER_BUILD} · site ${site || 'unset'}`,
-        { headers: { 'Content-Type': 'text/plain; charset=utf-8' } },
+        `AfterDark Telegram bot worker: ok · build ${WORKER_BUILD} · site ${site}`,
+        { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } },
       )
     }
 
@@ -308,7 +317,7 @@ async function routeRequest(request, env, ctx, url, pathname) {
     // body to /view, which browsers preflight when the origins differ).
     // /api/admin answers its own preflight — it needs `authorization` allowed.
     if (pathname.startsWith('/api/') && !pathname.startsWith('/api/admin') && method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: PUBLIC_API_CORS })
+      return new Response(null, { status: 204, headers: { ...PUBLIC_API_CORS, 'Cache-Control': 'no-store' } })
     }
 
     // Public view counter: POST /api/videos/:id/view { session } — deduped per
@@ -336,17 +345,24 @@ async function routeRequest(request, env, ctx, url, pathname) {
         : handleMedia(env, id, 'thumb', request)
     }
 
-    return new Response('Not found', { status: 404 })
+    return new Response('Not found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
 }
 
 /* ------------------------------ public feed ------------------------------ */
 
 /** CORS for the unauthenticated public /api/ endpoints (feed, view POSTs). */
+// Which response headers a browser may read from another origin. Six are safelisted and
+// the cache markers are not among them, so without this line the dashboard's own cache
+// probe (the dashboard's Feed cache card) can see the body and nothing else.
+const FEED_EXPOSED_HEADERS = 'Cache-Control, Content-Type, X-Feed-Cache, X-Edge-Cache'
+
 const PUBLIC_API_CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'content-type',
   'Access-Control-Max-Age': '86400',
+  // A preflight is not the feed: never let a shared cache hold it as if it were content.
+  'Cache-Control': 'no-store',
 }
 
 /**
@@ -766,6 +782,7 @@ async function handleFeed(env, origin, request, ctx) {
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers': FEED_EXPOSED_HEADERS,
         'Cache-Control': 'public, max-age=60',
         'X-Feed-Cache': 'hit',
       },
@@ -773,23 +790,44 @@ async function handleFeed(env, origin, request, ctx) {
   }
   // Second layer: Cloudflare's edge cache, so a cold Worker instance does not have
   // to read the catalogue just because it is a different container than the last one.
-  // Three properties of `caches.default` decide the design (checked against
-  // developers.cloudflare.com/workers/runtime-apis/cache on 2026-12-11):
-  //   * it is PER DATA CENTRE, and `delete()` only purges the data centre running the
-  //     Worker, so the TTL is the real freshness bound and the delete is a bonus;
-  //   * it is a NO-OP on `*.workers.dev` and in the dashboard editor/Playground: it
-  //     only works when the Worker is reached through a custom hostname/route (which
-  //     api.<your-domain> is). So this can never be the only cache 'L1' is here for;
-  //   * `put` counts against the 50 subrequests/request limit on the free plan, so it
-  //     happens once, through ctx.waitUntil, never in the response's critical path.
+  // What decides the design are four lines from the docs (workers/runtime-apis/cache,
+  // workers/reference/how-the-cache-works and workers/platform/limits, read 2026-12-11):
+  //   * the Cache API "only operates on the cache in the data center handling the
+  //     current request" and its contents "do not replicate outside of the originating
+  //     data center", plus cache.delete() "are only purged locally to the data center
+  //     the Worker runtime was executed". So the TTL is the real freshness bound and the
+  //     purge is a bonus, and this is NOT Tiered Cache: it never shares upward.
+  //   * the same docs list as non-functional only "the Cloudflare Workers dashboard
+  //     editor and Playground previews". They do not promise, and do not deny, anything
+  //     about a deployed `*.workers.dev` hostname. Whether this layer holds on
+  //     afterdark-bot.nior666.workers.dev is therefore a MEASUREMENT, not a fact this
+  //     file can assert; `X-Edge-Cache` below is the instrument, and a request must send
+  //     a descriptive User-Agent because every workers.dev hostname runs Browser
+  //     Integrity Check, which answers default library agents with error 1010 before the
+  //     Worker ever runs. That is the trap that makes an automated check report a cache
+  //     that never existed, in either direction.
+  //   * an expired entry is not served stale while you revalidate: cache.match() returns
+  //     undefined and the underlying 504 shows up only in Cloudflare logs. There is no
+  //     serve-stale knob here, so the TTL you set is the latency of a publish.
+  //   * every put()/match()/delete() counts against the 50 subrequests per invocation on
+  //     the Workers Free plan (Cache API calls "share the same quota as subrequests"), and
+  //     the free CPU budget is 10 ms per invocation, which a 1–2 MB JSON.parse would eat
+  //     on its own. Hence: one match, one put, off the critical path through
+  //     ctx.waitUntil, and a hit returns the stored bytes without parsing them.
   const edgeKey = feedEdgeKey(env, origin)
   let edge = null
+  // What the edge layer did, said out loud, because "did the cache work?" is otherwise a
+  // guess: hit, miss (read the catalogue and filled it), bypass (?fresh=1), off
+  // (FEED_EDGE_CACHE=off) or unavailable (no Cache API here, or match() threw).
+  let edgeMark = edgeKey
+    ? (fresh ? 'bypass' : 'miss')
+    : String(env.FEED_EDGE_CACHE || '').toLowerCase() === 'off' ? 'off' : 'unavailable'
   if (edgeKey && !fresh) {
     // ?fresh=1 skips the READ (and still refreshes the entry below): the point of the
     // flag is to see the Worker do the work, not to serve it a different answer.
     try {
       edge = await caches.default.match(edgeKey)
-    } catch { edge = null } // a cache that will not answer is a miss, not an error
+    } catch { edge = null; edgeMark = 'unavailable' } // a cache that will not answer is a miss, not an error
   }
   if (edge) return edgePreflight(edge, 'hit')
 
@@ -860,8 +898,10 @@ async function handleFeed(env, origin, request, ctx) {
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': '*',
+      'Access-Control-Expose-Headers': FEED_EXPOSED_HEADERS,
       'Cache-Control': `public, max-age=${feedEdgeTtl(env)}`,
       'X-Feed-Cache': m.ttl > 0 && !fresh ? 'miss' : 'off',
+      'X-Edge-Cache': edgeMark,
     },
   })
   if (edgeKey) {
@@ -1052,6 +1092,50 @@ async function handleView(env, id, request) {
 /** `public` = normal tube catalogue; `direct` = link-only pages, sitemap discovery. */
 const MODES = ['public', 'direct']
 const DEFAULT_MODE = 'public'
+
+/**
+ * Where the website lives.
+ *
+ * Two sources, in this order:
+ *   1. the `SITE_URL` Worker VARIABLE — explicit, yours, and it always wins;
+ *   2. `cfg:site`, the origin the dashboard last registered for itself.
+ *
+ * Why (2) exists: that variable is unset on real deployments, and it is the one thing a
+ * domain move breaks silently — `/health` then prints `site unset`, and `/admin` in the
+ * bot degrades into prose instead of a clickable link. Rather than asking you to remember
+ * a field in the Cloudflare dashboard, the authenticated dashboard can record the origin
+ * it is being served from. It is NEVER inferred from a public request header:
+ * `Origin`/`Referer` arrive from anyone, and letting one decide the URL an owner clicks in
+ * a bot message is how the reply would start pointing at somebody else's domain. Only a
+ * request carrying ADMIN_TOKEN can write it, and it is one KV key.
+ */
+const SITE_KEY = 'cfg:site'
+const SITE_HOST_RE = /^https:\/\/[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/
+
+function cleanSite(value) {
+  const raw = String(value || '').trim().replace(/\/+$/, '')
+  if (!raw || raw.length > 200) return ''
+  return SITE_HOST_RE.test(raw) ? raw : ''
+}
+
+async function resolveSite(env) {
+  const fromVar = cleanSite(env.SITE_URL)
+  if (fromVar) return { site: fromVar, source: 'variable' }
+  let stored = ''
+  try {
+    stored = cleanSite(await env.VIDEOS.get(SITE_KEY))
+  } catch {
+    stored = ''
+  }
+  return stored ? { site: stored, source: 'stored' } : { site: '', source: 'unset' }
+}
+
+async function writeSite(env, url) {
+  const site = cleanSite(url)
+  if (!site) return { error: 'Send the site origin only, e.g. https://example.com — no path, no trailing slash.' }
+  await env.VIDEOS.put(SITE_KEY, site)
+  return { site, source: 'stored' }
+}
 
 async function readMode(env) {
   try {
@@ -1472,10 +1556,16 @@ async function drainQueuedRebuild(env) {
 }
 
 async function handleAdmin(request, env, url) {
+  // Everything below answers through json(), which already sends
+  // `Cache-Control: no-store`; saying it on the preflight too matters because Workers
+  // Cache (and every shared cache in front of this Worker) decides by response headers,
+  // and a response with NO Cache-Control gets heuristic freshness. Private has to be
+  // stated, never assumed.
   const cors = {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Headers': 'authorization, content-type',
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+    'Cache-Control': 'no-store',
   }
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors })
 
@@ -1558,6 +1648,16 @@ async function handleAdmin(request, env, url) {
   // self-expiring seven-day history behind the dashboard's 'Views today' card.
   if (path === 'views/daily' && method === 'GET') {
     return json(await dailyViewsSnapshot(env), 200, cors)
+  }
+
+  // --- where the site lives --------------------------------------------------
+  if (path === 'site' && method === 'GET') {
+    return json(await resolveSite(env), 200, cors)
+  }
+  if (path === 'site' && method === 'POST') {
+    const result = await writeSite(env, body.url)
+    if (result.error) return json({ error: 'bad-url', message: result.error }, 400, cors)
+    return json({ ok: true, ...result }, 200, cors)
   }
 
   // --- KV ledger -----------------------------------------------------------
@@ -1897,7 +1997,7 @@ function posterRequested(request) {
 
 async function handleMedia(env, id, kind, request) {
   const video = await readVideoMemo(env, id)
-  if (!video) return new Response('Not found', { status: 404 })
+  if (!video) return new Response('Not found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
   const fileId = kind === 'video' ? video.fileId : video.thumbFileId
   if (!fileId) {
     // Link records: stream their external file/poster through us instead.
@@ -2061,17 +2161,19 @@ async function telegramFilePath(env, fileId) {
 async function handleWebhook(request, env, ctx) {
   const secret = request.headers.get('x-telegram-bot-api-secret-token')
   if (!env.WEBHOOK_SECRET || secret !== env.WEBHOOK_SECRET) {
-    return new Response('Unauthorized', { status: 401 })
+    return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } })
   }
   let update
   try {
     update = await request.json()
   } catch {
-    return new Response('Bad request', { status: 400 })
+    return new Response('Bad request', { status: 400, headers: { 'Cache-Control': 'no-store' } })
   }
   // Process without blocking Telegram's delivery acknowledgement.
   ctx.waitUntil(processUpdate(update, env).catch(() => {}))
-  return new Response('ok')
+  // Telegram is a POST, so no shared cache will hold this; saying it keeps the
+  // invariant 'nothing unlabelled leaves this Worker' true for every route.
+  return new Response('ok', { headers: { 'Cache-Control': 'no-store' } })
 }
 
 async function processUpdate(update, env) {
@@ -2264,7 +2366,7 @@ async function processMessage(msg, env) {
     }
     if (command === '/admin') {
       if (!owner.isOwner) return deny(env, chatId, userId)
-      const site = String(env.SITE_URL || '').trim().replace(/\/+$/, '')
+      const { site } = await resolveSite(env)
       return send(env, chatId,
         site
           ? `🖥 The full dashboard lives on the site itself:\n${site}/admin\n` +

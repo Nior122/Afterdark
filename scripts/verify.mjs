@@ -994,9 +994,44 @@ console.log('— the SEO surface is documented, not just shipped')
   const svg = readFileSync(join(root, 'scripts', 'og-cover.svg'), 'utf8')
   const workerSource = readFileSync(join(root, 'worker', 'worker.js'), 'utf8')
   check('the Worker makes its own SITE_URL readable from outside (it is otherwise invisible)',
-    /· site \$\{site \|\| 'unset'\}/.test(workerSource) && /\/health/.test(workerSource) &&
-      /const site = String\(env\.SITE_URL \|\| ''\)/.test(workerSource),
+    /· site \$\{site\}/.test(workerSource) && /\/health/.test(workerSource) &&
+      /const located = await resolveSite\(env\)/.test(workerSource),
     'a domain move leaves the bot linking the old host in silence unless /health reports it')
+  // ...and it says which knob set it. "SITE_URL is empty" and "the site moved and the
+  // variable still names the old host" look identical from a link alone.
+  check('and /health names where the origin came from, plus what to do when there is none',
+    /\(\$\{located\.source\}\)/.test(workerSource) && /unset \u2014 set the SITE_URL variable/.test(workerSource),
+    'the answer to a broken bot link has to be readable from a curl, not from the dashboard')
+  // SITE_URL is a Worker variable: a domain move does not update it, and nothing the site
+  // serves reveals the fact. The dashboard can register the origin it is served from, and
+  // the variable always wins, because the variable is the owner's stated intent.
+  check('the origin comes from config only, never from a request header',
+    /const fromVar = cleanSite\(env\.SITE_URL\)[\s\S]{0,200}cleanSite\(await env\.VIDEOS\.get\(SITE_KEY\)\)/.test(workerSource) &&
+      !/function resolveSite[\s\S]{0,500}request\.headers/.test(workerSource),
+    'a header-derived origin would let any pre-warm request park an attacker host in KV for the bot to link')
+  check('the write is shape-checked before it is stored',
+    /if \(!site\) return \{ error: 'Send the site origin only/.test(workerSource) &&
+      /SITE_HOST_RE\.test\(raw\)/.test(workerSource) &&
+      /if \(result\.error\) return json\(\{ error: 'bad-url'/.test(workerSource),
+    'this string ends up inside a link sent to the site owner, so http:// and /admin paths are refused')
+  check('the dashboard has a button for it, and the route is behind the admin token',
+    /sub \?\: ''|path === 'site' && method === 'POST'/.test(workerSource) &&
+      /writeSite\(env, body\.url\)/.test(workerSource) &&
+      /admin\.setSite\(window\.location\.origin\)/.test(readFileSync(join(root, 'src', 'pages', 'AdminPage.tsx'), 'utf8')),
+    'otherwise "set SITE_URL" stays an instruction only the Cloudflare UI can carry out')
+  // Workers Cache routes on response headers alone: a response with NO Cache-Control gets
+  // heuristic freshness. json() already refused caching, so the gaps were the plain-text
+  // answers: the preflight, the 404s, the webhook reply.
+  check('every answer that is not the feed is labelled non-cacheable',
+    /'Cache-Control': 'no-store',\n  \}/.test(workerSource) &&
+      /return new Response\('Not found', \{ status: 404, headers: \{ 'Cache-Control': 'no-store' \} \}\)/.test(workerSource) &&
+      /return new Response\('ok', \{ headers: \{ 'Cache-Control': 'no-store' \} \}\)/.test(workerSource) &&
+      (workerSource.match(/'Cache-Control': 'no-store'/g) || []).length >= 12,
+    'an unlabelled response is the one a shared cache is allowed to guess about')
+  check('while the public feed keeps declaring its 60 seconds',
+    /`public, max-age=\$\{feedEdgeTtl\(env\)\}`/.test(workerSource) &&
+      /const n = Number\(env\.FEED_EDGE_TTL_SEC\)/.test(workerSource),
+    'the freshness promise is the only reason that route may be cached at all')
   check('the live checker reads that line and compares it to the host under test',
     /--worker/.test(checker) && /the deployed Worker is the code in this repo/.test(checker) &&
       /names the hostname under test/.test(checker),
@@ -1635,6 +1670,95 @@ console.log('\u2014 index repair: one 1,000-key KV page may not decide what is d
   check('MAX_INDEX (the served window) is documented and commented',
     /`MAX_INDEX = 5000`/.test(readme) && /const MAX_INDEX = 5000/.test(worker),
     '"and the rest are gone" is often this cap, not a bug — it has to be findable')
+}
+
+console.log('— the two headers that answer "is it caching?"')
+{
+  // The Cloudflare docs can say what the Cache API is; only a request to the running Worker
+  // can say whether an entry came back. So the Worker labels its own answers, and the
+  // dashboard can read them — otherwise the question needs a terminal and a token.
+  const workerSrc = readFileSync(join(root, 'worker', 'worker.js'), 'utf8')
+  const exposed = (workerSrc.match(/'Access-Control-Expose-Headers': FEED_EXPOSED_HEADERS/g) || []).length
+  check('the feed names its cache markers, on both the memo path and the working path',
+    /const FEED_EXPOSED_HEADERS = 'Cache-Control, Content-Type, X-Feed-Cache, X-Edge-Cache'/.test(workerSrc) &&
+      exposed === 2,
+    `${exposed} of 2 feed responses expose the markers`)
+  check('and every origin answer states which edge case it was',
+    /'X-Edge-Cache': edgeMark/.test(workerSrc) &&
+      /edgeKey[\s\S]{0,140}bypass[\s\S]{0,140}'off'[\s\S]{0,60}unavailable/.test(workerSrc.replace(/\n\s*/g, ' ')) &&
+      /edgeMark = 'unavailable'/.test(workerSrc),
+    'hit, miss, bypass, off and unavailable have to be distinguishable or the gauge is decoration')
+  const probe = readFileSync(join(root, 'src', 'lib', 'feedcache.ts'), 'utf8')
+  check('the dashboard can take that measurement itself, bypass then look',
+    /api\/videos\?fresh=1/.test(probe) && /x-edge-cache/i.test(probe) &&
+      !/admin|token|authorization/i.test(probe),
+    'two public GETs, no token, no KV — and never a request that could be mistaken for a control')
+  check('and it says what a permanent miss means instead of hiding the answer',
+    /cold-instance saving is not being made/.test(readFileSync(join(root, 'src', 'pages', 'AdminPage.tsx'), 'utf8')),
+    'the honest reading of "the edge cache does not hold on this hostname" is a note, not an error')
+  const walkthroughSrc = readFileSync(join(root, 'docs', 'cloudflare-setup-walkthrough.md'), 'utf8')
+  check('the walkthrough says to send a User-Agent, because workers.dev runs Browser Integrity Check',
+    /Send a \`User-Agent\`/.test(walkthroughSrc) && /error \`1010\`/.test(walkthroughSrc) &&
+      /do not read \`cf-cache-status\`|Do not read \`cf-cache-status\`/.test(walkthroughSrc),
+    'a loop of 1010s from a default library agent looks exactly like a cache that never fills')
+}
+
+console.log('— no invented audience numbers on the public site')
+{
+  // The catalogue is scraped from Telegram, which does not expose view counts. For a while
+  // the site filled that gap with deriveViews(): a hash of the video id, dressed up as an
+  // audience size, ramped up over two days. It made the site look populated, and it was not
+  // true. The rule now is that an unmeasured clip shows no number anywhere.
+  const feedClient = readFileSync(join(root, 'src', 'lib', 'telegramFeed.ts'), 'utf8')
+  const workerSrc = readFileSync(join(root, 'worker', 'worker.js'), 'utf8')
+  check('the placeholder generator is gone and cannot come back quietly',
+    !existsSync(join(root, 'src', 'lib', 'stats.ts')) && !/deriveViews/.test(workerSrc) &&
+      !/deriveViews/.test(feedClient),
+    'src/lib/stats.ts turned an id into "42.1K views" on every card, row, short and share card')
+  check('the feed and a manual add leave the count empty instead of guessing',
+    /views: counted !== null \? formatViews\(counted\) : ''/.test(feedClient) &&
+      /views: ''/.test(readFileSync(join(root, 'src', 'lib', 'store.tsx'), 'utf8')),
+    'an empty string means nobody measured it, and the cards know to print nothing at all')
+  for (const file of ['VideoCard.tsx', 'ShortsGrid.tsx', 'VideoRow.tsx']) {
+    const card = readFileSync(join(root, 'src', 'components', file), 'utf8')
+    // A conditional render is the whole fix: the guard has to wrap BOTH the number and the
+    // separator that used to sit next to it, so the branch itself must name video.views.
+    const guarded = card.match(/video\.views [?&][\s\S]{0,260}?:\s*(?:null|'')/)
+    check(file + ' renders a count only inside a conditional',
+      Boolean(guarded) && /video\.views/.test(guarded[0]) && !/video\.views \?\s*null/.test(card),
+      'a bare {video.views} is what left an empty chip and a dangling separator on screen')
+  }
+  const trending = readFileSync(join(root, 'src', 'pages', 'TrendingPage.tsx'), 'utf8')
+  const explore = readFileSync(join(root, 'src', 'pages', 'ExplorePage.tsx'), 'utf8')
+  check('Trending ranks counted clips first, falls back to newest, and renames itself',
+    /viewsRank\(b\.views\) - viewsRank\(a\.views\) \|\| recencyKey\(b\) - recencyKey\(a\)/.test(trending) &&
+      /most measured views/.test(trending) && /view counting is off/.test(trending),
+    'with no counts anywhere a page headlined "Trending" would be a second lie')
+  check('the same fallback ranks Explore',
+    /viewsRank\(b\.views\) - viewsRank\(a\.views\) \|\| recencyKey\(b\) - recencyKey\(a\)/.test(explore) &&
+      /anyCounts \? 'Most viewed' : 'Recently added'/.test(explore),
+    'both list pages used to be ordered by the invented numbers')
+  const seeded = readFileSync(join(root, 'src', 'data', 'seed.ts'), 'utf8')
+  const fakeCounts = (seeded.match(/views: '[^']*'/g) || []).filter(
+    (entry) => entry !== "views: ''" && entry !== "views: '0 views'",
+  )
+  check('the seeded catalogue carries no fabricated counts either',
+    fakeCounts.length === 0, fakeCounts.slice(0, 4).join(', ') || 'all empty')
+  // The boundary, written down: the channel layer is decorative fiction, and its follower
+  // counts are generated the way deriveViews used to be. That is a separate call for the
+  // owner — it would take the verified ticks and the channel pages with it — so this pins
+  // that the practice stops at the personas and never reaches a real clip.
+  check('the generated subscriber counts belong to the invented roster and never to a clip',
+    /function fakeAudience\(id: string\)/.test(seeded) &&
+      (seeded.match(/fakeAudience\(/g) || []).length === 2 &&
+      !/fakeAudience|subscribers/.test(feedClient),
+    'a persona is set dressing the owner can delete; an audience number on a real clip is a claim')
+
+  const videoLib = readFileSync(join(root, 'src', 'lib', 'video.ts'), 'utf8')
+  check('the two helpers that replaced it rank instead of displaying',
+    /export function viewsRank\(views\?: string\): number/.test(videoLib) &&
+      /export function recencyKey\(video: \{ addedAt/.test(videoLib),
+    'ordering needs a number; showing one to a visitor is the part that had to stop')
 }
 
 console.log('— deploy stamp (the Worker is pasted into a dashboard, so it needs a marker)')

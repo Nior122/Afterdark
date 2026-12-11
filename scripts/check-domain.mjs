@@ -438,6 +438,9 @@ if (workerUrl) {
   if (check('the Worker answers /health', health.ok && health.status === 200, health.ok ? String(health.status) : health.error)) {
     const stamp = first(health.body, /build (\d{4}-\d{2}-\d{2}\.\d+)/)
     const siteVar = first(health.body, /· site (\S+)/)
+    // '(variable)' or '(stored)' after the origin tells you which knob to turn: the
+    // dashboard's own button, or the environment in Cloudflare.
+    const siteFrom = first(health.body, /· site \S+ \((variable|stored)\)/) || ''
     let repoStamp = ''
     try {
       repoStamp = (readFileSync(new URL('../worker/worker.js', import.meta.url), 'utf8').match(/WORKER_BUILD = '([^']+)'/) || [])[1] || ''
@@ -450,6 +453,9 @@ if (workerUrl) {
     check('SITE_URL is set on the Worker', Boolean(siteVar) && siteVar !== 'unset',
       siteVar || 'no `· site` field — this Worker predates that report, so update it')
     if (siteVar && siteVar !== 'unset') {
+      if (siteVar === 'unset') {
+        note('Worker SITE_URL', 'unset — the bot sends the admin link as plain text. Press "Link this\n  domain" in /admin/, or set the variable; /health says which of the two it used.')
+      }
       let workerHost = ''
       try { workerHost = new URL(siteVar).hostname } catch { workerHost = '' }
       // A local `dist/` build is legitimately paired with the production Worker,
@@ -458,7 +464,7 @@ if (workerUrl) {
         note('Worker SITE_URL vs this local target', `the Worker links ${workerHost} (checking a local build, so that is expected)`)
       } else {
         check('and it names the hostname under test, not a stale one', workerHost === origin.hostname,
-          `the Worker links ${workerHost || siteVar}, this check is about ${origin.hostname}`)
+          `the Worker links ${workerHost || siteVar}${siteFrom ? ` (from its ${siteFrom} config)` : ''}, this check is about ${origin.hostname}`)
       }
     } else {
       note('the Worker has no SITE_URL', 'the bot cannot link to the site: set SITE_URL = ' + `${origin.protocol}//${origin.hostname} under Workers → Settings → Variables, then Deploy`)

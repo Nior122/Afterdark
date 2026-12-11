@@ -240,6 +240,16 @@ Turn it on when you actually want the numbers, either way:
 - **dashboard → the *Views today* card → "Turn view counting on"** (stored at `cfg:views`);
 - **Worker variable `COUNT_VIEWS=on`** — wins over the stored switch.
 
+Two more switches live in the same places, and both exist because the free plan is the boundary:
+
+- **dashboard → *Link this domain*** (KV key `cfg:site`): records the origin the bot should link to, so a
+  domain move stops being a silent breakage. The `SITE_URL` variable always overrides it, and `/health`
+  prints which one is in use;
+- **dashboard → *Feed cache* → "Check the cache"**: two public feed requests (one `?fresh=1`, one normal) and it
+  reads back `X-Feed-Cache` / `X-Edge-Cache`. Whether Cloudflare's edge cache holds on a `*.workers.dev`
+  hostname is not knowable from this repository; this is where it is known. No token, no KV beyond what the
+  request would have cost anyway.
+
 With counting on, the machinery is the original one: every video page (`/v/<id>/` in both modes,
 and the catalogue's `/watch/:id`) posts once per load with a random browser-session id
 (sessionStorage, nothing identifying), the Worker dedupes per video per session with a 24 h marker
@@ -247,13 +257,18 @@ and the catalogue's `/watch/:id`) posts once per load with a random browser-sess
 daily buckets (`vday:<lagos-date>`, 7-day self-expiring) drive the card. The Videos tab sorts by
 views/newest/title and totals them (`viewsTotal`); deleting a video clears its counter.
 
-With counting off, every card still shows a view count: the per-clip placeholder the pages have
-always derived (`deriveViews` in `src/lib/telegramFeed.ts`, used whenever the feed's `views` is 0),
-and that is now the only thing the public feed can show: since `2026-12-11.1` `handleFeed` reads no
-`views:*` key at all, **even with counting on** (it was one KV read per clip per un-memoized request
-DASH 5,002 reads at a full window). Real counts stay where they are useful: the counters keep being
-written, `/api/admin/videos` still reports them, and `viewsTotal` still totals them.
-and the dashboard says *View counting is off* rather than showing a zero that looks like a bad day.
+With counting off, a clip that was never counted shows **no number at all** ' cards, shorts,
+rows, the watch page and search results all drop the chip, and Trending/Explore fall back to
+newest-first and say so in their own subtitle. Until `2026-12-11.2` that gap was filled by
+`deriveViews()` in `src/lib/stats.ts`: a hash of the video id, turned into an audience size
+between 100 and ~100K and ramped up over two days. It was the only reason a catalogue of 256
+unmeasured clips looked busy, and it is deleted rather than hidden ' a fabricated number on a
+page Google indexes is a different kind of bug from an empty one. The public feed also stopped
+reading counters entirely: since `2026-12-11.1` `handleFeed` touches no `views:*` key at all,
+**even with counting on** (it was one KV read per clip per un-memoized request
+— 5,002 reads at a full window). Real counts stay where they are useful: the counters keep
+being written, `/api/admin/videos` still reports them, and `viewsTotal` still totals them. The
+dashboard says *View counting is off* rather than showing a zero that looks like a bad day.
 The card's 60 s poll also stops while counting is off — a meter that cannot move is not worth
 reading.
 

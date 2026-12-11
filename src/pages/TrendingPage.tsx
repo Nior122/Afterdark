@@ -3,26 +3,28 @@ import PageHeading from '../components/PageHeading'
 import VideoGrid from '../components/VideoGrid'
 import { usePageTitle } from '../lib/hooks'
 import { useStore } from '../lib/store'
+import { recencyKey, viewsRank } from '../lib/video'
 
 export default function TrendingPage() {
   const { allVideos } = useStore()
   usePageTitle('Trending')
 
-  const trending = [...allVideos].sort((a, b) => {
-    const rank = (views: string) => {
-      const value = parseFloat(views.replace(/[^\d.]/g, '')) || 0
-      if (/M/.test(views)) return value * 1_000_000
-      if (/K/.test(views)) return value * 1_000
-      return value
-    }
-    return rank(b.views) - rank(a.views)
-  })
+  // Same rule as ExplorePage: order by measured views when there are any, otherwise by
+  // recency. The heading says which of the two the page is actually showing.
+  const trending = [...allVideos].sort(
+    (a, b) => viewsRank(b.views) - viewsRank(a.views) || recencyKey(b) - recencyKey(a),
+  )
+  const anyCounts = allVideos.some((video) => viewsRank(video.views) > 0)
 
   return (
     <>
       <PageHeading
         title="Trending"
-        subtitle="The adult videos everyone is watching right now."
+        subtitle={
+          anyCounts
+            ? 'The adult videos with the most measured views right now.'
+            : `The newest adult videos on AfterDark — view counting is off, so nothing here is ranked by an invented number.`
+        }
         action={
           <span className="flex h-9 items-center gap-2 rounded-full bg-brand-100 px-3.5 text-[12.5px] font-semibold text-brand-700">
             <Flame size={16} /> Updated hourly

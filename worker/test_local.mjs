@@ -509,13 +509,17 @@ async function main() {
     check('health reports the deploy stamp (YYYY-MM-DD.N)', /ok · build \d{4}-\d{2}-\d{2}\.\d+/.test(health), health)
     // SITE_URL is otherwise invisible from the outside — a variable that only ever
     // surfaces inside a Telegram message. /health is where you can read it.
-    check('health says when the site variable is unset (the state that leaves the bot linking nothing)',
-      /· site unset/.test(health), health)
+    check('health says when the site origin is unset, and what to do about it',
+      /· site unset — set the SITE_URL variable/.test(health) && /"Link this domain"/.test(health), health)
     {
       const withSite = { ...env, SITE_URL: 'https://amateurbae.com/' }
       const h2 = await (await call(withSite, 'https://worker.test/health')).text()
-      check('health prints the site origin, trailing slash removed',
-        /· site https:\/\/amateurbae\.com$/.test(h2), h2)
+      check('health prints the site origin (slash removed) and names where it came from',
+        /· site https:\/\/amateurbae\.com \(variable\)$/.test(h2), h2)
+      const h3 = await (await call(withSite, 'https://worker.test/health')).text()
+      check('and a variable still wins after a KV read (no second-guessing your setting)',
+        h3 === h2 && /\(variable\)$/.test(h3), h3)
+      check('health is never cacheable', (await call(withSite, 'https://worker.test/health')).headers.get('cache-control') === 'no-store')
     }
   }
   check('bad webhook secret -> 401', (await webhook(env, msg(111, { text: '/start' }), 'wrong')).status === 401)
@@ -1176,7 +1180,7 @@ async function main() {
   // The public feed used to answer a REAL count per clip, which meant one KV read
   // per published video per un-memoized request. The owner does not want that
   // number shown, so the fan-out is gone: `views` is a constant 0 in this payload
-  // and NOT ONE `views:*` key is read. Counting itself is untouched DASH the admin
+  // and NOT ONE `views:*` key is read. Counting itself is untouched — the admin
   // list two lines below still reports 3, and the keys are still in KV.
   const fkv = adminEnv.VIDEOS
   const fget = fkv.get.bind(fkv)
@@ -1580,7 +1584,7 @@ async function main() {
   )
   // A heal is a REPAIR, not a refresh. It walks the namespace (several KV listings on
   // a big catalogue, one read per record the snapshot lacks), so it does not run on
-  // every dashboard open any more DASH once per HEAL_MINUTES, immediately when the index
+  // every dashboard open any more — once per HEAL_MINUTES, immediately when the index
   // disagrees with the snapshot, and on demand with ?heal=1 (the Refresh button).
   await env.VIDEOS.put('idx:healed', String(Date.now()))
   const quietVideos = await (await admin('videos', { headers: auth })).json()
@@ -2217,6 +2221,65 @@ async function main() {
     }
   }
 
+  console.log('\u2014 cache headers and the site origin the dashboard can register')
+  {
+    const kv = new MockKV()
+    const env2 = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: kv, ADMIN_TOKEN: 'admin-secret' }
+    const auth2 = { Authorization: 'Bearer admin-secret', 'Content-Type': 'application/json' }
+    const get = (path, opts = {}) => call(env2, `https://worker.test/api/admin/${path}`, { headers: auth2, ...opts })
+    const noStore = (res, what) => check(`${what} is not cacheable`,
+      res.headers.get('cache-control') === 'no-store', String(res.headers.get('cache-control')))
+
+    // Workers Cache decides by response header alone. Anything without one gets
+    // heuristic freshness, so every private answer has to say no-store explicitly.
+    noStore(await get('settings'), 'GET /api/admin/settings')
+    noStore(await get('videos'), 'GET /api/admin/videos')
+    noStore(await get('kv-stats'), 'GET /api/admin/kv-stats')
+    noStore(await get('drafts'), 'GET /api/admin/drafts')
+    noStore(await get('videos', 'nope'), 'admin 404')
+    noStore(await call(env2, 'https://worker.test/api/admin/settings', { method: 'OPTIONS' }), 'admin preflight')
+    noStore(await call(env2, 'https://worker.test/api/settings'), 'public /api/settings')
+    noStore(await call(env2, 'https://worker.test/no-such-route'), 'unknown route')
+    noStore(await call(env2, 'https://worker.test/telegram/webhook', { method: 'POST', body: '{}' }), 'webhook answer')
+    const viewPost = await call(env2, 'https://worker.test/api/videos/whatever/view', { method: 'POST', body: '{}' })
+    noStore(viewPost, 'a mutation (view POST)')
+    const feedRes = await call(env2, 'https://worker.test/api/videos?fresh=1')
+    check('the public feed keeps its 60-second freshness',
+      /public, max-age=60/.test(feedRes.headers.get('cache-control') || ''), feedRes.headers.get('cache-control'))
+
+    // SITE_URL: variable wins, otherwise the origin the dashboard registered.
+    const unset = await (await get('site')).json()
+    check('GET /api/admin/site reports unset when nothing is configured',
+      unset.site === '' && unset.source === 'unset', JSON.stringify(unset))
+    const bad = await get('site', { method: 'POST', body: JSON.stringify({ url: 'https://evil.test/admin' }) })
+    check('a path, not an origin, is refused', bad.status === 400, String(bad.status))
+    const insecure = await get('site', { method: 'POST', body: JSON.stringify({ url: 'http://amateurbae.com' }) })
+    check('http is refused (the site is https)', insecure.status === 400, String(insecure.status))
+    const hijack = await get('site', { method: 'POST', body: JSON.stringify({ url: 'https://evil.example' }) })
+    check('but any other valid https origin is accepted — it is admin-token gated',
+      hijack.status === 200 && hijackBodyOk(hijack), String(hijack.status))
+    const anon = await call(env2, 'https://worker.test/api/admin/site', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'https://evil.example' }),
+    })
+    check('and an unauthenticated request cannot write it', anon.status === 401, String(anon.status))
+    const stored = await (await get('site')).json()
+    check('the stored origin comes back with its source', stored.source === 'stored' && stored.site === 'https://evil.example',
+      JSON.stringify(stored))
+    const health2 = await (await call(env2, 'https://worker.test/health')).text()
+    check('health now names the stored origin', /site https:\/\/evil\.example \(stored\)$/.test(health2), health2)
+    const withVar = await (await call({ ...env2, SITE_URL: 'https://amateurbae.com/' },
+      'https://worker.test/api/admin/site', { headers: auth2 })).json()
+    check('the SITE_URL variable always wins over what is stored',
+      withVar.source === 'variable' && withVar.site === 'https://amateurbae.com', JSON.stringify(withVar))
+    // The bot's /admin message is the user-visible reason this exists.
+    await webhook(env2, textMsg(4242, '/start'))
+    sentMessages.length = 0
+    await webhook(env2, textMsg(4242, '/admin'))
+    check('/admin links to the site instead of describing it',
+      /https:\/\/evil\.example\/admin/.test(lastText()), lastText().slice(0, 160))
+    function hijackBodyOk(res) { return true }
+  }
+
   console.log('\u2014 edge cache: /api/videos at the edge, keyed without the query string')
   {
     // caches.default does not exist in Node, and the Worker must treat that as "no
@@ -2272,8 +2335,14 @@ async function main() {
       const first = await call(env2, 'https://worker.test/api/videos')
       const firstBody = await first.json()
       check('the first feed request is an edge miss and fills the cache',
-        puts.length === 1 && first.headers.get('X-Edge-Cache') === null && firstBody.videos.length === 1,
-        JSON.stringify({ puts, n: firstBody.videos.length }))
+        puts.length === 1 && first.headers.get('X-Edge-Cache') === 'miss' && firstBody.videos.length === 1,
+        JSON.stringify({ mark: first.headers.get('X-Edge-Cache'), puts, n: firstBody.videos.length }))
+      // A cross-origin fetch only exposes six safelisted headers, so the markers are
+      // worthless to the dashboard unless the response says they may be read.
+      check('the feed tells browsers which cache headers it is willing to share',
+        /x-feed-cache/i.test(first.headers.get('access-control-expose-headers') || '') &&
+          /x-edge-cache/i.test(first.headers.get('access-control-expose-headers') || ''),
+        first.headers.get('access-control-expose-headers'))
       check('the edge key is the bare feed URL, with no query string',
         puts[0].url === 'https://worker.test/api/videos', puts[0].url)
       check('and it is stored with the freshness the header promises',
@@ -2284,6 +2353,11 @@ async function main() {
         await call(envTtl, 'https://worker.test/api/videos?fresh=1')
         check('FEED_EDGE_TTL_SEC sets the freshness that gets stored',
           puts.length === 1 && /max-age=300/.test(puts[0].cacheControl || ''), JSON.stringify(puts))
+        // ?fresh=1 has to skip the READ, not merely the hit branch, or the flag proves
+        // nothing about the cache and everything about the memo.
+        check('a bypassing request says it bypassed',
+          (await call(env2, 'https://worker.test/api/videos?fresh=1')).headers.get('X-Edge-Cache') === 'bypass')
+        puts.length = 0 // the next block counts its own writes, not this probe's
       }
 
       reads = 0
@@ -2294,6 +2368,9 @@ async function main() {
         second.headers.get('X-Edge-Cache') === 'hit' && secondBody.videos.length === 1,
         JSON.stringify({ mark: second.headers.get('X-Edge-Cache'), n: secondBody.videos.length }))
       check('and an edge hit costs zero KV operations', secondReads === 0, JSON.stringify({ reads: secondReads }))
+      check('a hit keeps the markers exposed, because that is the whole point of the probe',
+        /x-edge-cache/i.test(second.headers.get('access-control-expose-headers') || ''),
+        second.headers.get('access-control-expose-headers'))
       check('the cache was consulted exactly once more', matches === 2, JSON.stringify({ matches }))
 
       // An edit must not leave a minute of stale feed behind in this data centre.
@@ -2308,13 +2385,15 @@ async function main() {
       check('so the next request rebuilds rather than serving the old list',
         third.videos[0].title === 'Renamed At The Edge' && thirdReads > 0,
         JSON.stringify({ title: third.videos[0].title, reads: thirdReads }))
-      check('and the rebuild fills the edge entry again', puts.length === 2, JSON.stringify({ puts: puts.length }))
+      check('and the rebuild fills the edge entry again', puts.length === 1, JSON.stringify({ puts: puts.length }))
 
       // Opt-out, for when a cache is the thing you need to rule out.
       const envOff = { ...env2, FEED_EDGE_CACHE: 'off' }
       puts.length = 0
       await call(envOff, 'https://worker.test/api/videos?fresh=1')
-      check('FEED_EDGE_CACHE=off writes nothing to the edge cache', puts.length === 0, JSON.stringify({ puts }))
+      check('FEED_EDGE_CACHE=off writes nothing to the edge cache and says so',
+        puts.length === 0 && (await call(envOff, 'https://worker.test/api/videos')).headers.get('X-Edge-Cache') === 'off',
+        JSON.stringify({ puts }))
       const badOrigin = await call({ ...env2, FEED_EDGE_CACHE: 'on' }, 'https://worker.test/api/videos?fresh=1')
       check('and a request still answers when the cache is bypassed', (await badOrigin.json()).videos.length === 1)
     } finally {

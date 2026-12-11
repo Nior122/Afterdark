@@ -20,6 +20,7 @@ import VideoGrid from '../components/VideoGrid'
 import { browsePath, videoMatchesCategory } from '../data/seed'
 import { usePageTitle } from '../lib/hooks'
 import { useStore } from '../lib/store'
+import { recencyKey, viewsRank } from '../lib/video'
 
 const TILES = [
   { category: 'POV', icon: Eye, className: 'from-rose-600 to-red-800' },
@@ -36,20 +37,18 @@ const TILES = [
   { category: '4K Ultra HD', icon: MonitorPlay, className: 'from-neutral-800 to-stone-950' },
 ]
 
-function viewCount(views: string): number {
-  const value = parseFloat(views.replace(/[^\d.]/g, '')) || 0
-  if (/M/.test(views)) return value * 1_000_000
-  if (/K/.test(views)) return value * 1_000
-  return value
-}
-
 export default function ExplorePage() {
   const { allVideos } = useStore()
   usePageTitle('Explore')
 
-  const mostViewed = [...allVideos]
-    .sort((a, b) => viewCount(b.views) - viewCount(a.views))
-    .slice(0, 8)
+  // Real counts only. When the Worker is not counting views every rank is 0, so the
+  // list falls back to newest-first AND the heading changes to match what it shows —
+  // "Most viewed" over invented numbers was the whole problem.
+  const ranked = [...allVideos].sort(
+    (a, b) => viewsRank(b.views) - viewsRank(a.views) || recencyKey(b) - recencyKey(a),
+  )
+  const anyCounts = allVideos.some((video) => viewsRank(video.views) > 0)
+  const mostViewed = ranked.slice(0, 8)
 
   return (
     <>
@@ -86,7 +85,7 @@ export default function ExplorePage() {
         </Link>
       </div>
 
-      <Section title="Most viewed" viewAllTo="/trending">
+      <Section title={anyCounts ? 'Most viewed' : 'Recently added'} viewAllTo="/trending">
         <VideoGrid videos={mostViewed} />
       </Section>
 

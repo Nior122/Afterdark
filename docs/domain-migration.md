@@ -25,7 +25,7 @@ domain is broken.
 | --- | --- |
 | `<link rel=canonical>` on all 27 built pages | `VITE_SITE_URL` itself, on the Pages project |
 | `og:url` / `twitter:` block on every page | the *other* Pages build variables (they do not migrate between projects) |
-| `sitemap.xml` (every `<loc>`) + `robots.txt`'s `Sitemap:` line | `SITE_URL` in the **Worker**'s environment — a different dashboard, a different box |
+| `sitemap.xml` (every `<loc>`) + `robots.txt`'s `Sitemap:` line | `SITE_URL` in the **Worker**'s environment — a different dashboard, a different box (or the dashboard's own **Link this domain** button, which writes KV `cfg:site`) |
 | The live SEO head the middleware builds for videos published after a build | a Search Console property for the new host |
 | The `301` that moves any *other* hostname onto the canonical one | nothing in the bot: its links are `/watch/<id>` and they keep working (see §6) |
 
@@ -178,11 +178,22 @@ variables live on the project; they do not migrate. So:
   again. Copy them across, then read the build log — it prints whether the thumbs
   shipped.
 * **The Worker's own `SITE_URL` is a different setting in a different place**
-  (Workers & Pages → the Worker → Settings → Variables). It is what the player page
-  and the admin "open in Telegram" links are built from. Leaving it at the old host
-  is not fatal — the feed and the bot still work — but the player pages will name
-  the old hostname, and that is the kind of half-migration that costs the new domain
-  its share of trust.
+  (Workers & Pages → the Worker → Settings → Variables), and it is the one field a
+  migration genuinely forgets: a variable does not move with the code, and nothing the
+  site serves reveals what it says. It is what the bot's `/admin` message links to.
+  Two ways to fix it, and you only need one:
+  1. **from the new dashboard** — sign in at `https://yourdomain.com/admin/` and press
+     **Link this domain**. That stores the origin into KV (`cfg:site`) and the bot uses
+     it immediately, no deploy, no Cloudflare screen;
+  2. **from Cloudflare** — set `SITE_URL=https://yourdomain.com` and press **Deploy**
+     (a variable change is inert until you deploy).
+  If both are set, **the variable wins**: it is the stated intent, and a stale KV entry
+  must not silently override a decision you made in the dashboard. `/health` prints the
+  origin *and* which of the two it used, so `curl https://<worker>/health` settles a
+  half-migration in one line — and `scripts/check-domain.mjs https://yourdomain.com
+  --worker https://<worker>` compares it against the host it is checking.
+  Leaving it unset is not fatal: the feed and the bot still work, and `/admin` in the bot
+  degrades to plain text naming the path instead of a clickable link.
 
 ---
 
@@ -316,7 +327,7 @@ builds keep serving their own host.
 | `522` on the new domain | the DNS record was made by hand instead of in Pages → Custom domains | delete the record, run §2 |
 | Redirect loop, `ERR_TOO_MANY_REDIRECTS` | zone encryption mode is **Flexible** | set it to **Full** |
 | Site loads but canonicals/`<loc>` still say the old host | no deploy ran after `VITE_SITE_URL` was added | trigger a build; `verify` will fail loudly |
-| Player page or Telegram link names the old host | the **Worker's** `SITE_URL` variable was not updated | Worker → Settings → Variables |
+| Player page or Telegram link names the old host | the **Worker's** `SITE_URL` variable was not updated (it is a variable, so nothing carries it over) | Worker → Settings → Variables → **Deploy**, or press **Link this domain** in the new `/admin/` (KV `cfg:site`, no deploy). `curl https://<worker>/health` says which one the Worker is using |
 | New domain 301s back to `rawclips.pages.dev` | `VITE_SITE_URL` on the Pages project still names the old host — see §10 | Set it, redeploy, re-check |
 | Apex works, `www` does not | `www` was never added as a custom domain | §2 step 5 |
 | Domain resolves to a Cloudflare parking page | the registrant email verification was never completed | click it — the nameservers come back automatically |

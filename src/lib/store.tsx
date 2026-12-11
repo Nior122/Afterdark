@@ -18,7 +18,6 @@ import {
   type Video,
 } from '../data/seed'
 import { fetchTelegramFeed } from './telegramFeed'
-import { deriveViews } from './stats'
 import { sortByNewest, videoAddedAt } from './catalogue'
 import { msUntilNextBucket, reshuffleBucket, seededShuffle } from './reshuffle'
 import { guessThumbnail, resolveSource, timeAgo } from './video'
@@ -201,7 +200,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         guessThumbnail(input.videoUrl) ||
         asset("/thumbnails/placeholder.svg"),
       duration: input.duration?.trim() || '—',
-      views: deriveViews(id),
+      views: '', // no fabricated count: see lib/video.ts viewsRank
       publishedAt: 'Just now',
       addedAt: new Date().toISOString(),
       channelId: input.channelId,

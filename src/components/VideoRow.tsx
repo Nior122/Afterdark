@@ -68,8 +68,12 @@ export default function VideoRow({ video, description, compact = false }: VideoR
             </Link>
 
             <p className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-muted ${compact ? 'text-[12px]' : 'text-[13px]'}`}>
-              <span>{video.views}</span>
-              <span aria-hidden="true">·</span>
+              {video.views ? (
+                <>
+                  <span>{video.views}</span>
+                  <span aria-hidden="true">·</span>
+                </>
+              ) : null}
               <span>{video.publishedAt}</span>
             </p>
 

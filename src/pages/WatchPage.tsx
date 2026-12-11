@@ -367,8 +367,12 @@ export default function WatchPage() {
 
         <div className="mt-4 rounded-xl bg-raise px-3.5 py-3">
           <div className="flex items-center gap-2 text-[13.5px] font-semibold text-ink">
-            <span>{video.views}</span>
-            <span className="text-faint">·</span>
+            {video.views ? (
+              <>
+                <span>{video.views}</span>
+                <span className="text-faint">·</span>
+              </>
+            ) : null}
             <span>{video.publishedAt}</span>
             {ad && (
               <span className="ml-1 rounded bg-brand-600 px-1.5 py-0.5 text-[10.5px] font-bold uppercase tracking-wide text-white">

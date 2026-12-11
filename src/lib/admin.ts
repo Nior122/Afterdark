@@ -443,6 +443,18 @@ export const admin = {
       'drafts/publish-all',
       { method: 'POST', body: JSON.stringify(ids ? { ids } : {}) },
     ),
+  /**
+   * Where the site's own origin is known from: the SITE_URL Worker variable, what the
+   * dashboard stored here, or nothing. `setSite` is the only writer, and it needs the
+   * admin token. The Worker never infers this from a request header, because an
+   * attacker-controlled origin would end up as a link in an owner-facing bot message.
+   */
+  site: async () => {
+    const raw = await request<{ site?: string; source?: 'variable' | 'stored' | 'unset' }>('site')
+    return { site: raw.site || '', source: raw.source || 'unset' }
+  },
+  setSite: (url: string) =>
+    request<{ ok: true; site: string; source: 'stored' }>('site', { method: 'POST', body: JSON.stringify({ url }) }),
   rebuild: () =>
     request<{ ok: true; message: string }>('rebuild', { method: 'POST', body: '{}' }),
 }
