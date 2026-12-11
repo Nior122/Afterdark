@@ -163,6 +163,7 @@ Nothing else is required, and there is one variable you may add later. It is typ
 | Name | Value | What it does |
 | --- | --- | --- |
 | `COUNT_VIEWS` | `on` (or leave the variable off) | Turns real view counting on, overriding the dashboard switch. Off is the default and the right answer on the free plan: a counted view is a KV write, and writes are capped at 1,000/day. A visitor costs nothing while this is off |
+| `UPLOAD_REVIEW` | optional | **On by default.** Every video the bot receives — forwarded file or channel post — is held as a draft until you press ✅, and the bot asks for the caption/tags the upload lacked. `off` restores instant publishing of forwards. Scraped links keep their review card either way |
 | `FEED_MEMO_MS` | optional | The Worker's own per-instance cache of the assembled feed, in ms. Default 60000; `0` turns it off. It is the only layer that works on `*.workers.dev` |
 | `FEED_EDGE_CACHE` | optional | `off` stops `GET /api/videos` being written to Cloudflare's edge cache. On by default; the documented non-functional cases are the dashboard editor and Playground previews, and whether it holds on the live `*.workers.dev` hostname is what `X-Edge-Cache` on the response tells you |
 | `FEED_EDGE_TTL_SEC` | optional | Freshness of that edge entry: 5—3600, default 60. Short deliberately, because a Cache API delete only reaches the data centre that ran the Worker |

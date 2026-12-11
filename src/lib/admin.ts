@@ -39,12 +39,22 @@ export interface AdminDraft {
   durationSec: number
   width?: number
   height?: number
-  sourceUrl: string
+  sourceUrl?: string
   thumbUrl: string
   description: string
   site?: string
   pageUrl?: string
   createdAt: number
+  /** `telegram` = a file the owner sent (held for review, plays through the bot); absent
+   *  or `link` = scraped from a page. Uploads have no sourceUrl. */
+  kind?: string
+  /** What the bot still has to be told before it will publish: the caption the upload
+   *  arrived without, or tags. Set by the Worker, cleared by an owner edit. */
+  needsCaption?: boolean
+  needsTags?: boolean
+  fileSize?: number
+  source?: string
+  updatedAt?: number
 }
 
 /** Daily view totals from `vday:<Lagos-date>` buckets — see the Worker's views section. */
@@ -421,7 +431,11 @@ export const admin = {
       method: 'POST',
       body: JSON.stringify(ids?.length ? { ids } : {}),
     }),
-  updateDraft: (id: string, patch: Partial<Pick<AdminDraft, 'title' | 'category'>>) =>
+  // The same fields the bot asks for, so a clip held at 2am can be finished from a browser.
+  updateDraft: (
+    id: string,
+    patch: Partial<Pick<AdminDraft, 'title' | 'category' | 'description' | 'tags'>>,
+  ) =>
     request<{ ok: true; draft: AdminDraft }>(`drafts/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),

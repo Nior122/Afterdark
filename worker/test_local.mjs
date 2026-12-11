@@ -498,7 +498,12 @@ async function main() {
   // FEED_MEMO_MS=0 keeps the public-read memo off for this suite: several
   // sections write KV directly and assert the feed instantly. (A dedicated
   // section at the end exercises the memo itself on its own env.)
-  const env = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: new MockKV(), FEED_MEMO_MS: '0' }
+  // The suites written before build 2026-12-11.3 describe the INSTANT path, where a forwarded
+  // video went straight onto the site. That behaviour is still reachable — UPLOAD_REVIEW=off
+  // — and every harness env below sets it, so those suites keep testing what they always
+  // tested (parsing, dedupe, the feed, the quota). The DEFAULT since .3 is that an upload waits
+  // for a tap; that flow has its own suite, against its own env, further down.
+  const env = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: new MockKV(), FEED_MEMO_MS: '0', UPLOAD_REVIEW: 'off' }
 
   console.log('— basics')
   check('health ok', (await call(env, 'https://worker.test/health')).status === 200)
@@ -540,7 +545,9 @@ async function main() {
     JSON.stringify(menuCalls).slice(0, 140))
   check('menu registration is scoped to private chats', menuCalls[0]?.scope?.type === 'all_private_chats', JSON.stringify(menuCalls[0]?.scope))
   await webhook(env, textMsg(111, '/help'))
-  check('/help re-prints the same guide /start gives', lastText().includes('Commands: /videos') && lastText().includes('Nothing scraped is published until'), lastText())
+  check('/help re-prints the same guide /start gives',
+    lastText().includes('Commands: /pending') && lastText().includes('nothing goes on the site on its own') && lastText().includes('UPLOAD_REVIEW=off'),
+    lastText())
   await webhook(env, textMsg(111, '/menu'))
   await webhook(env, textMsg(111, '/help'))
   check('menu sync runs once a day, not per message', menuCalls.length === 1)
@@ -654,7 +661,7 @@ async function main() {
 
   console.log('— chat previews: thumb.jpg?poster=1 asks for the big poster')
   {
-    const penv = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, FEED_MEMO_MS: 0, VIDEOS: new MockKV() }
+    const penv = { BOT_TOKEN: TOKEN, UPLOAD_REVIEW: 'off', WEBHOOK_SECRET: SECRET, FEED_MEMO_MS: 0, VIDEOS: new MockKV() }
     await webhook(penv, textMsg(111, '/start'))
     await webhook(penv, videoMsg(111, 'poster clip'))
     const rec = (await feedOf(penv))[0]
@@ -680,7 +687,7 @@ async function main() {
 
     // A record with no poster on it must not lose its preview: the flag can
     // only improve the answer, never empty it.
-    const fenv = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, FEED_MEMO_MS: 0, VIDEOS: new MockKV() }
+    const fenv = { BOT_TOKEN: TOKEN, UPLOAD_REVIEW: 'off', WEBHOOK_SECRET: SECRET, FEED_MEMO_MS: 0, VIDEOS: new MockKV() }
     await webhook(fenv, textMsg(111, '/start'))
     await webhook(fenv, videoMsg(111, 'no poster clip'))
     const lone = (await feedOf(fenv))[0]
@@ -796,10 +803,15 @@ async function main() {
   console.log('— editing a draft before publishing')
   sentMessages = []
   await webhook(env, callback(111, `e:${firstDraft}`))
-  check('asks for a new title', lastText().includes('Send the new title'), lastText())
+  check('the edit step is a caption, not a bare title',
+    lastText().includes('Send the caption for') && lastText().includes('1st line = the title'), lastText())
   sentMessages = []
   await webhook(env, textMsg(111, 'Renamed By Owner'))
   check('draft title updated', lastText().includes('Renamed By Owner'), lastText())
+  const cardKeys = sentMessages.at(-1)?.reply_markup?.inline_keyboard?.flat()?.map((b) => b.callback_data) || []
+  check('and the card offers the tags and category steps too',
+    cardKeys.some((d) => d.startsWith('t:')) && cardKeys.some((d) => d.startsWith('c:')) &&
+      cardKeys.some((d) => d.startsWith('p:')), JSON.stringify(cardKeys))
 
   const gather = lastKeyboard().flat().find((b) => b.callback_data.startsWith('c:'))
   sentMessages = []
@@ -1930,7 +1942,7 @@ async function main() {
 
   console.log('— KV quota: public reads memoize, mutations invalidate')
   {
-    const menv = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: new MockKV() }
+    const menv = { BOT_TOKEN: TOKEN, UPLOAD_REVIEW: 'off', WEBHOOK_SECRET: SECRET, VIDEOS: new MockKV() }
     await webhook(menv, textMsg(111, '/start'))
     await webhook(menv, videoMsg(111, 'memoA'))
     const mget = menv.VIDEOS.get.bind(menv.VIDEOS)
@@ -1966,7 +1978,7 @@ async function main() {
     // Measured the same way the 50 %-in-a-day complaint was diagnosed: count every
     // KV operation, then ask what a rename actually costs.
     const kv = new MockKV()
-    const kenv = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: kv, ADMIN_TOKEN: 'admin-secret', FEED_MEMO_MS: '0' }
+    const kenv = { BOT_TOKEN: TOKEN, UPLOAD_REVIEW: 'off', WEBHOOK_SECRET: SECRET, VIDEOS: kv, ADMIN_TOKEN: 'admin-secret', FEED_MEMO_MS: '0' }
     let reads = 0, writes = 0, lists = 0
     const o = { get: kv.get.bind(kv), put: kv.put.bind(kv), del: kv.delete.bind(kv), list: kv.list.bind(kv) }
     kv.get = async (...a) => { reads += 1; return o.get(...a) }
@@ -2105,7 +2117,7 @@ async function main() {
       return out
     }
     const envFor = (kv) => ({
-      BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: kv, ADMIN_TOKEN: 'admin-secret', FEED_MEMO_MS: '0',
+      BOT_TOKEN: TOKEN, UPLOAD_REVIEW: 'off', WEBHOOK_SECRET: SECRET, VIDEOS: kv, ADMIN_TOKEN: 'admin-secret', FEED_MEMO_MS: '0',
     })
     const openDashboard = async (env) => (await (await call(env, 'https://worker.test/api/admin/videos', {
       headers: { Authorization: 'Bearer admin-secret' },
@@ -2224,7 +2236,7 @@ async function main() {
   console.log('\u2014 cache headers and the site origin the dashboard can register')
   {
     const kv = new MockKV()
-    const env2 = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: kv, ADMIN_TOKEN: 'admin-secret' }
+    const env2 = { BOT_TOKEN: TOKEN, UPLOAD_REVIEW: 'off', WEBHOOK_SECRET: SECRET, VIDEOS: kv, ADMIN_TOKEN: 'admin-secret' }
     const auth2 = { Authorization: 'Bearer admin-secret', 'Content-Type': 'application/json' }
     const get = (path, opts = {}) => call(env2, `https://worker.test/api/admin/${path}`, { headers: auth2, ...opts })
     const noStore = (res, what) => check(`${what} is not cacheable`,
@@ -2332,7 +2344,7 @@ async function main() {
       const kv = new MockKV()
       // L1 (the per-instance memo) is OFF here so the edge cache is the only thing
       // standing between a request and the catalogue read.
-      const env2 = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: kv, ADMIN_TOKEN: 'admin-secret', FEED_MEMO_MS: '0' }
+      const env2 = { BOT_TOKEN: TOKEN, UPLOAD_REVIEW: 'off', WEBHOOK_SECRET: SECRET, VIDEOS: kv, ADMIN_TOKEN: 'admin-secret', FEED_MEMO_MS: '0' }
       let reads = 0
       const o = { get: kv.get.bind(kv), put: kv.put.bind(kv), del: kv.delete.bind(kv), list: kv.list.bind(kv) }
       kv.get = async (...a) => { reads += 1; return o.get(...a) }
@@ -2423,7 +2435,7 @@ async function main() {
   console.log('\u2014 KV telemetry: settings memo, and a ledger that costs nothing')
   {
     const kv = new MockKV()
-    const env = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: kv, ADMIN_TOKEN: 'admin-secret' }
+    const env = { BOT_TOKEN: TOKEN, UPLOAD_REVIEW: 'off', WEBHOOK_SECRET: SECRET, VIDEOS: kv, ADMIN_TOKEN: 'admin-secret' }
     let reads = 0, writes = 0, lists = 0
     const o = { get: kv.get.bind(kv), put: kv.put.bind(kv), del: kv.delete.bind(kv), list: kv.list.bind(kv) }
     kv.get = async (...a) => { reads += 1; return o.get(...a) }
@@ -2482,6 +2494,272 @@ async function main() {
     check('the admin POST shows up as its own route',
       stats.routes.some((entry) => /admin/.test(entry.route)),
       JSON.stringify(stats.routes.map((r) => r.route)))
+  }
+
+  console.log('— uploads wait for a tap (the default, build 2026-12-11.3)')
+  {
+    // No UPLOAD_REVIEW in this harness on purpose: it must test the DEFAULT, which is what
+    // the owner actually lives in. Mirrors the worker's own id derivation so the test can
+    // assert a video page URL is decided at upload time and never moves.
+    const hashOf = async (s) => {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(s)))
+      return [...new Uint8Array(digest)].slice(0, 6).map((b) => b.toString(16).padStart(2, '0')).join('')
+    }
+    const kvId = async (uniq) => `tg-${await hashOf(uniq)}`
+    const renv = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: new MockKV(), ADMIN_TOKEN: 'admin-secret' }
+    let puts = 0
+    const realPut = renv.VIDEOS.put.bind(renv.VIDEOS)
+    renv.VIDEOS.put = async (k, v, o) => { puts++; return realPut(k, v, o) }
+    const bare = (uniq, over = {}) => msg(111, {
+      video: {
+        file_id: `vid-${uniq}`, file_unique_id: uniq, file_name: 'clip.mp4',
+        duration: 74, width: 720, height: 1280, file_size: 5 * 1048576,
+        thumbnail: { file_id: `thumb-${uniq}` }, ...over,
+      },
+    })
+    const draftIds = () => [...renv.VIDEOS.map.keys()].filter((k) => k.startsWith('draft:')).map((k) => k.slice(6))
+    const stored = async (id) => JSON.parse((await renv.VIDEOS.get(`draft:${id}`)) || 'null')
+    // A webhook turn can send more than one message (the notice, then the card), so
+    // text assertions look at the whole turn, not just the last bubble.
+    const allText = () => sentMessages.map((m) => m.text || '').join('\n')
+    const admin = (path, method = 'GET', body) =>
+      call(renv, `https://worker.test/api/admin/${path}`, {
+        method,
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin-secret' },
+        ...(body === undefined ? {} : { body }),
+      })
+    const buttons = () => (sentMessages.at(-1)?.reply_markup?.inline_keyboard || []).flat().map((b) => `${b.text}=${b.callback_data}`)
+
+    await webhook(renv, textMsg(111, '/start'))
+
+    // 1) A file with nothing on it is a question, not a post.
+    puts = 0
+    sentMessages = []
+    await webhook(renv, bare('rvBare'))
+    check('a caption-less upload publishes nothing', (await feedOf(renv)).length === 0,
+      JSON.stringify(await feedOf(renv)))
+    check('and no video record is written',
+      ![...renv.VIDEOS.map.keys()].some((k) => k.startsWith('v:')),
+      [...renv.VIDEOS.map.keys()].filter((k) => k.startsWith('v:')).join(','))
+    check('the bot asks for the caption and explains the one-reply mapping',
+      /no caption/i.test(lastText()) && /1st line = the title/.test(lastText())
+        && /later lines = the description/.test(lastText()) && /#hashtags = the tags/.test(lastText()), lastText())
+    check('the interview costs a handful of KV writes, not a catalogue scan', puts <= 6, `${puts} puts`)
+    const wantId = await kvId('rvBare')
+    check('the clip is kept as exactly one draft, under the id the video would get',
+      draftIds().length === 1 && draftIds()[0] === wantId, JSON.stringify(draftIds()))
+    check('the draft carries the file, not just a promise',
+      (await stored(wantId))?.fileId === 'vid-rvBare' && (await stored(wantId)).kind === 'telegram',
+      JSON.stringify(await stored(wantId)))
+    check('it says what it is waiting for',
+      (await stored(wantId)).needsCaption === true && (await stored(wantId)).needsTags === true,
+      JSON.stringify({ c: (await stored(wantId)).needsCaption, t: (await stored(wantId)).needsTags }))
+
+    // 2) The same file again, while it waits, must not become a second clip.
+    sentMessages = []
+    await webhook(renv, bare('rvBare'))
+    check('re-sending it says it is already waiting, not already published',
+      /already waiting for your review/i.test(allText()) && !/already on the website/i.test(allText()), allText())
+    check('and there is still exactly one draft', draftIds().length === 1, JSON.stringify(draftIds()))
+
+    // 4) One caption reply sets three fields, and its hashtags answer the tags question.
+    sentMessages = []
+    await webhook(renv, textMsg(111, 'Rooftop at night\nShot on a hostel roof in Cape Town #POV #big_ass'))
+    const answered = await stored(wantId)
+    check('the caption reply titled it', answered?.title === 'Rooftop at night', JSON.stringify(answered?.title))
+    check('and the second line became the description',
+      answered?.description === 'Shot on a hostel roof in Cape Town', JSON.stringify(answered?.description))
+    check('the hashtags became the tags, so no second question was asked',
+      answered.tags?.includes('Big Ass') && /🆕 Upload/.test(lastText()) && !/What tags should/.test(lastText()),
+      JSON.stringify({ needsCaption: answered?.needsCaption, needsTags: answered?.needsTags,
+        tags: answered?.tags, text: lastText().slice(0, 60) }))
+    check('and the answer is marked manual so the agent never writes over it',
+      answered.captionAgent?.source === 'manual', JSON.stringify(answered.captionAgent))
+    check('the card, not another question, is what the reply ends on',
+      answered.needsCaption === false && buttons().join('|').includes('✅ Publish=p:'), JSON.stringify(buttons()))
+
+    // 5) The ✏️ Caption step is the same mapping, and promo links never survive it.
+    sentMessages = []
+    await webhook(renv, callback(111, `e:${wantId}`))
+    check('the edit step asks for a whole caption, not a bare title',
+      /Send the caption for/.test(lastText()) && /It currently reads/.test(lastText()), lastText())
+    await webhook(renv, textMsg(111, 'Rooftop at night\nFull version at https://promo.test/x, mirror www.mirror.example.com'))
+    check('links are stripped out of what the owner pasted',
+      !JSON.stringify(await stored(wantId)).includes('promo.test') &&
+        !JSON.stringify(await stored(wantId)).includes('mirror.example'), JSON.stringify(await stored(wantId)).slice(0, 260))
+
+    // 6) Tags the owner types win; the category and Telegram stay on the list.
+    sentMessages = []
+    await webhook(renv, callback(111, `t:${wantId}`))
+    check('the tags step asks for words or #hashtags', /words or #hashtags/.test(lastText()), lastText())
+    await webhook(renv, textMsg(111, 'amateur, verified couple'))
+    const tagged = await stored(wantId)
+    check('typed tags replace the suggestions',
+      tagged.tags?.includes('Verified') && tagged.tags?.includes('Couple') && !tagged.tags?.includes('Big Ass'),
+      JSON.stringify(tagged.tags))
+    check('the category and Telegram ride along',
+      tagged.tags?.includes(tagged.category) && tagged.tags?.includes('Telegram'), JSON.stringify(tagged.tags))
+    check('and the tag provenance becomes manual', tagged.hashtagAgent?.source === 'manual', JSON.stringify(tagged.hashtagAgent))
+
+    // 7) The tap. Same id as the draft, so any link written down before review still resolves.
+    sentMessages = []
+    editedMessages = []
+    await webhook(renv, callback(111, `p:${wantId}`))
+    const published = await feedOf(renv)
+    check('✅ Publish puts exactly one clip on the site',
+      published.length === 1 && editedMessages.at(-1)?.text.includes('Published'),
+      JSON.stringify({ n: published.length, edit: editedMessages.at(-1)?.text }))
+    check('under the id the upload was given', published[0]?.id === wantId, JSON.stringify({ want: wantId, got: published[0]?.id }))
+    check('with the owner title, not the file name', published[0]?.title === 'Rooftop at night', JSON.stringify(published[0]?.title))
+    check('the draft is gone once it is live', draftIds().length === 0, JSON.stringify(draftIds()))
+    check('the review flags never leak into the public feed',
+      !('needsCaption' in published[0]) && !('needsTags' in published[0]) && !('draft' in published[0]),
+      JSON.stringify(Object.keys(published[0] || {})))
+    check('no token or file_id leaks into the feed',
+      !JSON.stringify(published).includes(TOKEN) && !('fileId' in published[0]), JSON.stringify(published).slice(0, 160))
+
+    // 8) An upload that DOES arrive with a caption skips the interview: one tap, not questions.
+    sentMessages = []
+    await webhook(renv, videoMsg(111, 'rvCaptioned'))
+    check('a captioned upload goes straight to the card',
+      /🆕 Upload/.test(lastText()) && !/no caption/i.test(lastText()) && /My Clip/.test(lastText()), lastText())
+    check('its own hashtags mean no tags question either', !/What tags should/.test(lastText()), lastText().slice(0, 80))
+    check('and it is still not published', (await feedOf(renv)).length === 1, JSON.stringify(await feedOf(renv)))
+    check('the caption that came with the file is kept as the suggestion, not rewritten',
+      (await stored(await kvId('rvCaptioned')))?.description !== undefined, JSON.stringify(await stored(await kvId('rvCaptioned'))))
+
+    // 9) A caption with no hashtags still gets asked for tags, exactly once.
+    sentMessages = []
+    await webhook(renv, msg(111, {
+      caption: 'Plain caption, no hashtags',
+      video: {
+        file_id: 'vid-rvNoTags', file_unique_id: 'rvNoTags', file_name: 'a.mp4',
+        duration: 30, width: 640, height: 360, file_size: 3 * 1048576,
+      },
+    }))
+    check('no hashtags in the caption still means a tags question',
+      /What tags should "Plain caption/.test(lastText()), lastText())
+    await webhook(renv, textMsg(111, 'quickie'))
+    check('answering it lands on the card', /🆕 Upload/.test(lastText()) && buttons().join('|').includes('✅ Publish=p:'),
+      JSON.stringify({ text: lastText().slice(0, 60), buttons: buttons() }))
+    const noTagsDraft = await stored(await kvId('rvNoTags'))
+    check('the caption it came with is still the title',
+      noTagsDraft?.title === 'Plain caption, no hashtags', JSON.stringify(noTagsDraft?.title))
+    check('and the typed tag landed', noTagsDraft?.tags?.includes('Quickie'), JSON.stringify(noTagsDraft?.tags))
+
+    // 10) /pending is the queue: both kinds, and one tap for all of them.
+    sentMessages = []
+    await webhook(renv, textMsg(111, '/pending'))
+    check('/pending counts what waits, uploads included',
+      /2 clips waiting — nothing published yet/.test(lastText()) && /📲 upload/.test(lastText()), lastText())
+    check('and offers one Publish all', buttons().join('|').includes('✅ Publish all (2)=pa:'), JSON.stringify(buttons()))
+    sentMessages = []
+    await webhook(renv, callback(111, 'pa:'))
+    const bulked = await feedOf(renv)
+    check('Publish all takes the whole queue live', bulked.length === 3 && /Published 2 clips/.test(lastText()),
+      JSON.stringify({ n: bulked.length, text: lastText().slice(0, 80) }))
+    check('and leaves no drafts behind', draftIds().length === 0, JSON.stringify(draftIds()))
+    const keepIds = [await kvId('rvCaptioned'), await kvId('rvNoTags')]
+    check('the uploaded ids survived the bulk path',
+      keepIds.every((vid) => bulked.some((v) => v.id === vid)), JSON.stringify(bulked.map((v) => v.id)))
+
+    // 11) The dashboard is the other door: same fields, same publish, no Telegram needed.
+    sentMessages = []
+    await webhook(renv, bare('rvDash'))
+    await webhook(renv, textMsg(111, 'Dashboard only clip'))
+    check('the caption reply is followed by the tags question, once',
+      /the tags for "Dashboard only clip"/i.test(lastText()) && !/What tags should/.test(allText().slice(-260)),
+      lastText())
+    await webhook(renv, textMsg(111, 'quiet night'))
+    const dashList = await (await admin('drafts')).json()
+    const held = dashList.drafts.find((d) => d.kind === 'telegram')
+    check('the drafts API shows the held upload with its kind', Boolean(held), JSON.stringify(dashList).slice(0, 200))
+    check('the answered fields reached the dashboard',
+      held.title === 'Dashboard only clip' && held.tags.includes('Quiet') && held.needsCaption === false,
+      JSON.stringify({ title: held.title, tags: held.tags, c: held.needsCaption, t: held.needsTags }))
+    check('and it is still nothing on the site until someone taps',
+      !(await feedOf(renv)).some((v) => v.id === held.id), JSON.stringify((await feedOf(renv)).map((v) => v.id)))
+    const patchBody = await (await admin(`drafts/${held.id}`, 'PATCH', JSON.stringify({
+      title: 'Renamed in the dashboard', description: 'Written in the dashboard https://promo.test/y',
+      tags: ['Amateur', 'POV'],
+    }))).json()
+    check('a dashboard edit sets title, description and tags',
+      patchBody.draft?.title === 'Renamed in the dashboard' && /Written in the dashboard/.test(patchBody.draft.description)
+        && patchBody.draft.tags.includes('Amateur'), JSON.stringify(patchBody.draft).slice(0, 300))
+    check('with links stripped and provenance marked manual',
+      !patchBody.draft.description.includes('promo.test') && patchBody.draft.captionAgent.source === 'manual',
+      JSON.stringify(patchBody.draft).slice(0, 260))
+    const viaDash = await (await admin(`drafts/${held.id}/publish`, 'POST')).json()
+    check('and the dashboard can publish it under the same id',
+      viaDash.video?.id === held.id && (await feedOf(renv)).some((v) => v.id === held.id), JSON.stringify(viaDash).slice(0, 200))
+    check('the settings answer says uploads are being held',
+      (await (await admin('settings')).json()).upload_review === true,
+      JSON.stringify(Object.keys(await (await admin('settings')).json())))
+
+    // 12) Channel forwarding: the bulk path, held the same way, answered at the owner.
+    renv.ALLOWED_CHANNEL_IDS = '-1002188686361'
+    sentMessages = []
+    await webhook(renv, {
+      channel_post: {
+        message_id: 9, date: 0,
+        chat: { id: -1002188686361, type: 'channel', title: 'Raw Clips' },
+        caption: 'Channel drop nobody confirmed',
+        video: {
+          file_id: 'vid-rvChan', file_unique_id: 'rvChan', file_name: 'c.mp4',
+          duration: 45, width: 720, height: 1280, file_size: 4 * 1048576,
+        },
+      },
+    })
+    check('an allowed-channel video is NOT published on its own',
+      !(await feedOf(renv)).some((v) => /Channel drop/.test(v.title || '')),
+      JSON.stringify((await feedOf(renv)).map((v) => v.title)))
+    check('the owner is shown the card in their own chat, not the channel',
+      sentMessages.some((m) => m.chat_id === 111 && /Channel drop nobody confirmed/.test(m.text || '')) &&
+        !sentMessages.some((m) => String(m.chat_id) === '-1002188686361'),
+      JSON.stringify(sentMessages.map((m) => m.chat_id)))
+    check('it waits as a draft under the same id rule',
+      draftIds().includes(await kvId('rvChan')), JSON.stringify(draftIds()))
+    delete renv.ALLOWED_CHANNEL_IDS
+
+    // 13) Walking away from the question loses nothing: the clip waits in the dashboard.
+    sentMessages = []
+    await webhook(renv, bare('rvWalk'))
+    await webhook(renv, textMsg(111, '/cancel'))
+    const walkId = await kvId('rvWalk')
+    check('/cancel keeps the upload as a draft instead of discarding it',
+      /Kept as a draft/.test(allText()) && draftIds().includes(walkId),
+      JSON.stringify({ texts: sentMessages.map((m) => (m.text || '').slice(0, 40)), ids: draftIds() }))
+    check('and it prints the card, so one tap is still enough to publish',
+      /🆕 Upload — waiting for you/.test(lastText()) && buttons().join('|').includes('✅ Publish=p:') &&
+        buttons().join('|').includes('🏷 Tags=t:') && buttons().join('|').includes('📂 Category=c:'),
+      JSON.stringify({ text: lastText().slice(0, 60), buttons: buttons() }))
+    const walked = await stored(walkId)
+    check('the cancelled clip is still marked as needing its caption',
+      walked?.needsCaption === true, JSON.stringify({ c: walked?.needsCaption, t: walked?.needsTags }))
+    sentMessages = []
+    await webhook(renv, textMsg(111, 'Something else entirely'))
+    check('and a stray message cannot quietly publish it',
+      (await feedOf(renv)).every((v) => v.id !== walkId) && !/Published/.test(allText()),
+      JSON.stringify({ texts: sentMessages.map((m) => (m.text || '').slice(0, 40)) }))
+
+    // 14) The escape hatch, for the week of fifty clips.
+    const oenv = { ...renv, UPLOAD_REVIEW: 'off', VIDEOS: new MockKV() }
+    sentMessages = []
+    await webhook(oenv, textMsg(111, '/start'))
+    await webhook(oenv, videoMsg(111, 'rvInstant'))
+    const instantId = await kvId('rvInstant')
+    const instantFeed = await feedOf(oenv)
+    check('UPLOAD_REVIEW=off restores instant publishing',
+      /Posted to the website/.test(lastText()) && instantFeed.some((v) => v.id === instantId),
+      JSON.stringify({ text: lastText().slice(0, 120), ids: instantFeed.map((v) => v.id) }))
+    check('and nothing is drafted on that path',
+      ![...oenv.VIDEOS.map.keys()].some((k) => k.startsWith('draft:')),
+      [...oenv.VIDEOS.map.keys()].filter((k) => k.startsWith('draft:')).join(','))
+    check('the off switch shows up in the settings the dashboard reads',
+      (await (await call(oenv, 'https://worker.test/api/admin/settings', {
+        headers: { Authorization: 'Bearer admin-secret' },
+      })).json()).upload_review === false, JSON.stringify(await (await call(oenv, 'https://worker.test/api/admin/settings', {
+        headers: { Authorization: 'Bearer admin-secret' } })).json()))
   }
 
   console.log('\n' + `${passed} passed, ${failed} failed`)

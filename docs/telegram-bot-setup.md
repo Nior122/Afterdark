@@ -103,7 +103,9 @@ token — open it only yourself, never screenshot or share it.)
    My great title #Homemade
    ```
 
-   The bot replies `✅ Posted to the website!` with the video's id.
+   The bot stores the clip and shows a **review card** — nothing is on the website until you
+   press **✅ Publish**. A video that arrives *without* a caption is asked for one first; a
+   captioned one goes straight to the card. The reply ends with the video's id.
 
 ## Step 7 — Connect the website
 
@@ -135,10 +137,16 @@ the gate. Both live only on the site (no Worker involvement); change the link by
 constant and rebuilding.
 
 ### Publish a video file
-Forward/send a video to the bot — it is published immediately, exactly as before.
+
+Forward or send a video to the bot. **It is not published on arrival**: it waits as a draft
+until you press ✅ Publish, and whatever the upload did not carry is asked for in the chat
+([the review flow](#review-before-anything-goes-live)). With the Worker variable
+`UPLOAD_REVIEW=off` this becomes instant publishing again, exactly as before.
 
 - First line of the caption = **title** (links are stripped from it; line 1 wins,
   hashtags never end up in the title even when its line has none)
+- **Later caption lines = the description**, **`#hashtags` = the tags**. Sent in one
+  message; you are not asked for a title and then again for tags.
 - `#Hashtags` one matching a site category set the **category** —
   `#POV`, `#MILF`, `#Big_Ass`, `#4K_Ultra_HD`. No category hashtag →
   **automatic placement**: the video lands in whichever category currently
@@ -146,11 +154,13 @@ Forward/send a video to the bot — it is published immediately, exactly as befo
   the browse rows instead of piling into one fallback. The reply tells you
   where it landed; `/category` (bot) or the dashboard moves it anytime.
 - With the Workers AI binding the **description and hashtags are written per
-  video** by the caption agent; extra caption text and hashtags are context for
-  it, not published verbatim. No binding (or `CAPTION_AGENT=off`) → a
-  deterministic fallback line plus category/orientation tags. `/caption` shows
-  the status — see [docs/ai-caption-agent.md](ai-caption-agent.md).
-- No caption → the file name becomes the title.
+  video** by the caption agent — as a *suggestion* on the card, never as the
+  published text without your tap. Anything you send yourself wins and is marked
+  `manual`, so the agent never writes over it. No binding (or `CAPTION_AGENT=off`)
+  → a deterministic fallback line plus category/orientation tags, which the card
+  still asks you to confirm. `/caption` shows the status —
+  see [docs/ai-caption-agent.md](ai-caption-agent.md).
+- No caption → the bot asks for one instead of inventing a title from the file name.
 
 ### Publish from a link (scrape → review → confirm)
 Paste a link (or `/add <link>`) and the bot scrapes the page:
@@ -215,6 +225,53 @@ happens the bot says so and suggests the alternative: paste the direct
 embed/player link (e.g. `…/embed/abc123/`), forward the file, or share a
 public `t.me` post.
 
+### Review before anything goes live
+
+Everything the bot receives — a forwarded file, a channel post, a scraped page — becomes a
+**draft** that only you can see, and ✅ is the only thing that makes it public. An upload
+that arrived with nothing on it is asked for the caption in one message:
+
+```
+📵 This clip came with no caption, so I am not publishing it as "clip.mp4".
+
+Send the caption in one message:
+  • 1st line = the title
+  • later lines = the description
+  • #hashtags = the tags
+```
+
+One reply fills all three fields (tags asked again only if the caption carried none), then
+the card appears:
+
+```
+🆕 Upload — waiting for you (nothing is live yet)
+
+📝 Rooftop at night
+🏷 POV · ⏱ 1:14 · 5.0 MB
+🎏 #POV #Big_Ass #Telegram
+id: tg-25843dfea83a
+```
+
+| Tap | What it does |
+| --- | --- |
+| **✅ Publish** | Writes the record and lists it. The id does not change, so a `/v/<id>/` link written down before the review still resolves |
+| **✏️ Caption** | The same one-message mapping: line 1 title, later lines description, `#hashtags` tags |
+| **🏷 Tags** | Replace the tag list — words or `#hashtags`, spaces or commas. The category and `Telegram` stay on it |
+| **📂 Category** | Move it to another category |
+| **❌ Discard** | Delete the draft and every trace of it |
+
+`/pending` lists what is waiting (uploads *and* scraped drafts) with a single
+**✅ Publish all** tap, so a bulk week costs one tap and still one feed rebuild.
+`/cancel` walks away from a question without losing the clip: it stays a draft in the bot
+and in the dashboard's **Drafts** tab for 7 days. Nothing is ever published on a timer, and
+a caption that came with the file is shown as a suggestion, never published silently.
+The same fields are editable from the dashboard (title, description, tags, category), so a
+clip held at 2am does not have to wait for someone to open Telegram.
+
+**Turning the hold off.** Add the Worker variable **`UPLOAD_REVIEW=off`** and Deploy:
+forwarded videos and channel posts publish instantly again (the card stays for scraped
+links). Useful for a week of fifty clips; delete the variable to go back.
+
 ### Choose how the site looks: `/mode`
 
 One switch, two personalities. It is stored in the Worker's KV and the site
@@ -240,8 +297,8 @@ you want. Both modes keep every link working.
 | `/mode` | Switch between public catalogue and direct links only; also shows the redirect and ad status |
 | `/redirect <url>` | In direct mode, send the home page (and every non-video URL) to that address with a real 302. `/redirect off` clears it, `/redirect` shows the current value |
 | `/ads on` · `/ads off` | Switch the site's ad slots on or off; the status line also lists slots hidden by their per-slot switch. The code itself, the per-slot switches and preview outlines live in the dashboard's **Ads** tab |
-| `/pending` | Drafts still waiting for review |
-| `/cancel` | Abort a pending “send me the new title” step |
+| `/pending` | Everything waiting for a ✅ — held uploads *and* scraped drafts — with one **Publish all** tap |
+| `/cancel` | Walk away from a pending caption/tags question. The clip is **kept as a draft**, not discarded |
 | `/id` | Show your Telegram user ID (useful below) |
 
 Renames and deletions reach the website within about a minute (the feed is
@@ -317,10 +374,12 @@ to appear on the site automatically:
    `ALLOWED_CHANNEL_IDS` with that ID, then **Save and Deploy**. The ID format
    is forgiving: `2188686361`, `-1002188686361` and `-100 2188686361` all
    match the same channel. Comma-separate for several channels.
-4. New video posts in that channel now publish automatically — caption line 1
-   becomes the title, hashtags set the category (and without one the post is
-   placed in the least-filled category), the AI agent (when enabled)
-   writes the description. Only posts containing a **video** are ingested
+4. New video posts in that channel now arrive as **drafts held for your ✅** — caption
+   line 1 becomes the title, hashtags set the category (and without one the post is
+   placed in the least-filled category), the AI agent (when enabled) writes the
+   description, and the review card is DM'd to you rather than posted in the channel.
+   Nothing from a channel goes public without your tap; `UPLOAD_REVIEW=off` restores the
+   old hands-free auto-publish. Only posts containing a **video** are ingested
    (text/photo/link posts are left alone), and files over Telegram's 20 MB
    bot limit can't be pulled — post a public `t.me` link for those instead.
    (An over-limit channel video also leaves no trace: it is never listed and
