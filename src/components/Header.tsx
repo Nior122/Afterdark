@@ -1,37 +1,26 @@
-import { CHANNEL_MAP } from '../data/seed'
-import { useCallback, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import {
-  Bell,
-  Menu,
-  Search,
-  SlidersHorizontal,
-} from 'lucide-react'
+import { Menu, Search, SlidersHorizontal } from 'lucide-react'
 import BrandLogo from './BrandLogo'
 import ThemeToggle from './ThemeToggle'
-import { useClickOutside, useEscape } from '../lib/hooks'
 
 interface HeaderProps {
   onToggleSidebar: () => void
 }
 
-// The bell feed shows the uploader's own face, pulled from the channel
-// roster, so it matches the avatar on the video it announces.
-const POV = CHANNEL_MAP['pov-central']!
-const NOTIFICATIONS = [
-  { id: 1, avatar: POV.avatar, text: 'POV Central uploaded “POV MILF Slut With Huge Watermelons Takes On A Huge Cock [Kat Mar10]”', time: '2h ago' },
-  { id: 2, avatar: POV.avatar, text: 'POV Central uploaded “Tatum Christine - Sister Wants Step Brothers Cock”', time: '5h ago' },
-  { id: 3, avatar: POV.avatar, text: 'POV Central uploaded “!! Risky Proposition!! Innocent Hooters Waitress Reveals Her Dirtiest Secrets”', time: '8h ago' },
-]
+/**
+ * The header carries search, the theme toggle and the menu button — and no
+ * notification bell. There is no account, no subscription graph and no server
+ * state behind a bell here, so the template's hard-coded “3” badge and its three
+ * invented “POV Central uploaded…” rows could never be cleared, never be true,
+ * and never stop announcing that this page is a demo. A control that lies to
+ * every visitor is worse than one fewer control, and “Mark all read” that marks
+ * nothing is the same lie twice.
+ */
 
 export default function Header({ onToggleSidebar }: HeaderProps) {
   const [query, setQuery] = useState('')
-  const [notificationsOpen, setNotificationsOpen] = useState(false)
   const navigate = useNavigate()
-
-  const closeNotifications = useCallback(() => setNotificationsOpen(false), [])
-  const notificationsRef = useClickOutside<HTMLDivElement>(closeNotifications, notificationsOpen)
-  useEscape(closeNotifications, notificationsOpen)
 
   function submitSearch(event: FormEvent) {
     event.preventDefault()
@@ -98,44 +87,6 @@ export default function Header({ onToggleSidebar }: HeaderProps) {
       <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
         <ThemeToggle />
 
-        <div className="relative" ref={notificationsRef}>
-          <button
-            type="button"
-            onClick={() => setNotificationsOpen((open) => !open)}
-            className="relative grid h-10 w-10 place-items-center rounded-full text-ink transition hover:bg-raise"
-            aria-label="Notifications"
-            aria-expanded={notificationsOpen}
-          >
-            <Bell size={21} strokeWidth={1.8} />
-            <span className="absolute right-1 top-1 grid h-[18px] min-w-[18px] place-items-center rounded-full border-2 border-surface bg-brand-600 px-1 text-[10px] font-bold leading-none text-white">
-              3
-            </span>
-          </button>
-
-          {notificationsOpen && (
-            <div className="absolute right-0 top-12 w-[340px] overflow-hidden rounded-2xl border border-line bg-surface shadow-[0_20px_50px_-12px_rgba(0,0,0,0.25)] dark:bg-panel dark:shadow-[0_20px_50px_-12px_rgba(0,0,0,0.8)]">
-              <div className="flex items-center justify-between border-b border-line px-4 py-3">
-                <p className="text-[15px] font-semibold">Notifications</p>
-                <button className="text-[12px] font-semibold text-brand-600 hover:underline">
-                  Mark all read
-                </button>
-              </div>
-              <ul className="max-h-[320px] overflow-y-auto py-1">
-                {NOTIFICATIONS.map((item) => (
-                  <li key={item.id}>
-                    <button className="flex w-full items-start gap-3 px-4 py-3 text-left transition hover:bg-raise">
-                      <img src={item.avatar} alt="" className="h-9 w-9 rounded-full object-cover" />
-                      <span className="min-w-0">
-                        <span className="block text-[13px] leading-snug text-ink">{item.text}</span>
-                        <span className="mt-0.5 block text-[12px] text-muted">{item.time}</span>
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
       </div>
     </header>
   )

@@ -27,7 +27,7 @@ domain is broken.
 | `og:url` / `twitter:` block on every page | the *other* Pages build variables (they do not migrate between projects) |
 | `sitemap.xml` (every `<loc>`) + `robots.txt`'s `Sitemap:` line | `SITE_URL` in the **Worker**'s environment — a different dashboard, a different box (or the dashboard's own **Link this domain** button, which writes KV `cfg:site`) |
 | The live SEO head the middleware builds for videos published after a build | a Search Console property for the new host |
-| The `301` that moves any *other* hostname onto the canonical one | nothing in the bot: its links are `/watch/<id>` and they keep working (see §6) |
+| The `301` that moves any *other* hostname onto the canonical one | nothing in the bot, and nothing per-clip: video links are `/watch/<id>/<slug>/` now and the older `/v/<id>/` and `/#/watch/<id>` shapes still open the same clip (see §6) |
 
 `worker/worker.js` keeps its `*.workers.dev` address and its Telegram webhook.
 Moving the website does **not** move the Worker, and it should not — the Worker's

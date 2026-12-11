@@ -1,3 +1,5 @@
+
+import { watchPath } from '../lib/site'
 import { asset } from '../lib/asset'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -128,7 +130,7 @@ export default function CreateModal({ open, onClose }: CreateModalProps) {
     })
 
     onClose()
-    navigate(`/watch/${created.id}`)
+    navigate(watchPath(created.id, created.title))
   }
 
   return (

@@ -289,7 +289,8 @@ should see **Owner sign-in**.
 | Page | What it is |
 | --- | --- |
 | `https://amateurbae.com/` | the site (catalogue, or the neutral page when direct mode is on) — the Pages sub-path copy at `https://nior122.github.io/Afterdark/` still exists, see `docs/domain-migration.md` §11 |
-| `https://amateurbae.com/v/<id>/` | one video, shareable and indexable — **this** is the link to paste for a chat preview |
+| `https://amateurbae.com/watch/<id>/<slug>/` | one video — **the** link: its title in the path, prerendered with the card tags, the URL the sitemap advertises |
+| `https://amateurbae.com/v/<id>/` | the same video at the older address, so links you already sent still open. It canonicals to the URL above |
 | `https://amateurbae.com/admin/` | your dashboard |
 | `https://afterdark-bot.<you>.workers.dev/health` | Worker alive check **+ which build is running** (the stamp) **+ which site it links to and where that came from** — `site https://… (variable)` or `(stored)`, or `site unset` with the fix spelled out. It is the only way to read that variable from outside, and `X-Edge-Cache`/`X-Feed-Cache` on `/api/videos` are how you read the caches |
 | `https://afterdark-bot.<you>.workers.dev/api/settings` | what mode is currently on |
@@ -299,14 +300,18 @@ clicks: [docs/domain-migration.md](domain-migration.md) — registrar rules, Pag
 custom domains, the one build variable, retiring `rawclips.pages.dev` with a `301`,
 and the Search Console property you have to create.
 
-> **Sharing a link.** Every video page carries the tags chat apps read for a
-> preview, so `.../v/<id>/` shows up as a big card with the thumbnail and the
-> caption in WhatsApp, Telegram, iMessage and Discord. The address the app itself
-> shows while you watch (`.../#/watch/<id>`) is the same video, but those apps get
-> nothing from it — the part after `#` is never sent to the site, so they only see
-> the home page. Copy from the **Share** button instead of the address bar. Links
-> you pasted before can't be changed, so a preview request for `/watch/<id>` is now
-> answered by the video's own page automatically.
+> **Sharing a link.** Every video page carries the tags chat apps read for a preview,
+> so `.../watch/<id>/<slug>/` shows up as a big card with the thumbnail and the caption
+> in WhatsApp, Telegram, iMessage and Discord. That is also the address in the bar while
+> you watch — the app used to run behind `/#/watch/<id>`, where a chat app could read
+> nothing at all (the part after `#` never reaches the site), so the link you copied and
+> the page Google indexed were different documents. Now they are the same one, and the
+> clip's own title is in it.
+>
+> Nothing was thrown away: links you pasted before still work. An old `.../#/watch/<id>`
+> is rewritten to the clean path by the app before it mounts; an old `.../v/<id>/` answers
+> 200 and points its `rel=canonical` at the titled URL. So copy from the **Share** button
+> or from the address bar — they agree.
 >
 > **How big is "big"?** Under roughly 300×200, WhatsApp and Telegram stop drawing a
 > large card and show a small square beside the text instead. A clip posted from
@@ -380,6 +385,17 @@ middleware, and excludes the asset paths: `/assets/*`, `/thumbnails/*`,
 `/404.html`. After it, a page view costs **one** Functions invocation, the HTML
 document — and the response is byte-identical, because `isNavigation()` in the
 middleware already declines to act on any path with a file extension.
+
+`public/_redirects` is the other half, and it is deliberately **narrow**. The site runs on
+clean paths now (`/watch/<id>/<slug>/`, `/browse/<slug>/`, `/shorts`, `/results?q=…`), so a
+URL with no file behind it has to be answered by the shell or the visitor gets a 404. Every
+**video** and **category** path is answered by `functions/_middleware.ts`, which can attach
+the clip's real `<title>`, Open Graph block and `VideoObject` to that shell; a blanket
+`/* → /index.html` rule here would be applied *before* Functions run and would quietly turn
+each of those pages back into the bare catalogue — no card for the chat app that unfurled it,
+and a soft 404 for Google on a URL the sitemap advertises. So `_redirects` lists only the
+navigation routes (`/explore`, `/shorts`, `/trending`, `/results`, `/channel/*`, …), which
+carry nothing that needs indexing, and leaves everything else a real 404.
 
 Rules to keep (all enforced by `npm run verify`):
 

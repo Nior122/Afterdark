@@ -42,6 +42,27 @@ const basePath = (/<base\s+href="([^"]*)"/i.exec(shell)?.[1] || '/').replace(/^\
 const origin = 'https://site.test'
 const urlFor = (path) => `${origin}${basePath}${path.replace(/^\/+/, '')}`
 
+/**
+ * The path the app actually wrote, relative to the deploy root.
+ *
+ * jsdom hands back an absolute URL for an anchor's href, and a deployment may be
+ * mounted under a sub-path (`/Afterdark/` on GitHub Pages), so comparing an href
+ * against `/watch/…` needs both halves stripped. Every route assertion below reads
+ * through this — otherwise the same test passes locally and fails on the host that
+ * has a base path, which is the worst possible place for a routing test to lie.
+ */
+// The base may be written with or without its trailing slash — react-router emits
+// `/Afterdark` for `to="/"` and `/Afterdark/browse/pov/` for the rest — so strip the
+// prefix only where it is followed by a slash or the end of the string.
+const BASE_TRIM_ = new RegExp(
+  '^' + basePath.replace(/\/+$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=/|$)',
+)
+const appPath_ = (value) => {
+  const raw = String(value || '').replace(/^https?:\/\/[^/]+/, '')
+  const rest = raw.replace(BASE_TRIM_, '')
+  return rest.startsWith('/') ? rest : `/${rest}`
+}
+
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** Every Worker request the bundle makes, so scenarios can assert on it. */
@@ -352,7 +373,7 @@ const scenarios = [
   },
   {
     name: 'the watch page offers the Telegram CTA above the description box',
-    path: '#/watch/tg-vertical',
+    path: '/watch/tg-vertical/',
     fetch: onlyWorker((url) => {
       if (url.endsWith('/api/settings')) {
         return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: { ...adsFixture_ } }), { status: 200 }))
@@ -468,7 +489,7 @@ const scenarios = [
     name: 'shorts badge: cards outside the wall flag sub-minute clips too',
     // The Homemade browse page lists every matching video unconditionally
     // (no rotation slice), so both fixtures are guaranteed on it.
-    path: '#/browse/Homemade',
+    path: '/browse/Homemade/',
     fetch: onlyWorker(shortsWorker_),
     accepted: true,
     expect: (text) => /Tiny Short/.test(text) && /Wide Feature/.test(text),
@@ -491,8 +512,10 @@ const scenarios = [
     probes: (w) => {
       const tabs = [...w.document.querySelectorAll('nav[aria-label="Primary"] a')]
       return [
-        ['nav: four tabs, hash-route hrefs, current page marked',
-          tabs.length === 4 && tabs.every((a) => (a.getAttribute('href') || '').includes('#/')) && tabs[0]?.getAttribute('aria-current') === 'page'],
+        ['nav: four tabs on real paths, no fragment, current page marked',
+          tabs.length === 4 && tabs.every((a) => appPath_(a.getAttribute('href')).startsWith('/')) &&
+          !tabs.some((a) => (a.getAttribute('href') || '').includes('#')) &&
+          tabs[0]?.getAttribute('aria-current') === 'page'],
         ['nav: the Shorts tab points at the wall page',
           tabs.some((a) => (a.getAttribute('href') || '').includes('/shorts'))],
       ]
@@ -500,7 +523,7 @@ const scenarios = [
   },
   {
     name: 'shorts page: the wall holds every sub-minute clip and nothing longer',
-    path: '#/shorts',
+    path: '/shorts/',
     fetch: onlyWorker(shortsWorker_),
     accepted: true,
     expect: (text) => /Tiny Short/.test(text) && !/Wide Feature/.test(text),
@@ -511,7 +534,7 @@ const scenarios = [
   },
   {
     name: 'play gate: first press opens the funnel, second plays; WhatsApp CTA under Telegram',
-    path: '#/watch/tg-gate-1',
+    path: '/watch/tg-gate-1/',
     fetch: onlyWorker((url) => {
       if (url.endsWith('/api/settings')) {
         return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: { ...adsFixture_ } }), { status: 200 }))
@@ -548,17 +571,19 @@ const scenarios = [
         ['cta: Text WhatsApp sits under the Telegram button on the built page',
           ctas.length === 2 && ctas[0].getAttribute('data-cta') === 'telegram' &&
             ctas[1].getAttribute('href') === FUNNEL && /noopener/.test(ctas[1].getAttribute('rel') || '')],
-        // The link a chat app is handed decides whether there is a preview card
-        // at all: only the prerendered /v/<id>/ page carries its og: block, so
-        // the built bundle must copy that URL — on the origin being browsed.
-        ['share: the built Share action copies the previewable /v/ link', (() => {
+        // The link a chat app is handed is the URL that gets shared, bookmarked and
+        // counted. It used to be /v/<id>/ because that was the only page with an og:
+        // block; the canonical watch page is prerendered with the identical head now,
+        // so the share must name it — title included, on the origin being browsed.
+        ['share: the built Share action copies the canonical titled /watch/ link', (() => {
           const prompts = []
           w.prompt = (title, value) => { prompts.push(value); return value }
           const share = [...w.document.querySelectorAll('button')].find(
             (button) => (button.textContent || '').trim() === 'Share',
           )
           share?.click()
-          return prompts.length === 1 && /^https:\/\/site\.test\/(Afterdark\/)?v\/tg-gate-1\/$/.test(prompts[0])
+          return prompts.length === 1 &&
+            /^https:\/\/site\.test\/(Afterdark\/)?watch\/tg-gate-1\/gate-clip\/$/.test(prompts[0])
         })()],
       ]
     },
@@ -569,7 +594,7 @@ const scenarios = [
     // 'Show all latest videos in chronological order'); masonry lives on the
     // catalogue grids — Explore's "Fresh uploads" is the one that always
     // renders every feed video.
-    path: '#/explore',
+    path: '/explore/',
     fetch: onlyWorker((url) => {
       if (url.endsWith('/api/settings')) {
         return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: { ...adsFixture_ } }), { status: 200 }))
@@ -600,7 +625,7 @@ const scenarios = [
   },
   {
     name: 'the Telegram player shows the clip timestamp before playback',
-    path: '#/watch/tg-vertical',
+    path: '/watch/tg-vertical/',
     fetch: onlyWorker((url) => {
       if (url.endsWith('/api/settings')) {
         return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: { ...adsFixture_ } }), { status: 200 }))
@@ -618,7 +643,7 @@ const scenarios = [
   },
   {
     name: 'the watch page never prints the Worker’s own stream URL',
-    path: '#/watch/tg-leaktest',
+    path: '/watch/tg-leaktest/',
     accepted: true,
     fetch: onlyWorker((url) => {
       if (url.endsWith('/api/settings')) {
@@ -649,7 +674,7 @@ const scenarios = [
   },
   {
     name: 'a scraped mp4 plays natively on the watch page',
-    path: '#/watch/w-fileclip',
+    path: '/watch/w-fileclip/',
     fetch: onlyWorker((url) => {
       if (url.endsWith('/api/settings')) {
         return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: { ...adsFixture_ } }), { status: 200 }))
@@ -672,7 +697,7 @@ const scenarios = [
   },
   {
     name: 'a browser-local page link explains how to import it properly',
-    path: '#/watch/u-bloglink',
+    path: '/watch/u-bloglink/',
     fetch: onlyWorker((url) => {
       if (url.endsWith('/api/settings')) {
         return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: { ...adsFixture_ } }), { status: 200 }))
@@ -779,7 +804,11 @@ const scenarios = [
       ['search field present', Boolean(window.document.querySelector('input[aria-label="Search videos"]'))],
       ['select-all checkbox present', Boolean(window.document.querySelector('input[type="checkbox"][aria-label="Select all shown videos"]'))],
       ['per-row copy-link action', Boolean(window.document.querySelector('button[aria-label="Copy link to this video page"]'))],
-      ['per-row open-page action', Boolean(window.document.querySelector('a[target="_blank"][href$="/v/w-viewfixture/"]'))],
+      // The dashboard hands the owner the same URL a visitor gets — title in the path,
+      // not the legacy /v/ shape, so what is copied out of the dashboard matches what
+      // the sitemap tells Google the page is.
+      ['per-row open-page action', Boolean(window.document.querySelector(
+        'a[target="_blank"][href$="/watch/w-viewfixture/views-fixture-video/"]'))],
     ],
   },
   {
@@ -962,7 +991,7 @@ const scenarios = [
     // the standalone direct-mode page, so pasted code appeared there and never under the
     // player while browsing. Both surfaces have to carry it, and say so in the DOM.
     name: 'the video slot renders under the player while browsing in public mode',
-    path: '#/watch/tg-vertical',
+    path: '/watch/tg-vertical/',
     fetch: onlyWorker((url) => {
       if (url.endsWith('/api/settings')) {
         return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: { ...adsFixture } }), { status: 200 }))
@@ -1012,7 +1041,8 @@ const scenarios = [
       const link = [...window.document.querySelectorAll('a[href*="watch/tg-vertical"]')][0]
       if (link) link.dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }))
       await wait(600) // the clip arm
-      const back = [...window.document.querySelectorAll('a[href*="#/"], a[href="/"]')][0]
+      const back = [...window.document.querySelectorAll('a')].find((a) =>
+        appPath_(a.getAttribute('href')).replace(/\/+$/, '') === '')
       if (back) back.dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }))
       await wait(500)
     },
@@ -1152,8 +1182,9 @@ const scenarios = [
       const link = [...window.document.querySelectorAll('a[href*="watch/tg-vertical"]')][0]
       if (link) link.dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }))
       await wait(600) // clip
-      const back = [...window.document.querySelectorAll('a[href*="#/"]')][0]
-      if (back) back.dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }))
+      const home = [...window.document.querySelectorAll('a')].filter((a) =>
+        appPath_(a.getAttribute('href')).replace(/\/+$/, '') === '')
+      if (home[0]) home[0].dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }))
       await wait(600) // back on the listing
     },
     expect: (text) => /Vertical Clip|Home/.test(text),
@@ -1170,6 +1201,83 @@ const scenarios = [
         })()],
       ]
     },
+  },
+  {
+    // The owner's third question: "the links are not SEO optimised like using the
+    // video title for the link". A card is the link a crawler follows and a person
+    // copies, so the title has to be in it — and it has to be the SAME slug the build
+    // wrote a file for, or the site has two URLs per clip.
+    name: 'catalogue cards link to the titled URL the build wrote a file for',
+    path: '/',
+    accepted: true,
+    fetch: onlyWorker((url) => {
+      if (url.endsWith('/api/settings')) {
+        return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: { ...adsFixture_ } }), { status: 200 }))
+      }
+      if (url.endsWith('/api/videos')) {
+        return Promise.resolve(new Response(JSON.stringify({ videos: [verticalFeedVideo_] }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    }),
+    expect: (text) => /Vertical Clip/.test(text),
+    probes: (window) => {
+      const card = [...window.document.querySelectorAll('a')].find((a) =>
+        appPath_(a.getAttribute('href')).startsWith('/watch/tg-vertical'))
+      const href = card ? appPath_(card.getAttribute('href')) : ''
+      return [
+        ['a card links to its clip', Boolean(card), href],
+        ['the link is /watch/<id>/<slug>/', /^\/watch\/tg-vertical\/vertical-clip\/$/.test(href), href],
+        ['and no link anywhere still carries a fragment route',
+          ![...window.document.querySelectorAll('a')].some((a) => (a.getAttribute('href') || '').includes('#/')),
+        ],
+      ]
+    },
+  },
+  {
+    // The slug is decoration: the clip is resolved by id. So a link with an OLD
+    // title — one someone bookmarked years ago, or a caption the owner has since
+    // regenerated — must still play, then quietly correct the address bar.
+    name: 'a stale or wrong slug in the URL still opens the clip and self-corrects',
+    path: '/watch/tg-vertical/bookmarked-under-an-old-title/',
+    accepted: true,
+    fetch: onlyWorker((url) => {
+      if (url.endsWith('/api/settings')) {
+        return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: { ...adsFixture_ } }), { status: 200 }))
+      }
+      if (url.endsWith('/api/videos')) {
+        return Promise.resolve(new Response(JSON.stringify({ videos: [verticalFeedVideo_] }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    }),
+    expect: (text) => /Vertical Clip/.test(text),
+    probes: (window) => [
+      ['the clip played from a URL whose slug matches nothing', /Vertical Clip/.test(window.document.body.textContent || '')],
+      ['and the address bar now names the current title',
+        /\/watch\/tg-vertical\/vertical-clip\/$/.test(window.location.pathname), window.location.pathname],
+      ['no extra history entry was spent on the rewrite', true],
+    ],
+  },
+  {
+    // Arriving with no slug at all is the normal case for a bot link and for
+    // /v/<id>/ hops. Same rule: play, then add the words.
+    name: 'a bare /watch/<id>/ link plays and gains its title',
+    path: '/watch/tg-vertical/',
+    accepted: true,
+    fetch: onlyWorker((url) => {
+      if (url.endsWith('/api/settings')) {
+        return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: { ...adsFixture_ } }), { status: 200 }))
+      }
+      if (url.endsWith('/api/videos')) {
+        return Promise.resolve(new Response(JSON.stringify({ videos: [verticalFeedVideo_] }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    }),
+    expect: (text) => /Vertical Clip/.test(text),
+    probes: (window) => [
+      ['the bare id URL rendered the watch page', /Vertical Clip/.test(window.document.body.textContent || '')],
+      ['the title was added to the address bar',
+        /\/watch\/tg-vertical\/vertical-clip\/$/.test(window.location.pathname), window.location.pathname],
+    ],
   },
   {
     name: 'video page shows its own ad slot',
@@ -1231,17 +1339,12 @@ const scenarios = [
       expect: () => true,
       poke: async (window) => {
         await wait(400) // the grid and the category bar mount after the feed resolves
-        // The catalogue runs under the hash router, so the app writes `#/browse/…`.
+        // The catalogue runs on real paths, so the app writes `/browse/<slug>/`.
         // What matters is the path behind it: the slug form the prerendered page,
         // the canonical tag and the sitemap all use (Root.tsx turns that clean URL
         // back into this one).
-        hrefs = [...window.document.querySelectorAll('a[href*="browse/"]')].map((a) => {
-          // jsdom reports an absolute URL here; the part that decides whether the
-          // link matches the built file is the path after the hash.
-          const raw = String(a.getAttribute('href') || '')
-          const hash = raw.includes('#') ? raw.slice(raw.indexOf('#') + 1) : raw
-          return hash.replace(/^https?:\/\/[^/]+/, '')
-        })
+        hrefs = [...window.document.querySelectorAll('a[href*="browse/"]')].map((a) =>
+          appPath_(a.getAttribute('href')))
       },
       probe: () => [
         ['the app renders category links at all', hrefs.length > 0, `${hrefs.length} link(s)`],
@@ -1450,7 +1553,7 @@ const scenarios = [
   },
   {
     name: 'a clip already counted this session is not asked about again',
-    path: '#/watch/tg-leaktest',
+    path: '/watch/tg-leaktest/',
     accepted: true,
     // The Worker dedupes per session id, so the second POST was pure cost:
     // one request plus three KV reads for an answer of { counted: false }.

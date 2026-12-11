@@ -1,3 +1,5 @@
+
+import { watchPath } from '../lib/site'
 import { Link } from 'react-router-dom'
 import { BadgeCheck } from 'lucide-react'
 import type { Ad, Video } from '../data/seed'
@@ -27,7 +29,7 @@ export default function VideoCard({ video }: { video: FeedItem }) {
   return (
     <article className="group/video min-w-0">
       <Link
-        to={`/watch/${video.id}`}
+        to={watchPath(video.id, video.title)}
         className={`relative block w-full overflow-hidden rounded-xl bg-raise ${
           video.isPortrait ? 'aspect-[9/16]' : 'aspect-video'
         }`}
@@ -89,7 +91,7 @@ export default function VideoCard({ video }: { video: FeedItem }) {
 
         <div className="min-w-0 flex-1">
           <Link
-            to={`/watch/${video.id}`}
+            to={watchPath(video.id, video.title)}
             className="line-clamp-2 text-[15px] font-semibold leading-[1.35] tracking-[-0.01em] text-ink"
           >
             {video.title}
@@ -123,6 +125,7 @@ export default function VideoCard({ video }: { video: FeedItem }) {
 
         <KebabMenu
           videoId={video.id}
+          title={video.title}
           advertiser={ad?.advertiser}
           onDelete={isOwn ? () => removeVideo(video.id) : undefined}
         />

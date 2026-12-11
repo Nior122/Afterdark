@@ -349,7 +349,7 @@ Everything the bot does, in a web page: **`https://YOURDOMAIN/admin/`**
      count and added date. **Check any rows** (or “select all” the filtered
      set) and the bulk bar appears: **delete many** or **recategorise the
      selection** in one action. Per row: rename inline, change category,
-     **copy link** (the canonical `/v/<id>/` URL), **open page**, delete with a
+     **copy link** (the canonical `/watch/<id>/<slug>/` URL — title included, same string the sitemap advertises), **open page**, delete with a
      confirm step. The tab header shows the **total view count**.
    - **Add from link** — paste one URL or a multi-line list of up to **20** and
      press *Scrape*: each link is scraped sequentially with a live status
@@ -365,7 +365,7 @@ Everything the bot does, in a web page: **`https://YOURDOMAIN/admin/`**
      after every publish (debounced; see the rebuild note in Step 4).
 
 Views shown in the dashboard are the site's own counter: every video page
-(`/v/<id>/` in both modes, and `/watch/:id` in the catalogue) reports a view to
+(`/watch/<id>/<slug>/` in the catalogue, and the standalone `/v/<id>/` page) reports a view to
 the Worker once per browser session, so reloads don't inflate it and no
 visitor identity is stored. Deleting a video (one or many) clears its counter.
 

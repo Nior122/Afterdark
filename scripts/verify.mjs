@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadCatalogue, loadCatalogueModule } from './load-catalogue.mjs'
-import { escapeHtml } from './seo.mjs'
+import { escapeHtml, videoHref } from './seo.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'dist')
@@ -33,6 +33,21 @@ const check = (name, condition, detail = '') => {
 }
 
 const read = (path) => readFile(join(dist, path), 'utf8')
+
+/**
+ * Where a clip's page lives now, and where it used to live.
+ *
+ * `videoHref` is the build's own function (scripts/seo.mjs), so this file asks the
+ * same code that wrote the files where to look for them — a check that hardcodes
+ * the shape would keep passing if the two halves of the build disagreed about it,
+ * which is precisely the failure worth catching.
+ */
+const canonicalFile = (video) => `${videoHref(video)}index.html`
+const legacyFile = (video) => `v/${video.id}/index.html`
+/** A sitemap <loc> for this clip, whichever of the two shapes it names. */
+const locIsVideo = (loc, id) => loc.includes(`/watch/${encodeURIComponent(id)}/`)
+/** The id a clean video URL names (the title slug after it is decoration). */
+const idInVideoUrl = (loc) => decodeURIComponent((/\/watch\/([^/]+)/.exec(loc) || [])[1] || '')
 
 /**
  * A card image has to be a URL a crawler can fetch — scheme, host, path, no
@@ -52,20 +67,20 @@ const allLocs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => mat
 // so the other two are pulled out first — a category URL is not a video, and
 // reading it as one would invent a video called "pov".
 const categoryLocs = allLocs.filter((loc) => /\/browse\//.test(loc))
-const homeLoc = allLocs.find((loc) => !/\/(v|browse)\//.test(loc)) || ''
+const homeLoc = allLocs.find((loc) => !/\/(v|browse|watch)\//.test(loc)) || ''
 const locs = allLocs.filter((loc) => loc !== homeLoc && !categoryLocs.includes(loc))
 const lastmods = [...sitemap.matchAll(/<lastmod>([^<]+)<\/lastmod>/g)].map((match) => match[1])
 
 const siteUrl = homeLoc
   ? homeLoc.replace(/\/+$/, '')
-  : (locs[0] || '').replace(/\/v\/[^/]+\/$/, '')
-const ids = locs.map((loc) => decodeURIComponent(loc.replace(/^.*\/v\//, '').replace(/\/$/, '')))
+  : (locs[0] || '').replace(/\/watch\/[^/]+(\/[^/]+)?\/$/, '')
+const ids = locs.map(idInVideoUrl)
 const videos = ids.map((id) => catalogue.find((video) => video.id === id) || { id, title: id })
 
 console.log('— sitemap & robots')
 check('sitemap lists videos', locs.length > 0)
 check('sitemap URLs are unique', new Set(locs).size === locs.length)
-check('every catalogue video is listed', catalogue.every((video) => locs.some((loc) => loc.endsWith(`/v/${video.id}/`))))
+check('every catalogue video is listed', catalogue.every((video) => locs.some((loc) => locIsVideo(loc, video.id))))
 check('lastmod values are dates', lastmods.length === allLocs.length && lastmods.every((date) => /^\d{4}-\d{2}-\d{2}$/.test(date)))
 check('sitemap namespace declared', sitemap.includes('http://www.sitemaps.org/schemas/sitemap/0.9'))
 check('robots allows every crawler', /User-agent:\s*\*/.test(robots) && /Allow:\s*\/\s*$/m.test(robots))
@@ -86,15 +101,15 @@ check('every entry, home included, carries a lastmod', lastmods.length === allLo
   check('the catalogue page is indexable', /<meta name="robots" content="index, follow/.test(html))
   check('the catalogue page is canonical to itself', html.includes(`rel="canonical" href="${siteUrl}/"`), html.slice(0, 400))
   // `href` may carry a base path (GitHub Pages builds), so only the tail is fixed.
-  const hrefs = [...html.matchAll(/<a\s[^>]*href="[^"]*\/v\/([^"/]+)\/"/g)].map((match) => match[1])
+  const hrefs = [...html.matchAll(/<a\s[^>]*href="[^"]*\/watch\/([^"/]+)\//g)].map((match) => decodeURIComponent(match[1]))
   check('the catalogue page hands crawlers links into the videos', hrefs.length > 0, String(hrefs.length))
   check('every one of those links is a real video page',
-    hrefs.length > 0 && hrefs.every((id) => locs.some((loc) => loc.endsWith(`/v/${id}/`))), hrefs.join(' '))
+    hrefs.length > 0 && hrefs.every((id) => locs.some((loc) => locIsVideo(loc, id))), hrefs.join(' '))
   check('the newest videos are the ones linked',
     hrefs[0] === ids[ids.length - 1], `${hrefs[0]} vs ${ids[ids.length - 1]}`)
   const root = html.slice(html.indexOf('id="root"'))
   check('the links live inside #root, so the app replaces them for people',
-    /<a\s[^>]*\/v\//.test(root))
+    /<a\s[^>]*\/watch\//.test(root))
   check('the crawl list is text only — no media in front of the age gate',
     !/<img|<video|background-image/i.test(root.slice(0, root.indexOf('</nav>') + 6)))
 }
@@ -107,7 +122,8 @@ console.log('— shared SEO module (functions/_middleware.ts imports the same)')
   check('verification meta stays out when unset', !buildHead('https://x.test', { id: 'a', title: 'T', videoUrl: '' }).includes('google-site-verification'))
   const sm = sitemapXml('https://x.test', [{ id: 'a', title: 'T', thumbnail: 't.jpg', addedAt: '2026-01-02', updatedAt: '2026-05-05T10:00:00Z' }])
   check('lastmod prefers the update date', sm.includes('<lastmod>2026-05-05</lastmod>'), sm)
-  check('sitemap URLs are absolute with trailing slash', sm.includes('<loc>https://x.test/v/a/</loc>'))
+  check('sitemap URLs are absolute, carry the title and end in a slash',
+    sm.includes('<loc>https://x.test/watch/a/t/</loc>'), sm)
   check('feed items without a source are skipped', feedToSeoVideo({ id: 'x' }) === null && feedToSeoVideo({ id: 'y', streamUrl: 's' }) !== null)
 }
 
@@ -115,7 +131,8 @@ console.log('— shared SEO module (functions/_middleware.ts imports the same)')
 // canonical is a hint to drop both — so the template's tags must be REPLACED by
 // prerender, never left beside the page's own.
 {
-  const docs = ['index.html', '404.html', 'admin/index.html', 'v/_shell.html', ...videos.map((video) => `v/${video.id}/index.html`)]
+  const docs = ['index.html', '404.html', 'admin/index.html', 'v/_shell.html',
+    ...videos.map((video) => [canonicalFile(video), legacyFile(video)]).flat()]
   const counts = []
   for (const name of docs) {
     const html = await read(name)
@@ -193,7 +210,8 @@ console.log('— every page can load its own bundle')
    * `vite.config.ts` builds with `base: './'`, so each page asks for
    * `./assets/x.js` and `./favicon.svg` — relative to the DOCUMENT unless a
    * `<base href>` re-anchors it to the deploy root. The prerendered pages live
-   * under `/v/<id>/` and `/browse/<slug>/`, so without the tag the bundle 404s
+   * under `/watch/<id>/<slug>/`, `/v/<id>/` and `/browse/<slug>/`, so without the
+   * tag the bundle 404s
    * and the page is unstyled text while its Open Graph still looks perfect.
    * Nothing a crawler checks would notice. So: check the tag, and resolve the
    * URLs exactly as a browser with a base would.
@@ -201,7 +219,7 @@ console.log('— every page can load its own bundle')
   const slugs = categoryLocs.map((loc) => decodeURIComponent(loc.replace(/^.*\/browse\//, '').replace(/\/$/, '')))
   const docs = [
     'index.html', '404.html', 'admin/index.html', 'v/_shell.html',
-    ...videos.map((video) => `v/${video.id}/index.html`),
+    ...videos.map((video) => [canonicalFile(video), legacyFile(video)]).flat(),
     ...slugs.map((slug) => `browse/${slug}/index.html`),
   ]
   const missing = []
@@ -226,11 +244,11 @@ console.log('— every page can load its own bundle')
     resolved > 0 && missing.length === 0, missing.slice(0, 4).join(' | '))
   // Prove the tag is what makes them resolve, so nobody "simplifies" it away:
   // the same URL, taken from the page's own directory instead, does NOT exist.
-  const deep = `v/${videos[0]?.id}/index.html`
+  const deep = canonicalFile(videos[0])
   const deepHtml = deep ? await read(deep).catch(() => '') : ''
   const first = (deepHtml.match(/src="\.\/(assets\/[^"]+)"/) || [])[1] || ' '
   check('and the tag is load-bearing: from the page’s own folder the bundle is a 404',
-    !!first && !existsSync(join(dist, 'v', videos[0]?.id || '', first)), first)
+    !!first && !existsSync(join(dist, dirname(canonicalFile(videos[0]) || ''), first)), first)
   const homeHtml = await read('index.html')
   check('the favicon travels with it (no site asks for a missing /favicon.svg)',
     /"\.\/favicon\.svg"/.test(homeHtml) && existsSync(join(dist, 'favicon.svg')))
@@ -456,7 +474,7 @@ console.log('— preview cards (the big image a chat app shows)')
   for (const video of videos) {
     let html
     try {
-      html = await read(`v/${video.id}/index.html`)
+      html = await read(canonicalFile(video))
     } catch {
       continue
     }
@@ -629,7 +647,7 @@ console.log('— the player a chat app is told about')
   for (const video of videos) {
     let html
     try {
-      html = await read(`v/${video.id}/index.html`)
+      html = await read(canonicalFile(video))
     } catch {
       continue
     }
@@ -776,7 +794,7 @@ console.log('— category pages (the indexable ones)')
     if (!dupe) seenDescriptions.set(desc, page.slug)
     // /v/ with a real path boundary: "pages.dev/browse/pov/" contains "v/br" and
     // would otherwise be read as a video called "browse".
-    const linked = [...html.matchAll(/href="[^"]*\/v\/([^/"#]+)\//g)].map((match) => decodeURIComponent(match[1]))
+    const linked = [...html.matchAll(/href="[^"]*\/watch\/([^/"#]+)\//g)].map((match) => decodeURIComponent(match[1]))
     check(`${page.slug}: links its own clips, and only its own`,
       linked.length >= 2
         && linked.every((id) => page.videos.some((video) => String(video.id) === id))
@@ -848,9 +866,20 @@ console.log('— one hostname: everything the build publishes agrees')
   // weeks. So: collect every URL the build tells the world this page *is*, and
   // demand that they agree with each other and with the origin.
   const files = ['index.html', '404.html', 'admin/index.html', 'v/_shell.html']
-  for (const dir of ['v', 'browse']) {
-    for (const entry of await readdir(join(dist, dir), { withFileTypes: true })) {
-      if (entry.isDirectory()) files.push(`${dir}/${entry.name}/index.html`)
+  {
+    // Every built page, however deep: /v/<id>/ is two segments, /watch/<id>/<slug>/
+    // is three, and a rule that only looks two levels down would silently skip
+    // every canonical video page — the exact pages whose URLs matter most.
+    const walk = async (dir, prefix) => {
+      for (const entry of await readdir(join(dist, dir), { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue
+        const nested = `${prefix}${entry.name}/`
+        if (existsSync(join(dist, nested, 'index.html'))) files.push(`${nested}index.html`)
+        await walk(nested, nested)
+      }
+    }
+    for (const dir of ['v', 'browse', 'watch']) {
+      if (existsSync(join(dist, dir))) await walk(dir, `${dir}/`)
     }
   }
 
@@ -943,14 +972,25 @@ console.log('— the SEO surface is documented, not just shipped')
   check('the two-clip floor is written down with its reason',
     /at least \*\*two\*\* clips/.test(gsc) && /doorway/.test(gsc))
   // A prerendered /browse/<slug>/ file is only half of a page: the app has to
-  // claim that URL too, or a visitor who reaches it (from a search result, or a
-  // pasted link) lands on the hash router with nothing in the pathname to read and
-  // sees the home grid instead of the category.
+  // answer that URL itself, or a visitor from a search result sees the home grid
+  // instead of the category. It used to need a branch of its own because the
+  // catalogue lived behind a hash router; with clean paths the route table is the
+  // branch, so the check moved from Root.tsx to the app's own routes.
   const rootSource = await readFile(join(root, 'src', 'Root.tsx'), 'utf8')
-  check('the app recognises a category URL as a page of its own',
-    /'browse'/.test(rootSource) && /startsWith\('browse\/'\)/.test(rootSource), 'no browse route kind')
-  check('and takes that visitor to the listing rather than the home grid',
-    /#\/browse\//.test(rootSource) && /window\.location\.replace/.test(rootSource), 'no hop to the hash route')
+  const appSource = await readFile(join(root, 'src', 'App.tsx'), 'utf8')
+  const routerSource = await readFile(join(root, 'src', 'lib', 'router.tsx'), 'utf8')
+  // Prose may remember the hash router (it should — the reason for the legacy shim
+  // is in it). The CODE may not still use one.
+  check('the site runs on real paths, not hash routes',
+    /export const RouterProvider = BrowserRouter/.test(routerSource) &&
+      !/<HashRouter/.test(rootSource) && !/from 'react-router-dom'[^\n]*HashRouter/.test(rootSource) &&
+      /<BrowserRouter basename=/.test(rootSource),
+    'the # in a shared URL is what the owner was asking about')
+  check('the app serves a category URL as a page of its own',
+    appSource.includes('<Route path="/browse/:category"'), 'no browse route in the table')
+  check('and no visitor is bounced through a fragment to get there',
+    !/location\.replace\([^)]*#\//.test(rootSource) && !/replace\(`\$\{deployBase\(\)\}#\//.test(rootSource),
+    'a hop into a hash route would put the # straight back in the address bar')
 
   check('the doc still says markup does not make a thin page rank',
     /does not make a thin page rank/.test(gsc))
@@ -1140,7 +1180,7 @@ console.log('— crawler-visible text on video pages')
   for (const video of videos) {
     let html = ''
     try {
-      html = await read(`v/${video.id}/index.html`)
+      html = await read(canonicalFile(video))
     } catch {
       continue
     }
@@ -1161,7 +1201,8 @@ console.log('— crawler-visible text on video pages')
     const browseDirs = existsSync(join(dist, 'browse'))
       ? (await readdir(join(dist, 'browse'), { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => `browse/${entry.name}/index.html`)
       : []
-    for (const file of ['index.html', '404.html', ...browseDirs, ...videos.map((video) => `v/${video.id}/index.html`)]) {
+    for (const file of ['index.html', '404.html', ...browseDirs,
+      ...videos.map((video) => [canonicalFile(video), legacyFile(video)]).flat()]) {
       let html = ''
       try {
         html = await read(file)
@@ -1185,7 +1226,7 @@ let pages = 0
 for (const video of videos) {
   let html
   try {
-    html = await read(`v/${video.id}/index.html`)
+    html = await read(canonicalFile(video))
   } catch {
     check(`${video.id}: page exists`, false)
     continue
@@ -1203,7 +1244,8 @@ for (const video of videos) {
   check(`${video.id}: own title`, /<title>[^<]+<\/title>/.test(html) && html.includes(video.title.replace(/&/g, '&amp;')))
   check(`${video.id}: meta description`, /<meta name="description" content="[^"]+"/.test(html))
   check(`${video.id}: index, follow`, /<meta name="robots" content="index, follow/.test(html))
-  check(`${video.id}: canonical`, new RegExp(`<link rel="canonical" href="${siteUrl}/v/${video.id}/"`).test(html))
+  check(`${video.id}: canonical is its own clean URL, title included`,
+    new RegExp(`<link rel="canonical" href="${siteUrl}/${videoHref(video)}"`).test(html), html.slice(0, 400))
   check(`${video.id}: Open Graph`, ['og:title', 'og:description', 'og:image', 'og:url'].every((tag) => html.includes(`property="${tag}"`)))
   const ogImage = /property="og:image" content="([^"]+)"/.exec(html)?.[1] || ''
   check(`${video.id}: card image is an absolute URL a chat app can fetch`,
@@ -1219,7 +1261,8 @@ for (const video of videos) {
       Boolean(object.contentUrl || object.embedUrl),
     JSON.stringify(object),
   )
-  check(`${video.id}: no link to another video`, !others.some((other) => html.includes(`/v/${other.id}`)))
+  check(`${video.id}: no link to another video`,
+    !others.some((other) => html.includes(`/v/${other.id}`) || html.includes(`/watch/${other.id}/`)))
   check(`${video.id}: no other video ids`, !others.some((other) => html.includes(other.id)))
   check(`${video.id}: no internal anchors`, !/<a\s[^>]*href="(\/|\.)/i.test(html))
 }
@@ -1258,7 +1301,7 @@ console.log('— grid thumbs served as static files instead of Worker requests')
     }
     check('the manifest never names a thumb that was not written', missing.length === 0, missing.slice(0, 4).join(' '))
     check('every thumb id is a video the sitemap lists',
-      index.every((id) => locs.some((loc) => loc.endsWith(`/v/${id}/`))), index.slice(0, 4).join(' '))
+      index.every((id) => locs.some((loc) => locIsVideo(loc, id))), index.slice(0, 4).join(' '))
   } else {
     console.log('  · no cards in this build (posters unreachable or sharp missing) — the empty manifest is the fallback signal')
   }
@@ -1350,7 +1393,8 @@ console.log('— Pages Functions quota (public/_routes.json)')
   // "never 308" guarantee all silently stop working.
   for (const path of [
     '/', '/index.html', '/v/tg-example/', '/v/tg-example', '/v/tg-example/index.html',
-    '/watch/tg-example', '/admin', '/admin/', '/a/deep/extensionless/path', '/unknown-page',
+    '/watch/tg-example', '/watch/tg-example', '/watch/tg-example/', '/watch/tg-example/clip-title',
+    '/watch/tg-example/clip-title/', '/admin', '/admin/', '/a/deep/extensionless/path', '/unknown-page',
   ]) {
     check(`a Function still runs for ${path}`, !excluded(path))
   }
@@ -1933,7 +1977,12 @@ console.log('— the popunder cadence is a switch, stored and refused on both si
     'the switch belongs in the bot too, with the same honesty about what it cannot do')
   check('the component maps each cadence to the view that arms it',
     adSlot.includes('function armKeyFor(') && adSlot.includes("if (popArm === 'visit') return '__visit__'") &&
-      adSlot.includes("if (popArm === 'page') return pathname") && adSlot.includes("return openedClip(pathname) || '__visit__'") &&
+      adSlot.includes("if (popArm === 'page') return pageKey(pathname)") &&
+      adSlot.includes("return openedClip(pathname) || '__visit__'") &&
+      // The title the watch page adds to its own address is not a new content view:
+      // `/watch/<id>/<slug>` must key the same arm as `/watch/<id>`, or a rename while
+      // someone is watching spends another ask on the very same clip.
+      adSlot.includes('const WATCH_SLUG =') && adSlot.includes('function pageKey(') &&
       adSlot.includes('const armKey = armKeyFor(ads.popArm, location.pathname)'),
     'one function decides what "a new view" means; three behaviours, one code path')
   check('the Ads tab offers the switch, and saving it cannot take the pasted code down with it',
@@ -1943,6 +1992,107 @@ console.log('— the popunder cadence is a switch, stored and refused on both si
   check('WORKER_BUILD is the version that introduced the switch',
     source.includes("const WORKER_BUILD = '2026-12-11.6'"),
     'so "did my paste take?" is answerable from the Ads tab')
+}
+
+console.log('— the URL carries the title, and all three writers agree on it')
+{
+  const site = await readFile(join(root, 'src/lib/site.ts'), 'utf8')
+  const meta = await readFile(join(root, 'src/lib/meta.ts'), 'utf8')
+  const seo = await readFile(join(root, 'scripts/seo.mjs'), 'utf8')
+  const prerender = await readFile(join(root, 'scripts/prerender.mjs'), 'utf8')
+  const header = await readFile(join(root, 'src/components/Header.tsx'), 'utf8')
+
+  // The build writes dist/watch/<id>/<slug>/index.html, the app links to it, and the
+  // sitemap advertises it. Those are three places to spell one string; if any of
+  // them drifts, every clip has two URLs and the indexable one is the one nobody
+  // links to. Same rule, same vectors, both sides.
+  const VECTORS = [
+    ['POV MILF Slut With Huge Watermelons Takes On A Huge Cock [Kat Mar10]', 'pov-milf-slut-with-huge-watermelons-takes-on-a-huge-cock-kat'],
+    ['A woman shares an intimate moment — on a bed', 'a-woman-shares-an-intimate-moment-on-a-bed'],
+    ['Café & Cœur: “Élan” 1080p!!', 'cafe-coeur-elan-1080p'],
+    ['   ...   ', ''],
+    ['!!! ???', ''],
+  ]
+  const buildSide = VECTORS.map(([title]) => videoHref({ id: 'x', title }).split('/')[2].replace(/\/$/, ''))
+  // Run the SHIPPED browser function, not a copy of it: its body is plain
+  // JavaScript under a TypeScript signature, so the one thing that has to be
+  // stripped is the annotation. A re-typed copy would pass while the real one
+  // drifted, which is the entire failure this check exists for.
+  const body = /export function slugify\(title: string\): string \{([\s\S]*?)\n\}/.exec(site)?.[1] || ''
+  const max = Number(/const SLUG_MAX = (\d+)/.exec(site)?.[1] || 0)
+  const appSlug = body && max ? new Function('title', 'SLUG_MAX', body) : null
+  check('the browser-side slug function was found, so this is not a silent pass',
+    typeof appSlug === 'function', body.slice(0, 60))
+  const appSide = VECTORS.map(([title]) => (appSlug ? appSlug(title, max) : `MISSING:${title}`))
+  check('the build and the browser slug a title the same way',
+    JSON.stringify(buildSide) === JSON.stringify(appSide), `${JSON.stringify(buildSide)} vs ${JSON.stringify(appSide)}`)
+  check('and the mirrors are declared as mirrors',
+    seo.includes('src/lib/site.ts') && site.includes('scripts/seo.mjs'),
+    'two functions that must agree say where the other one is')
+  check('a long caption is cut on a word, never mid-word',
+    appSide[0] === VECTORS[0][1] && !/-$/.test(appSide[0]) && appSide[0].length <= 64, appSide[0])
+  check('punctuation-only titles produce no slug (so the id-only URL is used)',
+    appSide[3] === '' && appSide[4] === '')
+  check('the canonical file was written at that path',
+    existsSync(join(dist, canonicalFile(videos[0]))), canonicalFile(videos[0]))
+  check('and it is the page that claims the canonical, title in the URL',
+    (await read(canonicalFile(videos[0]))).includes(`rel="canonical" href="${siteUrl}/${videoHref(videos[0])}"`))
+  check('the old /v/<id>/ page stays built, and points at the canonical one',
+    (await read(legacyFile(videos[0]))).includes(`rel="canonical" href="${siteUrl}/${videoHref(videos[0])}"`),
+    'links already posted in Telegram must still open, without creating a second URL')
+  check('the sitemap lists the titled URL and never the legacy one',
+    sitemap.includes(`>${siteUrl}/${videoHref(videos[0])}<`) && !locs.some((loc) => /\/v\//.test(loc)),
+    locs.slice(0, 2).join(' '))
+  {
+    const home = await read('index.html')
+    check('the catalogue page hands crawlers the titled links',
+      home.includes(`href="${videoHref(videos[0])}"`) || home.includes(`="${(home.match(/<base href="([^"]*)"/) || [])[1] || ''}${videoHref(videos[0])}"`),
+      videoHref(videos[0]))
+  }
+  check('the browser writes the same canonical into the live head',
+    meta.includes('watchUrl(video.id, video.title)') && site.includes('export function watchPath('),
+    'a client-rendered page must not claim a different URL than the built one')
+  check('prerender writes both shapes from one helper',
+    prerender.includes('const watchHref = videoHref') && prerender.includes('videoHref,'),
+    'a second copy of the path rule is how the two drift')
+  // Where a link is written, the title has to be in it — a card that still builds
+  // `/watch/${id}` would put every visitor back on the slugless URL and the whole
+  // exercise would be invisible outside the sitemap.
+  const cardSrc = ['src/components/VideoCard.tsx', 'src/components/VideoRow.tsx', 'src/components/ShortsGrid.tsx', 'src/components/KebabMenu.tsx', 'src/components/CreateModal.tsx']
+    .map((file) => readFile(join(root, file), 'utf8'))
+  const cards = await Promise.all(cardSrc)
+  check('every component that links a clip passes its title',
+    cards.every((src) => src.includes('watchPath(')) &&
+      cards.every((src) => !src.includes('`/watch/${')) &&
+      cards.every((src) => !src.includes('/watch/${video.id}`')),
+    cardSrc.map((_, i) => i).join(','))
+  check('the domain checker looks for the titled sitemap entry',
+    (await readFile(join(root, 'scripts/check-domain.mjs'), 'utf8')).includes('\\/watch\\/[^/]+\\/[^/]+'),
+    'a tool that probes the old URL shape reports a healthy site as broken')
+  // A blanket rewrite here would be applied before Functions run and turn every live
+  // video head into the bare catalogue — no card, and a soft 404 on a listed URL.
+  const redirects = await readFile(join(root, 'public', '_redirects'), 'utf8')
+  check('_redirects carries no catch-all that would shadow the middleware',
+    !/^\/(?:\*|\s)/m.test(redirects) && !/^\/watch\//m.test(redirects) && !/^\/browse\//m.test(redirects),
+    redirects.split('\n').filter((line) => line && !line.startsWith('#')).slice(0, 3).join(' '))
+  check('and it does cover the app routes that have no built file',
+    ['/explore', '/shorts', '/trending', '/results'].every((route) => new RegExp(`^${route} `, 'm').test(redirects)))
+  const gsc = await readFile(join(root, 'docs', 'google-search-console.md'), 'utf8')
+  const walkthrough = await readFile(join(root, 'docs', 'cloudflare-setup-walkthrough.md'), 'utf8')
+  check('the SEO doc tells the owner what to do about the URL change',
+    gsc.includes('The URL changed') && gsc.includes('Duplicate, Google chose different canonical') &&
+      gsc.includes('Do not add a redirect from `/v/`'),
+    'a silent URL migration is how a ranking site loses its index for a month')
+  check('the walkthrough says the address bar is now shareable',
+    /the address in the bar while/.test(walkthrough) &&
+      !/shows while you watch/.test(walkthrough))
+  check('no notification bell is left in the header',
+    !/Bell/.test(header) && !/NOTIFICATIONS/.test(header) && !/aria-label="Notifications"/.test(header),
+    'a permanent badge nobody can clear is a demo left on the production site')
+  check('the hosts that have to answer a clean path are configured',
+    existsSync(join(root, 'public', '_redirects')) &&
+      (await readFile(join(root, 'functions', '_middleware.ts'), 'utf8')).includes('WATCH_ANY'),
+    'clean URLs without a fallback are a 404 on refresh')
 }
 
 console.log('— summary')

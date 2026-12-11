@@ -253,7 +253,12 @@ console.log('— live SEO head for videos published after the last build')
   check('live page gets the video title', /<title>Fresh Clip — AfterDark<\/title>/.test(html), html.slice(0, 300))
   check('live page is indexable', /content="index, follow/.test(html), html.slice(0, 400))
   check('the noindex header is gone on a real video page', !page.headers.get('x-robots-tag'))
-  check('canonical points at the video URL', html.includes(`href="${SITE}/v/w-fresh-clip/"`))
+  // The canonical is the titled watch URL, not the address that happened to be
+  // requested: `/v/<id>/` and `/watch/<id>/` are two names for one document, and a
+  // live head that points at whichever name was used would create a duplicate for
+  // every shape a link ever took.
+  check('canonical points at the titled watch URL, whichever shape was asked for',
+    html.includes(`href="${SITE}/watch/w-fresh-clip/fresh-clip/"`), /rel="canonical" href="[^"]*"/.exec(html)?.[0] || '')
   check('VideoObject JSON-LD is injected with real views', html.includes('"@type":"VideoObject"') && html.includes('"userInteractionCount":7'))
   check('OG block asks the proxy for the big poster a card needs', html.includes('property="og:image" content="https://worker.test/api/videos/w-fresh-clip/thumb.jpg?poster=1"'))
   check('live pages revalidate within the minute', (page.headers.get('cache-control') || '').includes('max-age=60'))
@@ -283,7 +288,7 @@ console.log('— live SEO head for videos published after the last build')
   const onHome = await run('/v/w-fresh-clip/', { settings, missing: ['/v/w-fresh-clip/'], feed, siteUrl: SITE })
   check(
     'VITE_SITE_URL pins the canonical when the site answers on its own host',
-    (await onHome.text()).includes(`href="${SITE}/v/w-fresh-clip/"`),
+    (await onHome.text()).includes(`href="${SITE}/watch/w-fresh-clip/fresh-clip/"`),
   )
 }
 
@@ -379,7 +384,7 @@ console.log('\n— the site answers on exactly one hostname')
     siteUrl: 'https://rawclips.pages.dev',
   })
   const staleHtml = await staleHead.text()
-  check('and the live head canonicalises to the domain that answered', staleHtml.includes(`href="${SITE}/v/w-hop-clip/"`),
+  check('and the live head canonicalises to the domain that answered, on the titled path', staleHtml.includes(`href="${SITE}/watch/w-hop-clip/hop-clip/"`),
     /<link rel="canonical" href="([^"]+)"/.exec(staleHtml)?.[1])
   // Guarded against a vacuous pass: with the platform guard missing this response is
   // an empty 301 body, and "the string is not in the document" would then be true.
@@ -405,9 +410,12 @@ console.log('\n— the site answers on exactly one hostname')
 
 
 // ------------------------------------------------------ link previews ----
-// What the owner sees when they paste a video link into a chat: the app's own
-// /watch/<id> route has no metadata, so the middleware hands preview fetches to
-// the prerendered /v/<id>/ page — without touching a browser's navigation.
+// What the owner sees when they paste a video link into a chat. A titled link
+// (/watch/<id>/<slug>/) is prerendered with its own og: block and answers for
+// itself. The slugless shapes still in circulation — /watch/<id>, which the bot
+// posted before the title joined the URL — have no file of their own, so a preview
+// agent is handed to the prerendered /v/<id>/ page. A browser is never moved: it
+// renders the clip and the app adds the slug itself.
 console.log('\n— link previews on the in-app /watch/ route')
 {
   const public_ = { mode: 'public', redirectUrl: '', ads: { enabled: false } }
@@ -439,7 +447,25 @@ console.log('\n— link previews on the in-app /watch/ route')
   check('a person on /watch/<id> sees no redirect at all', human.status === 200 && !human.headers.get('location'), `${human.status} ${human.headers.get('location')}`)
 
   const directHuman = await run('/watch/tg-4493bfffd4d3', { settings: direct, ua: 'Mozilla/5.0 (Macintosh) Safari/537.36' })
-  check('direct mode still funnels a human clicking the old link', directHuman.status === 302 && directHuman.headers.get('location') === 'https://ads.example.com/offer')
+  // Inverted on purpose. `/watch/<id>` used to be an in-app fragment, so in
+  // link-only mode it was fair to funnel it to the offer like any other page.
+  // It is now the canonical VIDEO address — the one the sitemap advertises and the
+  // share button copies — and direct mode promises that video links keep working.
+  // Funnelling it would break every link sent before the mode was switched.
+  check('direct mode plays a video link instead of funnelling it away',
+    directHuman.status === 200 && !directHuman.headers.get('location'),
+    `${directHuman.status} ${directHuman.headers.get('location') || 'none'}`)
+
+  // A link that already carries the title IS the canonical page — the build wrote a
+  // real file there. Hopping it to /v/ would make the chat app preview, and the
+  // crawler index, a different URL from the one the site shares.
+  const titledBot = await run('/watch/tg-4493bfffd4d3/clip-title/', { settings: public_, ua: 'WhatsApp/2.23.18.0' })
+  check('a titled watch link is answered where it stands, never bounced to /v/',
+    titledBot.status !== 302, `${titledBot.status} -> ${titledBot.headers.get('location') || 'none'}`)
+  const titledHuman = await run('/watch/tg-4493bfffd4d3/clip-title/', { settings: public_, ua: 'Mozilla/5.0 Chrome/120' })
+  check('and a person following that link from a chat app lands on it too',
+    titledHuman.status === 200 && !titledHuman.headers.get('location'),
+    `${titledHuman.status} ${titledHuman.headers.get('location') || 'none'}`)
   const directBot = await run('/watch/tg-4493bfffd4d3', { settings: direct, ua: 'WhatsApp/2.23.18.0' })
   check('direct mode still shows the card to the chat app', directBot.status === 302 && directBot.headers.get('location') === `${SITE}/v/tg-4493bfffd4d3/`)
 

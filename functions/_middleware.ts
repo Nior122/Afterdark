@@ -74,6 +74,19 @@ const EXCLUDED_FILES = new Set([
 const VIDEO_PATH = /^\/v\/(?:[^/]+\/?)?$/
 const VIDEO_ANY = /^\/v\//
 /**
+ * The canonical video route: `/watch/<id>/` and `/watch/<id>/<slug>/`. Both are
+ * video pages, both must survive direct-link mode's 302 (a link is a link in
+ * either mode), and both get a real, indexable head here when the build has no
+ * file for them — which is the normal state for a clip published after the last
+ * build.
+ *
+ * It used to be different: `/watch/...` was a hash route with no HTML of its own,
+ * so a preview agent was bounced to `/v/<id>/` (see previewHop below) and a human
+ * was bounced there by the app. The watch URL has its own prerendered file now, so
+ * it answers for itself.
+ */
+const WATCH_ANY = /^\/watch\/[^/]+(?:\/[^/]+)?\/?$/
+/**
  * The in-app video route (`/#/watch/<id>` style links, and the URL the app
  * itself used to copy) renders the clip from the SPA shell — and the shell has
  * no preview metadata, so pasting such a link unfurled as a bare URL: no
@@ -81,7 +94,8 @@ const VIDEO_ANY = /^\/v\//
  * own prerendered `/v/<id>/`. Only the agents that build previews are moved
  * there; a browser keeps the SPA route exactly as before, in both site modes.
  */
-const WATCH_PATH = /(?:^|\/)watch\/([^/?#]+)\/?$/
+// Group 1 is the id, group 2 the title slug when the link has one.
+const WATCH_PATH = /(?:^|\/)watch\/([^/?#]+)(?:\/([^/?#]+))?\/?$/
 const UNFURL_AGENTS =
   /(whatsapp|telegrambot|facebookexternalhit|facebot|fban|twitterbot|twitterbrowser|xbot|discordbot|slackbot|skypebubblespreview|linkedinbot|vkshare|viber|imessagebot|applebot|bingpreview|googlebot|googleother|pinterest|snapchat|metaexternalagent|qqimagebot|weixin|micromessenger|keybase|kik|teamsbot|notionbot|airtable|zoomitbot|prerender|embedly|ifttt|zapier|redditbot|okhttp)/i
 
@@ -93,14 +107,22 @@ const UNFURL_AGENTS =
  */
 function previewHop(request: Request, url: URL): string {
   if (request.method !== 'GET' && request.method !== 'HEAD') return ''
+  if (!UNFURL_AGENTS.test(request.headers.get('user-agent') || '')) return ''
   const match = WATCH_PATH.exec(url.pathname)
   if (!match) return ''
-  if (!UNFURL_AGENTS.test(request.headers.get('user-agent') || '')) return ''
   const id = match[1]
   if (!id || id === '_' || id.startsWith('.')) return ''
   if (HAS_EXTENSION.test(id)) return '' // an asset URL is not a video page
-  // `match.index` sits on the slash that precedes 'watch', so the slice keeps
-  // everything in front of it ('' at a domain root, '/Afterdark' on Pages).
+  // A link that already carries the title slug is the canonical page: the build
+  // wrote a file there with the full Open Graph head, so nothing may bounce it —
+  // a redirect makes the chat app preview the WRONG address and, worse, splits one
+  // clip across two URLs in the crawler's index.
+  if (match[2]) return ''
+  // The bare `/watch/<id>/` shape (what the bot posted before the title joined the
+  // URL, and anything typed by hand) has no file of its own. Send an agent that
+  // cannot run JavaScript to the prerendered page, which is identical in content
+  // and canonicals to the watch URL. A browser gets no hop at all: it renders the
+  // clip from this path and the app adds the slug itself.
   const prefix = url.pathname.slice(0, match.index)
   return `${url.origin}${prefix}/v/${id}/`
 }
@@ -250,9 +272,10 @@ async function serveVideo(context: Context, url: URL): Promise<Response> {
   // new videos are indexable from their first minute — when it knows nothing
   // of the id, the URL genuinely does not exist and Google gets a real 404
   // instead of a soft one. A feed that cannot be reached changes nothing.
+  // `/v/<id>/` or `/watch/<id>/<slug>/` — the slug is decoration, never a lookup key.
   let id = ''
   try {
-    id = decodeURIComponent(url.pathname.replace(/^\/v\/+/, '').replace(/\/+$/, ''))
+    id = decodeURIComponent(url.pathname.replace(/\/(?:v|watch)\/+/, '').split('/')[0]).replace(/\/+$/, '')
   } catch {
     id = ''
   }
@@ -368,7 +391,7 @@ export async function onRequest(context: Context): Promise<Response> {
     })
   }
 
-  if (VIDEO_ANY.test(url.pathname)) return serveVideo(context, url)
+  if (VIDEO_ANY.test(url.pathname) || WATCH_ANY.test(url.pathname)) return serveVideo(context, url)
 
   const origin = feedOrigin(env)
   if (!origin) return context.next()

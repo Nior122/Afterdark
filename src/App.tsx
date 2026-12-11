@@ -64,7 +64,12 @@ export default function App() {
             <Route path="/watch-later" element={<WatchLaterPage />} />
             <Route path="/liked" element={<LikedPage />} />
             <Route path="/results" element={<ResultsPage />} />
+            {/* /watch/<id>/<slug>/ is the canonical address; the slug is the clip's
+                title for the sake of the URL and nothing else. The clip is resolved
+                by id, so a link with an old title, a new title or no title at all
+                still opens the same video. */}
             <Route path="/watch/:id" element={<WatchPage />} />
+            <Route path="/watch/:id/:slug" element={<WatchPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Routes>
           <AdSlot slot="native" className="mt-8" />

@@ -7,6 +7,7 @@ import { act } from 'react'
 import Root from '../src/Root'
 import { msUntilNextBucket, reshuffleBucket, seededShuffle } from '../src/lib/reshuffle'
 import { SettingsProvider } from '../src/lib/settings'
+import { legacyHashTarget } from '../src/lib/site'
 import { StoreProvider } from '../src/lib/store'
 import { ThemeProvider } from '../src/lib/theme'
 import {
@@ -36,7 +37,7 @@ export function mount(container: HTMLElement) {
 
 // Used directly by scripts/verify-dom.cjs — checks exercise the same code the
 // store imports, so the harness can never drift from shipped behaviour.
-export { msUntilNextBucket, reshuffleBucket, seededShuffle }
+export { msUntilNextBucket, reshuffleBucket, seededShuffle, legacyHashTarget }
 
 // The head the browser writes for itself. The build writes the same tags into the
 // raw HTML (scripts/seo.mjs), and a page that disagrees between those two is a
