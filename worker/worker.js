@@ -144,7 +144,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-11.5'
+const WORKER_BUILD = '2026-12-11.6'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -1320,8 +1320,22 @@ async function writeRedirect(env, url) {
 const AD_SLOTS = ['header', 'native', 'sidebar', 'footer', 'video', 'popunder']
 const MAX_AD_CODE = 20000
 
+/**
+ * How often the global (popunder / interstitial) script is handed to the page. This exists
+ * because a single-page site never reloads its document: arming once per document is arming
+ * once per VISIT, which the owner experienced as "the popunder shows once and then stops".
+ * The other half of that symptom is the network's own per-visitor cap, which no setting here
+ * can lift — arming more often only asks more often, and a network that capped this visitor
+ * answers nothing either way.
+ *   visit — once per browser document (the oldest behaviour; fewest asks, safest with the network)
+ *   clip  — once per opened clip, plus the first page load (what tube sites did with full reloads)
+ *   page  — on every page change, listings included (most asks; the likeliest to be read as fraud)
+ */
+const AD_POP_ARM_MODES = ['visit', 'clip', 'page']
+const AD_POP_ARM_DEFAULT = 'clip'
+
 function emptyAds() {
-  const ads = { enabled: false, preview: false, slotsOn: {} }
+  const ads = { enabled: false, preview: false, slotsOn: {}, popArm: AD_POP_ARM_DEFAULT }
   for (const slot of AD_SLOTS) {
     ads[slot] = ''
     ads.slotsOn[slot] = true
@@ -1337,6 +1351,9 @@ async function readAds(env) {
     const parsed = JSON.parse(raw)
     ads.enabled = Boolean(parsed.enabled)
     ads.preview = Boolean(parsed.preview)
+    // An unknown or absent value falls back to the default rather than to 'visit': a Worker
+    // that never saw this field must keep the behaviour the current site build expects.
+    if (AD_POP_ARM_MODES.includes(parsed.popArm)) ads.popArm = parsed.popArm
     for (const slot of AD_SLOTS) {
       if (typeof parsed[slot] === 'string') ads[slot] = parsed[slot]
       // Slots saved before per-slot toggles existed stay enabled.
@@ -1354,6 +1371,12 @@ async function writeAds(env, patch) {
   const next = await readAds(env)
   if (patch && typeof patch.enabled === 'boolean') next.enabled = patch.enabled
   if (patch && typeof patch.preview === 'boolean') next.preview = patch.preview
+  if (patch.popArm !== undefined) {
+    if (!AD_POP_ARM_MODES.includes(String(patch.popArm))) {
+      return { error: `popArm must be one of ${AD_POP_ARM_MODES.join(', ')}.` }
+    }
+    next.popArm = String(patch.popArm)
+  }
   if (patch && patch.slotsOn && typeof patch.slotsOn === 'object' && !Array.isArray(patch.slotsOn)) {
     for (const slot of AD_SLOTS) {
       const value = patch.slotsOn[slot]
@@ -2387,10 +2410,28 @@ async function processMessage(msg, env) {
             ? `Slots with code: ${filled.join(', ')}\n`
             : 'No ad code yet — paste it in the dashboard under the Ads tab.\n') +
           (hidden.length ? `Hidden by their per-slot switch: ${hidden.join(', ')}\n` : '') +
-          '\n/ads on · /ads off — the code and the per-slot switches are edited in the dashboard (/admin).')
+          `The popunder script arms per ${ads.popArm}.\n` +
+          '\n/ads on · /ads off · /ads arm <visit|clip|page> — code and per-slot switches are edited in the dashboard (/admin).')
+      }
+      if (wanted.startsWith('arm')) {
+        const mode = arg.split(/\s+/)[1]
+        if (!AD_POP_ARM_MODES.includes(mode)) {
+          return send(env, chatId, `Usage: /ads arm <${AD_POP_ARM_MODES.join('|')}>. Currently: ${ads.popArm}.`)
+        }
+        const armed = await writeAds(env, { popArm: mode })
+        if (armed.error) return send(env, chatId, `⚠️ ${armed.error}`)
+        return send(env, chatId,
+          `⏱ The popunder script now arms per ${mode}.\n` +
+          (mode === 'visit'
+            ? 'Once per browser visit, however many clips they open — the quietest option.'
+            : mode === 'page'
+              ? 'Every page change, listings included. That asks the network most often and is the '
+                + 'option most likely to be read as fraud — and a visitor who was capped gets nothing either way.'
+              : 'Once when a new clip is opened, like a page reload did on a multi-page site.') +
+          '\nIf a network still sends nothing after the first view, that is its own per-visitor cap: it lives in the network\'s zone settings, not here.')
       }
       if (wanted !== 'on' && wanted !== 'off') {
-        return send(env, chatId, 'Usage: /ads on or /ads off. Paste the ad code in the dashboard Ads tab.')
+        return send(env, chatId, 'Usage: /ads on · /ads off · /ads arm <visit|clip|page>. Paste the ad code in the dashboard Ads tab.')
       }
       const result = await writeAds(env, { enabled: wanted === 'on' })
       if (result.error) return send(env, chatId, `⚠️ ${result.error}`)

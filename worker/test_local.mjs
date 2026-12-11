@@ -1422,6 +1422,35 @@ async function main() {
   check('bot reports ad status', /Ads are ON/.test(lastText()) && /header/.test(lastText()), lastText())
   check('bot status lists per-slot hiding', /Hidden by their per-slot switch: sidebar/.test(lastText()), lastText())
 
+  // Arming cadence (build 2026-12-11.6). The site is an SPA, so how often the global script is
+  // handed to it is the difference between "the popunder works" and "it worked once today".
+  check('ads arm per opened clip by default', adsBody.ads.popArm === 'clip', JSON.stringify(adsBody.ads.popArm))
+  const armVisit = await (await admin('settings', {
+    method: 'POST', headers: auth, body: JSON.stringify({ ads: { popArm: 'visit' } }),
+  })).json()
+  check('the cadence is a stored setting', armVisit.ads.popArm === 'visit', JSON.stringify(armVisit.ads.popArm))
+  check('and saving it does not disturb the code', armVisit.ads.header.includes('__adHeader'),
+    JSON.stringify(armVisit.ads.header))
+  const armJunk = await admin('settings', {
+    method: 'POST', headers: auth, body: JSON.stringify({ ads: { popArm: 'always' } }),
+  })
+  const armJunkBody = await armJunk.json()
+  check('an unknown cadence is refused rather than stored', armJunk.status === 400 &&
+    /visit, clip, page/.test(armJunkBody.message || ''), JSON.stringify(armJunkBody))
+  const armPublic = await (await call(adminEnv, 'https://worker.test/api/settings')).json()
+  check('the cadence reaches the page over the public settings route',
+    armPublic.ads.popArm === 'visit', JSON.stringify(armPublic.ads.popArm))
+  sentMessages = []
+  await webhook(adminEnv, textMsg(111, '/ads'))
+  check('the bot status names the cadence', /arms per visit/.test(lastText()), lastText())
+  await webhook(adminEnv, textMsg(111, '/ads arm clip'))
+  check('the bot can change it, and says what the mode means',
+    /now arms per clip/.test(lastText()) && /multi-page site/.test(lastText()), lastText())
+  check('and the change is live for the site',
+    (await (await call(adminEnv, 'https://worker.test/api/settings')).json()).ads.popArm === 'clip')
+  await webhook(adminEnv, textMsg(111, '/ads arm nonsense'))
+  check('the bot refuses a cadence it does not have', /Usage: \/ads arm/.test(lastText()), lastText())
+
   const cleared = await admin('ads/clear', { method: 'POST', headers: auth, body: JSON.stringify({ enabled: false }) })
   const clearedBody = await cleared.json()
   check('clear empties every slot', ['header', 'native', 'sidebar', 'footer', 'video', 'popunder'].every((slot) => clearedBody.ads[slot] === ''))

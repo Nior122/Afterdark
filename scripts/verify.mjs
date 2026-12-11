@@ -1900,6 +1900,51 @@ console.log('— ads fire the same way on every page, not once per visit')
     'the owner asked what priority was for; this site has none and now says so where they looked')
 }
 
+console.log('— the popunder cadence is a switch, stored and refused on both sides')
+{
+  const source = await readFile(join(root, 'worker/worker.js'), 'utf8')
+  const client = await readFile(join(root, 'src/lib/settings.tsx'), 'utf8')
+  const adSlot = await readFile(join(root, 'src/components/AdSlot.tsx'), 'utf8')
+  const admin = await readFile(join(root, 'src/pages/AdminPage.tsx'), 'utf8')
+  check('three cadences, agreed by both sides of the wire',
+    source.includes("const AD_POP_ARM_MODES = ['visit', 'clip', 'page']") &&
+      client.includes("export const AD_POP_ARM_MODES = ['visit', 'clip', 'page']"),
+    'a mode the Worker does not know must not be savable from the dashboard')
+  check('the default is the opened clip, and it is the default on both sides of the wire',
+    source.includes("const AD_POP_ARM_DEFAULT = 'clip'") && client.includes("popArm: 'clip'") &&
+      /ads\.popArm = \(AD_POP_ARM_MODES as readonly string\[\]\)\.includes\(String\(record\.popArm\)\)/.test(client) &&
+      client.includes(': EMPTY_ADS.popArm'),
+    'an older Worker whose answer has no popArm must keep the behaviour this release ships')
+  check('writeAds refuses an unknown value and readAds cannot serve one from KV',
+    /if \(!AD_POP_ARM_MODES\.includes\(String\(patch\.popArm\)\)\)/.test(source) &&
+      /return \{ error: `popArm must be one of \$\{AD_POP_ARM_MODES\.join\(', '\)\}\.` \}/.test(source) &&
+      /if \(AD_POP_ARM_MODES\.includes\(parsed\.popArm\)\) ads\.popArm = parsed\.popArm/.test(source),
+    'ads:settings is hand-editable in KV — a garbage cadence must fall back to the shipped default, not reach a page')
+  check('the cadence travels to the page, and the bot says what the site is doing',
+    source.includes("popArm: AD_POP_ARM_DEFAULT") &&
+      /const ads = \{ enabled: false, preview: false, slotsOn: \{\}, popArm: AD_POP_ARM_DEFAULT \}/.test(source) &&
+      /The popunder script arms per \$\{ads\.popArm\}/.test(source),
+    'a record with no popArm (written by an older Worker) still answers with a cadence')
+  check('/ads arm validates the mode and says out loud that a cap is not lifted here',
+    /if \(wanted\.startsWith\('arm'\)\)/.test(source) &&
+      /if \(!AD_POP_ARM_MODES\.includes\(mode\)\)/.test(source) &&
+      /Usage: \/ads arm <\$\{AD_POP_ARM_MODES\.join\('\|'\)\}>/.test(source) &&
+      /that is its own per-visitor cap: it lives in the network/.test(source),
+    'the switch belongs in the bot too, with the same honesty about what it cannot do')
+  check('the component maps each cadence to the view that arms it',
+    adSlot.includes('function armKeyFor(') && adSlot.includes("if (popArm === 'visit') return '__visit__'") &&
+      adSlot.includes("if (popArm === 'page') return pathname") && adSlot.includes("return openedClip(pathname) || '__visit__'") &&
+      adSlot.includes('const armKey = armKeyFor(ads.popArm, location.pathname)'),
+    'one function decides what "a new view" means; three behaviours, one code path')
+  check('the Ads tab offers the switch, and saving it cannot take the pasted code down with it',
+    admin.includes('How often the popunder script runs') && admin.includes('AD_POP_ARM_MODES as readonly AdPopArm[]') &&
+      admin.includes('const { popArm: _arm, ...code } = adDraft') && admin.includes('admin.setAds({ popArm })'),
+    'an old Worker rejects an unknown key — the cadence must be its own save, never bundled with the code')
+  check('WORKER_BUILD is the version that introduced the switch',
+    source.includes("const WORKER_BUILD = '2026-12-11.6'"),
+    'so "did my paste take?" is answerable from the Ads tab')
+}
+
 console.log('— summary')
 check(`all ${videos.length} video pages prerendered`, pages === videos.length, `${pages} page(s)`)
 console.log(failures ? `\n${failures} check(s) failed` : `\nall checks passed (${pages} video page(s))`)

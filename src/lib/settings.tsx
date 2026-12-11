@@ -27,6 +27,17 @@ export type SiteMode = 'public' | 'direct'
 export const AD_SLOT_NAMES = ['header', 'native', 'sidebar', 'footer', 'video', 'popunder'] as const
 export type AdSlotName = (typeof AD_SLOT_NAMES)[number]
 
+/**
+ * How often the global (popunder / interstitial) script is handed to the page. The site is a
+ * single-page app, so "once per page load" and "once per visit" are the same thing here — which
+ * is why the popunder appeared once and then never again while the display banners kept working.
+ * `visit` is that old behaviour, `clip` (the default) arms again when a new clip is opened, and
+ * `page` arms on every path change. What none of them can do is beat the network's own
+ * per-visitor cap: that counter lives in a cookie on the network's side.
+ */
+export const AD_POP_ARM_MODES = ['visit', 'clip', 'page'] as const
+export type AdPopArm = (typeof AD_POP_ARM_MODES)[number]
+
 export interface AdConfig {
   /** Global switch — nothing renders while this is off. */
   enabled: boolean
@@ -34,6 +45,8 @@ export interface AdConfig {
   slotsOn: Record<AdSlotName, boolean>
   /** Outline mode: sites draw dashed boxes where slots sit, running no ad code. */
   preview: boolean
+  /** Arming cadence for `popunder` — see AD_POP_ARM_MODES. */
+  popArm: AdPopArm
   header: string
   native: string
   sidebar: string
@@ -46,6 +59,7 @@ export const EMPTY_ADS: AdConfig = {
   enabled: false,
   slotsOn: { header: true, native: true, sidebar: true, footer: true, video: true, popunder: true },
   preview: false,
+  popArm: 'clip',
   header: '',
   native: '',
   sidebar: '',
@@ -87,6 +101,11 @@ export function normaliseAds(value: unknown): AdConfig {
   const record = value as Record<string, unknown>
   ads.enabled = Boolean(record.enabled)
   ads.preview = Boolean(record.preview)
+  // Anything unknown (including a Worker that has never heard of the field) keeps the default
+  // rather than silently dropping back to once-per-visit.
+  ads.popArm = (AD_POP_ARM_MODES as readonly string[]).includes(String(record.popArm))
+    ? (record.popArm as AdPopArm)
+    : EMPTY_ADS.popArm
   const slotsOn = (record.slotsOn && typeof record.slotsOn === 'object' ? record.slotsOn : {}) as Record<string, unknown>
   for (const slot of AD_SLOT_NAMES) {
     const text = record[slot]
