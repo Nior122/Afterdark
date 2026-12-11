@@ -109,13 +109,15 @@
  *   /admin            point the owner at the site dashboard (/admin on the site;
  *                     set SITE_URL to make it a real link)
  *   /id               show your Telegram user ID
- *   /videos           every video this bot published, with Rename / Delete
+ *   /videos           every video this bot published, with Open / Rename / Delete
  *   /list             same as /videos
+ *   /link <id>        the clip's page URL, title in the path: <site>/watch/<id>/<slug>/
  *   /pending          everything waiting for a ✅: held uploads and scraped drafts
  *                     (the list has one "Publish all" tap for a bulk week)
  *   /caption          show the AI caption agent's status and model
  *   /hashtags         alias for /caption (kept for older setups)
  *   /add <url>        scrape a page and create drafts (a bare URL also works)
+ *   /link <id>        copy the clip's page link (the address a chat app previews)
  *   /rename <id> <t>  rename a published video
  *   /remove <id>      unpublish a video
  *   /cancel           abort a pending edit
@@ -144,7 +146,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-11.6'
+const WORKER_BUILD = '2026-12-11.7'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -1190,6 +1192,58 @@ async function writeSite(env, url) {
   const m = feedMemo(env)
   m.site = null // this instance must not keep answering the old origin for a minute
   return { site, source: 'stored' }
+}
+
+/**
+ * The clip's own page on the site, title in the path: `<site>/watch/<id>/<slug>/`.
+ *
+ * The site moved off `#/watch/<id>` (a fragment never reaches a chat app, so a
+ * shared link produced no card at all) and off the slugless `/v/<id>/`, and this is
+ * the reason the bot has to know the rule: it is the thing that hands out links.
+ * A caption posted from Telegram, a link copied from `/videos`, a `/link` answer —
+ * they must be byte-identical to what `watchPath()` in src/lib/site.ts and
+ * `videoHref()` in scripts/seo.mjs write, or the same clip reaches a crawler under
+ * two addresses and the site has to rewrite the bar to repair the bot's link.
+ * `scripts/verify.mjs` runs all three over the same vectors and fails the build if
+ * they disagree; `worker/test_local.mjs` pins the same vectors from this side.
+ *
+ * The id comes first, so this URL can never rot: the page resolves by id and the
+ * slug is decoration. Rename a clip and the old link still plays (the watch page
+ * rewrites it to the new title); a regenerated caption breaks nothing.
+ *
+ * Returns '' when no site origin is configured — `/health` then says so, and a
+ * message degrades to the id rather than printing `undefined/watch/...`.
+ */
+const SITE_SLUG_MAX = 64
+
+function siteSlug(title) {
+  const words = String(title || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  if (words.length <= SITE_SLUG_MAX) return words
+  const cut = words.slice(0, SITE_SLUG_MAX)
+  const back = cut.lastIndexOf('-')
+  return (back > 24 ? cut.slice(0, back) : cut).replace(/-+$/g, '')
+}
+
+function siteVideoUrl(site, video) {
+  const origin = cleanSite(site)
+  const id = String(video?.id || '')
+  if (!origin || !id) return ''
+  const slug = siteSlug(video.title)
+  return `${origin}/watch/${encodeURIComponent(id)}/${slug ? `${slug}/` : ''}`
+}
+
+/** The site origin the owner can be sent to, or '' — never a half-built link. */
+async function siteForLinks(env) {
+  try {
+    return (await resolveSite(env)).site || ''
+  } catch {
+    return ''
+  }
 }
 
 async function readMode(env) {
@@ -2473,6 +2527,26 @@ async function processMessage(msg, env) {
       if (!title) return beginRename(env, chatId, userId, id)
       return applyRename(env, chatId, id, title)
     }
+    if (command === '/link' || command === '/url') {
+      // The owner's actual workflow: publish a clip, then paste its page somewhere.
+      // Handing back only an id meant building the URL by hand, and the hand-built
+      // one was the old /v/<id>/ shape — which unfurls without the title in the path.
+      if (!owner.isOwner) return deny(env, chatId, userId)
+      const id = arg.trim().split(/\s+/)[0]
+      if (!id) return send(env, chatId, 'Usage: /link <video id> — ids are in /videos.')
+      const video = await readVideo(env, id)
+      if (!video) return send(env, chatId, `No video with id ${id}.` + (arg.trim() ? '' : ''))
+      const page = siteVideoUrl(await siteForLinks(env), video)
+      if (!page) {
+        return send(env, chatId,
+          `🔗 I can build the link for ${id}, but not the address: no site origin is set.\n` +
+          'Set the SITE_URL variable on the Worker (e.g. https://example.com), or open the ' +
+          'dashboard once and press Link this domain — it records the origin it is served from.')
+      }
+      return send(env, chatId, `🎬 ${truncate(video.title, 120)}\n🔗 ${page}\n\n` +
+        'This is the page the sitemap lists, so a chat app that opens it gets the card ' +
+        'with the thumbnail and the caption.')
+    }
     if (command === '/remove' || command === '/delete') {
       if (!owner.isOwner) return deny(env, chatId, userId)
       if (!arg) return send(env, chatId, 'Usage: /remove <id> — see ids with /videos.')
@@ -2536,9 +2610,13 @@ async function processMessage(msg, env) {
       // the card; ✅ is the only thing that puts it on the site.
       return askIntake(env, chatId, userId, v)
     }
+    // Same rule as the reviewed publish path: the confirmation ends with the link
+    // the owner is going to need, not with an id they have to turn into a URL.
+    const page = siteVideoUrl(await siteForLinks(env), v)
     return send(env, chatId,
       `✅ Posted to the website!\n"${v.title}" · ${v.category} · ${formatDuration(v.durationSec)}\n` +
-      `Video id: ${v.id} (use /videos to rename or delete)${captionSummary(v)}`)
+      (page ? `🔗 ${page}\n` : `Video id: ${v.id}\n`) +
+      `(use /videos to rename or delete)${captionSummary(v)}`)
   }
 
   // 2) A link: scrape it into drafts for review.
@@ -4761,9 +4839,15 @@ async function publishDraftById(env, chatId, draftId, messageId) {
   }
   const video = await publishDraft(env, draft)
   await removeDraftEverywhere(env, draft.id)
+  // The link is the point of publishing, so the confirmation ends with it rather
+  // than with an id the owner has to paste into a URL by hand. This is the titled
+  // page: unfurling it in any chat shows the card, and it is the same string the
+  // sitemap advertises, so a clip shared from here is not a second address.
+  const page = siteVideoUrl(await siteForLinks(env), video)
   const done =
     `✅ Published\n📝 ${video.title}\n🏷 ${video.category}` +
-    `${video.durationSec ? ` · ${formatDuration(video.durationSec)}` : ''}\nid: ${video.id}`
+    `${video.durationSec ? ` · ${formatDuration(video.durationSec)}` : ''}\n` +
+    (page ? `🔗 ${page}` : `id: ${video.id}\n🔗 no site link — set SITE_URL or press Link this domain in /admin/`)
   if (messageId) await editMessage(env, chatId, messageId, done)
   else await send(env, chatId, done)
   if (draft.batchId) await advanceBatch(env, chatId, draft.batchId)
@@ -4950,11 +5034,13 @@ async function sendVideoList(env, chatId, page = 0) {
   const slice = ids.slice(current * LIST_PAGE_SIZE, current * LIST_PAGE_SIZE + LIST_PAGE_SIZE)
 
   const mode = await readMode(env)
+  const site = await siteForLinks(env)
   const lines = [
     `🎬 Videos published by this bot — page ${current + 1}/${pages} (${ids.length} total)`,
     `⚙️ Site mode: ${mode === 'direct' ? 'Direct links only' : 'Public catalogue'} (/mode)`,
+    site ? '🔗 Tap OPEN under any clip to get its page (also /link <id> for the text).' : '',
     '',
-  ]
+  ].filter(Boolean)
   const keyboard = []
   for (const [offset, id] of slice.entries()) {
     const video = await readVideo(env, id)
@@ -4966,10 +5052,14 @@ async function sendVideoList(env, chatId, page = 0) {
       `${video.kind === 'link' ? ' · link' : ''}\n` +
       `    id: ${id}`,
     )
-    keyboard.push([
-      { text: `✏️ Rename ${number}`, callback_data: `r:${id}` },
-      { text: `🗑 Delete ${number}`, callback_data: `d:${id}` },
-    ])
+    const row = []
+    // A URL button rather than the address in the text: Telegram truncates long
+    // captions, and a clipped URL that still opens a page is worse than a button.
+    const page = siteVideoUrl(site, video)
+    if (page) row.push({ text: `🔗 Open ${number}`, url: page })
+    row.push({ text: `✏️ Rename ${number}`, callback_data: `r:${id}` })
+    row.push({ text: `🗑 Delete ${number}`, callback_data: `d:${id}` })
+    keyboard.push(row)
   }
 
   const nav = []
@@ -5622,6 +5712,7 @@ const BOT_MENU = [
   { command: 'videos', description: 'Published videos' },
   { command: 'pending', description: 'Clips waiting for your ✅ (uploads + scrapes)' },
   { command: 'add', description: 'Scrape a link: /add <url>' },
+  { command: 'link', description: '/link <id> — the clip\'s page, title in the URL' },
   { command: 'rename', description: '/rename <id> <new title>' },
   { command: 'remove', description: '/remove <id>' },
   { command: 'mode', description: 'Switch public / direct-link mode' },
@@ -5657,7 +5748,8 @@ function helpText() {
     '• ✏️ Caption / 🏷 Tags / 📂 Category on every card, and /cancel never loses the clip\n' +
     'Or paste a link (page, gallery, embed) and I scrape it into the same review cards, using the page\'s own\n' +
     'caption for you to confirm or edit. Videos must be 20 MB or smaller (Telegram bot limit).\n\n' +
-    'Commands: /pending (what is waiting) · /videos · /caption · /add <url> · /rename <id> <title> · /remove <id> · /id\n' +
+    'Commands: /pending (what is waiting) · /videos · /link <id> · /caption · /add <url> · /rename <id> <title> · /remove <id> · /id\n' +
+    '/link gives you the clip\'s own page with its title in the address — that is the one to paste in a chat, it previews\n' +
     'Site: /mode · /redirect <url|off> · /ads <on|off>\n' +
     'Waiting clips also live in the dashboard\'s Drafts tab for 7 days. UPLOAD_REVIEW=off on the Worker' +
     ' restores instant publishing.'

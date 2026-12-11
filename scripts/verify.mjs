@@ -960,6 +960,11 @@ console.log('— one hostname: everything the build publishes agrees')
     'the host-hop scenarios are gone from verify-middleware.mjs')
 }
 
+/** The owner's slash-menu must advertise /link, or the feature is undiscoverable. */
+function BOT_MENU_HAS_LINK(src) {
+  return /\{ command: 'link', description:/.test(src)
+}
+
 console.log('— the SEO surface is documented, not just shipped')
 {
   const gsc = await readFile(join(root, 'docs', 'google-search-console.md'), 'utf8')
@@ -1989,9 +1994,14 @@ console.log('— the popunder cadence is a switch, stored and refused on both si
     admin.includes('How often the popunder script runs') && admin.includes('AD_POP_ARM_MODES as readonly AdPopArm[]') &&
       admin.includes('const { popArm: _arm, ...code } = adDraft') && admin.includes('admin.setAds({ popArm })'),
     'an old Worker rejects an unknown key — the cadence must be its own save, never bundled with the code')
-  check('WORKER_BUILD is the version that introduced the switch',
-    source.includes("const WORKER_BUILD = '2026-12-11.6'"),
-    'so "did my paste take?" is answerable from the Ads tab')
+  // Compared, not matched: the stamp moves on every worker change, and a pin that
+  // fails on the next bump teaches people to delete the check. What has to hold is
+  // that the file on main is at least the build that introduced the switch, so the
+  // Ads tab's "Worker build" line answers "did my paste take?" on its own.
+  const stamped = /const WORKER_BUILD = '([^']+)'/.exec(source)?.[1] || '0'
+  const rank = (v) => v.split('.').map(Number).reduce((acc, n) => acc * 1000 + (n || 0), 0)
+  check('WORKER_BUILD is at least the version that introduced the switch',
+    rank(stamped) >= rank('2026-12-11.6'), stamped)
 }
 
 console.log('— the URL carries the title, and all three writers agree on it')
@@ -2029,6 +2039,28 @@ console.log('— the URL carries the title, and all three writers agree on it')
   check('and the mirrors are declared as mirrors',
     seo.includes('src/lib/site.ts') && site.includes('scripts/seo.mjs'),
     'two functions that must agree say where the other one is')
+  // Third writer: the bot. `worker/worker.js` cannot import from src/ and is not
+  // part of this build, so nothing but this check stops its link drifting — and it
+  // is the one that hands out links for a living (a caption posted from Telegram is
+  // the most shared URL on the site). Same extraction trick, same vectors.
+  const workerSrc = await readFile(join(root, 'worker', 'worker.js'), 'utf8')
+  const wBody = /function siteSlug\(title\) \{([\s\S]*?)\n\}/.exec(workerSrc)?.[1] || ''
+  const wMax = Number(/const SITE_SLUG_MAX = (\d+)/.exec(workerSrc)?.[1] || 0)
+  const workerSlug = wBody && wMax ? new Function('title', 'SITE_SLUG_MAX', wBody) : null
+  check('the worker-side slug function was found, so this is not a silent pass',
+    typeof workerSlug === 'function', wBody.slice(0, 60))
+  const workerSide = VECTORS.map(([title]) => (workerSlug ? workerSlug(title, wMax) : `MISSING:${title}`))
+  check('the bot writes the same slug the site canonicalises',
+    JSON.stringify(workerSide) === JSON.stringify(appSide),
+    `${JSON.stringify(workerSide)} vs ${JSON.stringify(appSide)}`)
+  check('and the bot hands out the watch path, not the alias',
+    workerSrc.includes('/watch/${encodeURIComponent(id)}/') &&
+      !/`\$\{origin\}\/v\//.test(workerSrc), 'siteVideoUrl must point at the canonical page')
+  check('the bot links a clip from every place it mentions one',
+    workerSrc.includes("command === '/link'") &&
+      /text: `🔗 Open \$\{number\}`, url: page/.test(workerSrc) &&
+      workerSrc.includes('🔗 ${page}') && BOT_MENU_HAS_LINK(workerSrc),
+    'a published clip whose reply has no link is a clip the owner cannot share')
   check('a long caption is cut on a word, never mid-word',
     appSide[0] === VECTORS[0][1] && !/-$/.test(appSide[0]) && appSide[0].length <= 64, appSide[0])
   check('punctuation-only titles produce no slug (so the id-only URL is used)',
