@@ -2277,6 +2277,25 @@ async function main() {
     await webhook(env2, textMsg(4242, '/admin'))
     check('/admin links to the site instead of describing it',
       /https:\/\/evil\.example\/admin/.test(lastText()), lastText().slice(0, 160))
+
+    // The dashboard asks on every load, so the question must not be a KV read every
+    // time. Ten opens, one read; and a write is seen by this instance immediately.
+    let siteReads = 0
+    const rawSiteGet = kv.get.bind(kv)
+    kv.get = async (...a) => { siteReads += 1; return rawSiteGet(...a) }
+    for (let i = 0; i < 10; i += 1) await get('site')
+    check('ten dashboard opens read the stored origin at most once',
+      siteReads <= 1, `${siteReads} reads`)
+    siteReads = 0
+    await get('site', { method: 'POST', body: JSON.stringify({ url: 'https://amateurbae.com' }) })
+    const afterWrite = await (await get('site')).json()
+    check('and the instance that wrote it stops answering the old origin at once',
+      afterWrite.site === 'https://amateurbae.com' && siteReads === 1,
+      `${siteReads} reads ${JSON.stringify(afterWrite)}`)
+    siteReads = 0
+    await call({ ...env2, SITE_URL: 'https://amateurbae.com' }, 'https://worker.test/api/admin/site', { headers: auth2 })
+    check('while a configured SITE_URL variable costs no KV read whatsoever',
+      siteReads === 0, `${siteReads} reads`)
     function hijackBodyOk(res) { return true }
   }
 

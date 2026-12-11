@@ -243,8 +243,9 @@ Turn it on when you actually want the numbers, either way:
 Two more switches live in the same places, and both exist because the free plan is the boundary:
 
 - **dashboard → *Link this domain*** (KV key `cfg:site`): records the origin the bot should link to, so a
-  domain move stops being a silent breakage. The `SITE_URL` variable always overrides it, and `/health`
-  prints which one is in use;
+  domain move stops being a silent breakage. The `SITE_URL` variable always overrides it (and then the key is
+  never read), `/health` prints which one is in use, and `cfg:site` is memoized per instance for 60 s so the
+  dashboard cannot turn a page open into a KV read;
 - **dashboard → *Feed cache* → "Check the cache"**: two public feed requests (one `?fresh=1`, one normal) and it
   reads back `X-Feed-Cache` / `X-Edge-Cache`. Whether Cloudflare's edge cache holds on a `*.workers.dev`
   hostname is not knowable from this repository; this is where it is known. No token, no KV beyond what the
