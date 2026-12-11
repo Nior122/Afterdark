@@ -953,6 +953,80 @@ const scenarios = [
     ],
   },
   {
+    // The owner's complaint was "ads work sometimes": the `video` slot was mounted only on
+    // the standalone direct-mode page, so pasted code appeared there and never under the
+    // player while browsing. Both surfaces have to carry it, and say so in the DOM.
+    name: 'the video slot renders under the player while browsing in public mode',
+    path: '#/watch/tg-vertical',
+    fetch: onlyWorker((url) => {
+      if (url.endsWith('/api/settings')) {
+        return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: { ...adsFixture } }), { status: 200 }))
+      }
+      if (url.endsWith('/api/videos')) {
+        return Promise.resolve(new Response(JSON.stringify({ videos: [verticalFeedVideo_] }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    }),
+    accepted: true,
+    expect: (text) => /Vertical Clip/.test(text) && /VIDEO AD/.test(text),
+    probes: (window) => {
+      const slot = window.document.querySelector('[data-ad-slot="video"]')
+      const title = [...window.document.querySelectorAll('h1')].find((h) => /Vertical Clip/.test(h.textContent || ''))
+      return [
+        ['the watch page carries the video slot', Boolean(slot)],
+        ['the slot states what it decided', slot?.getAttribute('data-ad-state') === 'on'],
+        ['and how much code it was given', Number(slot?.getAttribute('data-ad-chars') || 0) > 0],
+        ['the owner code is inside it', Boolean(slot?.querySelector('#ad-video-probe'))],
+        ['it sits under the player, above the title', Boolean(slot && title) &&
+          (slot.compareDocumentPosition(title) & window.Node.DOCUMENT_POSITION_FOLLOWING) > 0],
+      ]
+    },
+  },
+  {
+    // An SPA never reloads the document, so a once-per-document flag meant the global script
+    // fired exactly once per visit — "shows once and stops". It must arm on the page load and
+    // again on a NEW clip, but not when walking back off one.
+    name: 'the global ad script re-arms on each opened clip, not once per visit',
+    path: '/',
+    accepted: true,
+    fetch: onlyWorker((url) => {
+      const ads = {
+        ...adsFixture,
+        popunder: '<script>window.__popArmMarker = (window.__popArmMarker || 0) + 1</script>',
+      }
+      if (url.endsWith('/api/settings')) {
+        return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads }), { status: 200 }))
+      }
+      if (url.endsWith('/api/videos')) {
+        return Promise.resolve(new Response(JSON.stringify({ videos: [verticalFeedVideo_] }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    }),
+    poke: async (window) => {
+      await wait(500) // the load arm
+      const link = [...window.document.querySelectorAll('a[href*="watch/tg-vertical"]')][0]
+      if (link) link.dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }))
+      await wait(600) // the clip arm
+      const back = [...window.document.querySelectorAll('a[href*="#/"], a[href="/"]')][0]
+      if (back) back.dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }))
+      await wait(500)
+    },
+    expect: (text) => /Vertical Clip|Home/.test(text),
+    probes: (window) => {
+      // jsdom does not execute script elements created after the page loaded, so the count
+      // comes from how many times the tag was *attached* to the body — which is exactly the
+      // behaviour under test (one attach per arm), not from the script running.
+      const arms = [...window.document.body.querySelectorAll('script')].filter((el) =>
+        /__popArmMarker/.test(el.textContent || ''),
+      ).length
+      return [
+        ['the global script armed on the page load', arms >= 1, `${arms} arm(s)`],
+        ['and armed again when a new clip was opened', arms === 2, `${arms} arm(s)`],
+        ['walking back off a clip is not a new content view', arms <= 2, `${arms} arm(s)`],
+      ]
+    },
+  },
+  {
     name: 'video page shows its own ad slot',
     path: '/v/v-pov-kat-mar10/',
     fetch: okWorker('direct', { ads: adsFixture }),

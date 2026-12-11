@@ -16,6 +16,7 @@ import EmbedPlayer from '../components/EmbedPlayer'
 import TelegramPlayer from '../components/TelegramPlayer'
 import TelegramCta from '../components/TelegramCta'
 import WhatsAppCta from '../components/WhatsAppCta'
+import AdSlot from '../components/AdSlot'
 import PlayGate from '../components/PlayGate'
 import NotFoundPage from './NotFoundPage'
 import { channelPath, type Ad } from '../data/seed'
@@ -261,6 +262,12 @@ export default function WatchPage() {
             />
           )}
         </div>
+
+        {/* The `video` slot, under the player — on BOTH watch surfaces. It used to be
+            mounted only on the standalone direct-mode page, so the unit the owner pasted
+            into that slot appeared on one mode and never on the other, which reads exactly
+            like "my ads work sometimes". */}
+        <AdSlot slot="video" className="mt-4" />
 
         <h1 className="mt-4 line-clamp-2 text-[20px] font-bold leading-[1.3] tracking-[-0.02em] text-ink sm:text-[22px]">
           {video.title}
