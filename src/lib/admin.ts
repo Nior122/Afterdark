@@ -48,6 +48,13 @@ export interface AdminDraft {
 }
 
 /** Daily view totals from `vday:<Lagos-date>` buckets — see the Worker's views section. */
+export interface KvStats {
+  build?: string
+  isolateUptimeMs?: number
+  totals?: { ops: number; reads: number; writes: number; deletes: number; lists: number }
+  routes?: { route: string; requests: number; ops: number; reads: number; writes: number }[]
+}
+
 export interface AdminDailyViews {
   /** The Lagos calendar day (YYYY-MM-DD) the `count` belongs to. */
   day: string
@@ -324,8 +331,30 @@ export const admin = {
       counting: typeof raw.counting === 'boolean' ? raw.counting : null,
     }
   },
-  updateVideo: (id: string, patch: Partial<Pick<AdminVideo, 'title' | 'category' | 'description' | 'tags'>>) =>
-    request<{ ok: true }>(`videos/${encodeURIComponent(id)}`, {
+  /**
+   * `video` is the record as the Worker stored it. The dashboard applies it to the
+   * row it already has instead of refetching the whole catalogue, which used to be
+   * the single most expensive thing an owner could do in this admin (one rename
+   * cost ~913 KV reads: the save, then a full list refresh).
+   */
+  /**
+   * What this Worker instance has spent in KV, route by route (`GET /api/admin/kv-stats`).
+   * Free to call: the numbers are counted in the Worker's memory, so asking costs no
+   * KV operation at all. Older Workers answer 404 — the card then says so.
+   */
+  kvStats: async (): Promise<KvStats | null> => {
+    try {
+      const raw = await request<Partial<KvStats>>('kv-stats')
+      return raw && Array.isArray(raw.routes) ? (raw as KvStats) : null
+    } catch {
+      return null
+    }
+  },
+  updateVideo: (
+    id: string,
+    patch: Partial<Pick<AdminVideo, 'title' | 'category' | 'description' | 'tags'>>,
+  ) =>
+    request<{ ok: true; video?: Partial<AdminVideo> }>(`videos/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
@@ -346,18 +375,22 @@ export const admin = {
     return { ok: true as const, deleted, missing }
   },
   /** Bulk recategorise; same chunking as the delete. */
+  // `videos` is the set of saved rows, echoed so the dashboard can adopt them
+  // instead of re-listing the catalogue (one KV read per clip you do not need).
   bulkPatchVideos: async (ids: string[], patch: { category: string }) => {
     const updated: string[] = []
     const missing: string[] = []
+    const videos: AdminVideo[] = []
     for (const part of chunk(ids)) {
-      const result = await request<{ ok: true; updated: string[]; missing: string[] }>('videos/bulk-patch', {
-        method: 'POST',
-        body: JSON.stringify({ ids: part, ...patch }),
-      })
+      const result = await request<{ ok: true; updated: string[]; missing: string[]; videos?: AdminVideo[] }>(
+        'videos/bulk-patch',
+        { method: 'POST', body: JSON.stringify({ ids: part, ...patch }) },
+      )
       updated.push(...result.updated)
       missing.push(...result.missing)
+      if (Array.isArray(result.videos)) videos.push(...result.videos)
     }
-    return { ok: true as const, updated, missing }
+    return { ok: true as const, updated, missing, videos }
   },
   drafts: async () => {
     // Same version tolerance as settings: a malformed/absent list renders as
@@ -388,18 +421,23 @@ export const admin = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
+  // `video` is the freshly published row: the dashboard inserts it instead of
+  // re-listing the whole catalogue. Absent on an older Worker, where the caller
+  // falls back to prepending whatever it has.
   publishDraft: (id: string) =>
-    request<{ ok: true; video: { id: string; title: string } }>(
+    request<{ ok: true; video?: Partial<AdminVideo> }>(
       `drafts/${encodeURIComponent(id)}/publish`,
       { method: 'POST', body: '{}' },
     ),
   discardDraft: (id: string) =>
     request<{ ok: true }>(`drafts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  // `videos` carries the whole published rows so the dashboard can adopt them;
+  // without it the owner would need a Refresh (a full list = N KV reads) to see them.
   publishAllDrafts: (ids?: string[]) =>
-    request<{ ok: true; published: { id: string; title: string }[] }>('drafts/publish-all', {
-      method: 'POST',
-      body: JSON.stringify(ids ? { ids } : {}),
-    }),
+    request<{ ok: true; published: { id: string; title: string }[]; videos?: AdminVideo[] }>(
+      'drafts/publish-all',
+      { method: 'POST', body: JSON.stringify(ids ? { ids } : {}) },
+    ),
   rebuild: () =>
     request<{ ok: true; message: string }>('rebuild', { method: 'POST', body: '{}' }),
 }

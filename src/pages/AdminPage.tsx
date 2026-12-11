@@ -29,6 +29,7 @@ import {
   setToken,
   workerMissingFields,
   type AdminDailyViews,
+  type KvStats,
   type AdminDraft,
   type AdminSettings,
   type AdminVideo,
@@ -114,16 +115,20 @@ export default function AdminPage() {
   // Unsaved ad edits must not be overwritten by a background refresh.
   const [adsDirty, setAdsDirty] = useState(false)
   const countingOff = useRef(false)
+  // What the Worker instance has spent in KV. Free to read: counted in memory.
+  const [kvStats, setKvStats] = useState<KvStats | null>(null)
 
   useEffect(() => {
     applyNeutralMeta()
     document.title = 'AfterDark — dashboard'
   }, [])
 
+  /** The one place that asks for the whole catalogue. Returns what it got. */
   const refreshVideos = useCallback(async () => {
     const next = await admin.videos()
     setVideos(next.videos)
     setViewsTotal(next.viewsTotal)
+    return next.videos.length
   }, [])
 
   const refreshDrafts = useCallback(async () => {
@@ -131,19 +136,107 @@ export default function AdminPage() {
     setDrafts(next.drafts)
   }, [])
 
+  // Latest list, for the handlers that must not run inside a state updater.
+  const videosRef = useRef<AdminVideo[]>([])
+  useEffect(() => {
+    videosRef.current = videos
+  }, [videos])
+
+  /**
+   * Keep the list in step WITHOUT re-reading it.
+   *
+   * Every save used to end with `refreshVideos()`, i.e. a request for the entire
+   * catalogue. The Worker answers that from `snap:v1` in a handful of reads, but a
+   * cold catalogue read is one KV get per clip: 903 operations measured at ~300
+   * clips, and 5,005 at a full window, fifteen renamed titles being a fifth to a half
+   * of a day's free budget spent by the owner alone with no visitor anywhere. The
+   * dashboard is not allowed to do that any more: an edit patches the row it has, a
+   * delete drops it, and a full re-read is a button the owner presses.
+   *
+   * The merge order matters. The patch the owner typed is the baseline; the record
+   * the Worker echoes back wins for the fields the server owns (`updatedAt`, and a
+   * title it cleaned). Fields the server does not return — notably `views`, which the
+   * list computes separately and the raw record does not carry — are left alone, so a
+   * rename never blanks a row's count.
+   */
+  const EDITED_FIELDS = ['title', 'category', 'description', 'tags'] as const
+  const applyVideoEdit = useCallback(
+    (
+      id: string,
+      patch: Partial<AdminVideo>,
+      returned?: Partial<AdminVideo> | null,
+      // 'prepend' inserts a row this tab has never seen (a publish, or an upload that
+      // landed in Telegram while the dashboard was open) instead of dropping it.
+      insert?: 'prepend',
+    ) => {
+      setVideos((prev) => {
+        if (!prev.some((video) => video.id === id)) {
+          if (insert !== 'prepend') return prev
+          return [{ id, ...patch, ...(returned || {}) } as AdminVideo, ...prev]
+        }
+        return prev.map((video) => {
+          if (video.id !== id) return video
+          const fromServer: Partial<AdminVideo> = {}
+          for (const key of EDITED_FIELDS) {
+            if (returned && returned[key] !== undefined) {
+              (fromServer as Record<string, unknown>)[key] = returned[key]
+            }
+          }
+          return { ...video, ...patch, ...fromServer, updatedAt: returned?.updatedAt ?? Date.now() }
+        })
+      })
+    },
+    // EDITED_FIELDS is a literal defined beside this callback; React needs no dep.
+    [],
+  )
+  /** Adopt whole records the server handed back (bulk edits, bulk publish). */
+  const applyVideosFromServer = useCallback((records?: AdminVideo[]) => {
+    if (!records?.length) return
+    setVideos((prev) => {
+      const byId = new Map(records.map((video) => [video.id, video]))
+      const merged = prev.map((video) => {
+        const fresh = byId.get(video.id)
+        if (!fresh) return video
+        byId.delete(video.id)
+        return { ...video, ...fresh, id: video.id }
+      })
+      return byId.size ? [...byId.values(), ...merged] : merged
+    })
+  }, [])
+
+  const removeVideosLocally = useCallback((ids: string[]) => {
+    const gone = new Set(ids)
+    if (!gone.size) return
+    // Read the rows from a ref rather than inside the state updater: dropping a
+    // clip changes two pieces of state (the list and the total), and a setState
+    // call inside another updater is not something React promises to run once.
+    const removedViews = videosRef.current
+      .filter((video) => gone.has(video.id))
+      .reduce((sum, video) => sum + (video.views || 0), 0)
+    setVideos((prev) => prev.filter((video) => !gone.has(video.id)))
+    setViewsTotal((total) => Math.max(0, total - removedViews))
+  }, [])
+  const applyVideoCategoryLocally = useCallback((ids: string[], category: string) => {
+    const moved = new Set(ids)
+    if (!moved.size) return
+    setVideos((prev) => prev.map((video) => (moved.has(video.id) ? { ...video, category, updatedAt: Date.now() } : video)))
+  }, [])
+
   const loadAll = useCallback(async () => {
-    const [nextSettings, nextVideos, nextDrafts, nextDaily] = await Promise.all([
+    const [nextSettings, nextVideos, nextDrafts, nextDaily, nextKv] = await Promise.all([
       admin.settings(),
       admin.videos(),
       admin.drafts(),
       // A Worker predating the endpoint must never break the dashboard.
       admin.dailyViews().catch(() => null),
+      admin.kvStats().catch(() => null),
     ])
     setSettings(nextSettings)
     setDaily(nextDaily)
     setVideos(nextVideos.videos)
     setViewsTotal(nextVideos.viewsTotal)
     setDrafts(nextDrafts.drafts)
+    setKvStats(nextKv)
     setRedirectDraft(nextSettings.redirectUrl || '')
     setAdDraft((current) => (adsDirty ? current : { ...EMPTY_ADS, ...nextSettings.ads }))
   }, [adsDirty])
@@ -416,6 +509,7 @@ export default function AdminPage() {
       {/* Daily views — counts real (deduped) views and resets at 12:00 AM Lagos time. */}
       <DailyViewsCard
         daily={daily}
+        kvStats={kvStats}
         busy={busy === 'counting'}
         onSetCounting={(on) =>
           void run('counting', async () => {
@@ -564,25 +658,29 @@ export default function AdminPage() {
         <VideoManager
           videos={videos}
           viewsTotal={viewsTotal}
+          onRefresh={() => void run('refresh', async () => {
+            const count = await refreshVideos()
+            setNotice(`Re-read ${count} video${count === 1 ? '' : 's'} from your Worker.`)
+          })}
           busy={busy}
           onSave={(id, patch) =>
             run(`save:${id}`, async () => {
-              await admin.updateVideo(id, patch)
-              await refreshVideos()
+              const saved = await admin.updateVideo(id, patch)
+              applyVideoEdit(id, patch, saved.video)
               setNotice('Saved.')
             })
           }
           onDelete={(id) =>
             run(`delete:${id}`, async () => {
               await admin.deleteVideo(id)
-              await refreshVideos()
+              removeVideosLocally([id])
               setNotice('Deleted.')
             })
           }
           onBulkDelete={(ids) =>
             run('bulk-delete', async () => {
               const result = await admin.bulkDeleteVideos(ids)
-              await refreshVideos()
+              removeVideosLocally([...result.deleted, ...result.missing])
               setNotice(
                 `Deleted ${result.deleted.length} video${result.deleted.length === 1 ? '' : 's'}` +
                   (result.missing.length ? ` · ${result.missing.length} were already gone` : '') +
@@ -593,7 +691,10 @@ export default function AdminPage() {
           onBulkCategory={(ids, category) =>
             run('bulk-category', async () => {
               const result = await admin.bulkPatchVideos(ids, { category })
-              await refreshVideos()
+              // Adopt the saved rows when the Worker sends them; otherwise patch the
+              // category in place. Either way: no full re-list.
+              if (result.videos.length) applyVideosFromServer(result.videos)
+              else applyVideoCategoryLocally([...result.updated, ...result.missing], category)
               setNotice(
                 `Moved ${result.updated.length} video${result.updated.length === 1 ? '' : 's'} to ${category}` +
                   (result.missing.length ? ` · ${result.missing.length} were already gone` : '') +
@@ -792,9 +893,12 @@ export default function AdminPage() {
           busy={busy}
           onPublish={(id) =>
             run(`publish:${id}`, async () => {
-              await admin.publishDraft(id)
+              const published = await admin.publishDraft(id)
+              // Drafts are a short list, so re-read them. The catalogue is not, so
+              // insert the one row the server just created instead of paying a whole
+              // list (N KV reads) to learn that one clip exists.
+              applyVideoEdit(id, published.video || {}, undefined, 'prepend')
               await refreshDrafts()
-              await refreshVideos()
               setNotice('Published.')
             })
           }
@@ -815,8 +919,8 @@ export default function AdminPage() {
           onPublishAll={() =>
             run('publish-all', async () => {
               const result = await admin.publishAllDrafts()
+              applyVideosFromServer(result.videos)
               await refreshDrafts()
-              await refreshVideos()
               setNotice(`Published ${result.published.length} video${result.published.length === 1 ? '' : 's'}.`)
             })
           }
@@ -850,6 +954,7 @@ function VideoManager({
   onDelete,
   onBulkDelete,
   onBulkCategory,
+  onRefresh,
 }: {
   videos: AdminVideo[]
   viewsTotal: number
@@ -858,6 +963,8 @@ function VideoManager({
   onDelete: (id: string) => Promise<boolean>
   onBulkDelete: (ids: string[]) => Promise<boolean>
   onBulkCategory: (ids: string[], category: string) => Promise<boolean>
+  /** Re-read the catalogue. Everything else here updates the rows in place. */
+  onRefresh: () => void
 }) {
   const [query, setQuery] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('')
@@ -1034,6 +1141,17 @@ function VideoManager({
           <Pencil size={13} />
           Needs a caption
           <span className="rounded bg-raise px-1.5 py-0.5 font-mono text-[10.5px] text-body">{captionBacklog}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => void onRefresh()}
+          disabled={busy === 'refresh'}
+          data-refresh-videos=""
+          title="Re-read the whole catalogue from the Worker. Saves do NOT need this — they update the row in place — but a clip published from Telegram while this tab was open will only show up after it."
+          className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-[12px] font-semibold text-muted transition-colors hover:text-ink disabled:opacity-50"
+        >
+          {busy === 'refresh' ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+          Refresh
         </button>
         <p className="ml-auto text-[11.5px] text-muted">
           {filtered.length === videos.length
@@ -1847,10 +1965,12 @@ function formatCountdown(ms: number): string {
 
 function DailyViewsCard({
   daily,
+  kvStats = null,
   busy = false,
   onSetCounting,
 }: {
   daily: AdminDailyViews | null
+  kvStats?: KvStats | null
   busy?: boolean
   onSetCounting?: (on: boolean) => void
 }) {
@@ -1898,6 +2018,24 @@ function DailyViewsCard({
               </>
             )}
           </p>
+          {kvStats && (
+            <p className="mt-2 text-[11.5px] leading-relaxed text-muted" data-kv-stats="">
+              <span className="font-semibold text-ink">
+                {(kvStats.totals?.ops ?? 0).toLocaleString()} KV operations
+              </span>{' '}
+              spent by this Worker instance
+              {kvStats.isolateUptimeMs
+                ? ` in its ${kvStats.isolateUptimeMs < 60_000 ? 'first minute' : `${Math.floor(kvStats.isolateUptimeMs / 60_000)} min`}`
+                : ''}
+              {kvStats.routes?.length
+                ? ` · biggest: ${kvStats.routes.slice(0, 2).map((entry) => `${entry.route} (${entry.ops})`).join(', ')}`
+                : ''}
+              {' · '}
+              <span className="text-[11px]">
+                one container, not the whole account — but the shape is the answer: dashboard reads, feed reads, or a bot loop
+              </span>
+            </p>
+          )}
           {counting !== null && onSetCounting && (
             <p className="mt-2">
               <button

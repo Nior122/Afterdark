@@ -1969,8 +1969,13 @@ async function main() {
 
     zero()
     const targetId = warm.videos[0].id
-    await kadmin(`videos/${targetId}`, 'PATCH', JSON.stringify({ title: 'Renamed Under Audit' }))
+    const renamed = await (await kadmin(`videos/${targetId}`, 'PATCH', JSON.stringify({ title: 'Renamed Under Audit' }))).json()
     const renameOps = spent()
+    // The point of the echo: the dashboard patches the row it is holding instead of
+    // paying a whole list for one rename. No echo, no in-place update.
+    check('the rename reply carries the saved record',
+      renamed.video && renamed.video.id === targetId && renamed.video.title === 'Renamed Under Audit',
+      JSON.stringify(renamed).slice(0, 140))
     check('a rename costs a handful of operations', renameOps <= 10, JSON.stringify({ ops: renameOps }))
     zero()
     const afterRename = await (await kadmin('videos')).json()
@@ -1983,6 +1988,25 @@ async function main() {
     check('the public feed reads the catalogue once too', spent() <= 6 && feed.length === 12, JSON.stringify({ ops: spent() }))
     check('a renamed clip reads renamed on the public feed as well',
       feed.find((v) => v.id === targetId)?.title === 'Renamed Under Audit')
+
+    zero()
+    for (let i = 0; i < 10; i += 1) await call(kenv, 'https://worker.test/api/settings')
+    const tenSettings = spent()
+    check('ten settings asks cost one fill, not ten fan-outs', tenSettings <= 6,
+      JSON.stringify({ ops: tenSettings }))
+    zero()
+    const moved = await (await kadmin('videos/bulk-patch', 'POST',
+      JSON.stringify({ ids: [targetId, warm.videos[1].id], category: 'Homemade' }))).json()
+    check('a bulk recategorise echoes the rows it moved',
+      moved.updated.length === 2 && Array.isArray(moved.videos) && moved.videos.length === 2
+        && moved.videos.every((v) => v.category === 'Homemade'),
+      JSON.stringify({ updated: moved.updated, videos: (moved.videos || []).length }))
+    check('and it costs a fixed handful, not a re-list', spent() <= 12, JSON.stringify({ ops: spent() }))
+    zero()
+    const dropped = await (await kadmin(`videos/${warm.videos[2].id}`, 'DELETE')).json()
+    check('a delete answers with the id it removed', dropped.deleted === warm.videos[2].id, JSON.stringify(dropped))
+    check('and patches the catalogue cache instead of dropping it', spent() <= 8 && !!kv.map.get('snap:v1'),
+      JSON.stringify({ ops: spent() }))
 
     // --- view counting: off by default, and provably free when off
     zero()
@@ -2165,6 +2189,70 @@ async function main() {
           && !pass1.includes(clip(PAST_PAGE)),
         JSON.stringify({ after: pass1.length, oldest: pass1[pass1.length - 1] }))
     }
+  }
+
+  console.log('\u2014 KV telemetry: settings memo, and a ledger that costs nothing')
+  {
+    const kv = new MockKV()
+    const env = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: kv, ADMIN_TOKEN: 'admin-secret' }
+    let reads = 0, writes = 0, lists = 0
+    const o = { get: kv.get.bind(kv), put: kv.put.bind(kv), del: kv.delete.bind(kv), list: kv.list.bind(kv) }
+    kv.get = async (...a) => { reads += 1; return o.get(...a) }
+    kv.put = async (...a) => { writes += 1; return o.put(...a) }
+    kv.delete = async (...a) => { writes += 1; return o.del(...a) }
+    kv.list = async (...a) => { lists += 1; return o.list(...a) }
+    const spent = () => reads + writes + lists
+    const zero = () => { reads = 0; writes = 0; lists = 0 }
+
+    // /api/settings is asked by EVERY page of the site, and it used to read four or
+    // five keys each time — the only consumer that grew with traffic rather than with
+    // edits. Crawlers are traffic.
+    zero()
+    const first = await (await call(env, 'https://worker.test/api/settings')).json()
+    const firstOps = spent()
+    zero()
+    const second = await (await call(env, 'https://worker.test/api/settings')).json()
+    check('the settings reply is memoized in-isolate: a repeat costs no KV',
+      firstOps >= 3 && spent() === 0 && second.mode === first.mode,
+      JSON.stringify({ firstOps, secondOps: spent() }))
+    zero()
+    await call(env, 'https://worker.test/api/admin/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin-secret' },
+      body: JSON.stringify({ mode: first.mode === 'direct' ? 'public' : 'direct' }),
+    })
+    const writesForSwitch = spent()
+    zero()
+    const afterSwitch = await (await call(env, 'https://worker.test/api/settings')).json()
+    check('a settings write clears the memo, so /mode lands on the next request',
+      afterSwitch.mode !== first.mode && writesForSwitch >= 1,
+      JSON.stringify({ before: first.mode, after: afterSwitch.mode }))
+    zero()
+    const third = await (await call(env, 'https://worker.test/api/settings')).json()
+    // Free again — and, crucially, free with the NEW value cached. A memo that
+    // invalidated but then re-cached the old reply would serve a stale mode forever.
+    check('and the memo re-arms with the new value, not the old one',
+      spent() === 0 && third.mode === afterSwitch.mode,
+      JSON.stringify({ ops: spent(), mode: third.mode }))
+
+    // The ledger: the answer to "what is spending my KV", without spending any.
+    zero()
+    const unauth = await call(env, 'https://worker.test/api/admin/kv-stats')
+    const statsOps = spent()
+    check('kv-stats needs the admin token', unauth.status === 401, String(unauth.status))
+    check('and asking it costs zero KV operations', statsOps === 0, JSON.stringify({ ops: statsOps }))
+    const stats = await (await call(env, 'https://worker.test/api/admin/kv-stats', {
+      headers: { Authorization: 'Bearer admin-secret' },
+    })).json()
+    check('it reports totals and a per-route split',
+      typeof stats.totals?.ops === 'number' && stats.totals.ops > 0 && Array.isArray(stats.routes)
+        && stats.routes.some((entry) => /settings/.test(entry.route)),
+      JSON.stringify({ totals: stats.totals, routes: (stats.routes || []).map((r) => `${r.route}:${r.ops}`).slice(0, 4) }))
+    check('routes come back sorted by what they spent',
+      stats.routes.every((entry, index) => index === 0 || stats.routes[index - 1].ops >= entry.ops),
+      JSON.stringify(stats.routes.map((r) => r.ops)))
+    check('the admin POST shows up as its own route',
+      stats.routes.some((entry) => /admin/.test(entry.route)),
+      JSON.stringify(stats.routes.map((r) => r.route)))
   }
 
   console.log('\n' + `${passed} passed, ${failed} failed`)
