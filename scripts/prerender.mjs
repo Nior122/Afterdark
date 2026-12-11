@@ -4,10 +4,14 @@
  * The site is one app with two personalities (a runtime mode switch), and the
  * files below serve both:
  *
- *   dist/v/<id>/index.html   one page per video, 200, with a unique title,
- *                            description, canonical, Open Graph/Twitter tags and
- *                            a schema.org VideoObject block. The app is bundled
- *                            inside, so the player still works.
+ *   dist/watch/<id>/<slug>/index.html
+ *                            the canonical page per video: the title is in the URL,
+ *                            in the `<title>`, in the JSON-LD and in the sitemap.
+ *   dist/v/<id>/index.html   the same page at the old address (every link already in
+ *                            Telegram points there) — same head, canonical above,
+ *                            unique title, description, Open Graph/Twitter tags and a
+ *                            schema.org VideoObject block. The app is bundled inside,
+ *                            so the player still works.
  *   dist/admin/index.html    the owner dashboard (noindex, not linked anywhere)
  *   dist/index.html          the catalogue page — INDEXABLE, and the only static
  *                            crawl path into the video pages: it carries plain
@@ -52,6 +56,7 @@ import {
   robotsTxt,
   sitemapXml,
   videoBody,
+  videoHref,
   webSiteJsonLd,
 } from './seo.mjs'
 
@@ -228,6 +233,14 @@ const NOT_FOUND_HEAD = [
 const CRAWL_LINK_LIMIT = 24
 
 /**
+ * Where a clip's page lives, relative to the deploy root: `watch/<id>/<slug>/`.
+ * One place, because the file path written below and the `<a href>` a crawler
+ * reads must agree with what the app navigates to (`watchPath` in
+ * src/lib/site.ts) — three ways to spell one URL is how a site ends up with two.
+ */
+const watchHref = videoHref
+
+/**
  * Plain text links, INSIDE `<div id="root">`: React replaces the root's children
  * when it mounts, so a visitor never sees this list — while a crawler reading the
  * raw HTML (which is how it discovers links before, or without, executing script)
@@ -240,7 +253,7 @@ function crawlLinks(videos) {
   const items = picks
     .map((video) => {
       const bits = [video.category, video.duration].filter(Boolean).map((bit) => escapeHtml(bit)).join(' · ')
-      return `      <li><a href="${basePath}v/${encodeURIComponent(video.id)}/">${escapeHtml(video.title)}</a>${
+      return `      <li><a href="${basePath}${watchHref(video)}">${escapeHtml(video.title)}</a>${
         bits ? `<span> — ${bits}</span>` : ''
       }</li>`
     })
@@ -458,13 +471,19 @@ async function main() {
   }
 
   for (const video of videos) {
+    const page = withVideoBody(withHead(shell, headFor(video, covers)), video)
+    // The canonical page: /watch/<id>/<slug>/. A real file, so the URL answers 200
+    // on a host with no rewrite rules at all, and the crawler reads the title in
+    // the path, in the `<title>`, in the JSON-LD and in the sitemap — same words.
+    const canonical = join(dist, ...watchHref(video).split('/').filter(Boolean), 'index.html')
+    await mkdir(dirname(canonical), { recursive: true })
+    await writeFile(canonical, page, 'utf8')
+    // The old shape, kept for every link already sent out. Same head, so its
+    // rel=canonical names the page above: one document to Google, two addresses
+    // for a person holding a link from last month.
     const dir = join(dist, 'v', video.id)
     await mkdir(dir, { recursive: true })
-    await writeFile(
-      join(dir, 'index.html'),
-      withVideoBody(withHead(shell, headFor(video, covers)), video),
-      'utf8',
-    )
+    await writeFile(join(dir, 'index.html'), page, 'utf8')
   }
 
   const categories = categoryPages(videos, { minVideos: MIN_CATEGORY_CLIPS })

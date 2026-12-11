@@ -1,0 +1,40 @@
+# Cloudflare Pages — clean paths on a static host.
+#
+# The site moved from /#/watch/<id> (a HashRouter, which no host needed anything
+# for) to real paths. Real paths mean the host has to answer a URL it has no file
+# for, and Pages gives a 404 unless it is told otherwise.
+#
+# Deliberately NOT a `/*` catch-all. Two reasons:
+#
+#   1. `/watch/<id>/` and `/browse/<slug>/` are owned by functions/_middleware.ts,
+#      which answers them with the clip's real, indexable `<head>` (title, OG card,
+#      VideoObject) for videos published after the last build. A blanket rewrite
+#      here is applied before Functions run and would quietly turn every one of
+#      those pages into the bare catalogue shell — no preview, and a soft 404 for
+#      Google on a URL the sitemap advertises.
+#   2. A catch-all answers every misspelled URL and every probe (`/wp-login.php`,
+#      `/admin/settings`) with a 200 "page". The build writes the pages that
+#      should exist (dist/watch/…, dist/browse/…, dist/v/…, dist/admin/) and the
+#      middleware writes the live ones; everything else should stay a 404, which is
+#      what `404.html` is for.
+#
+# So: only the app's own catalogue routes, which carry nothing a crawler needs to
+# index and are unreachable from the sitemap. Files at a path always win over these
+# rules, so a route that later grows a prerendered page needs no edit here.
+#
+# Hosts with the same need, already configured in this repo: netlify.toml and
+# vercel.json (rewrite /* → /index.html), and GitHub Pages, which cannot rewrite at
+# all — on GitHub Pages only the built files answer, and dist/404.html catches the
+# rest.
+
+/explore /index.html 200
+/shorts /index.html 200
+/trending /index.html 200
+/subscriptions /index.html 200
+/library /index.html 200
+/history /index.html 200
+/watch-later /index.html 200
+/liked /index.html 200
+/results /index.html 200
+/results/* /index.html 200
+/channel/* /index.html 200

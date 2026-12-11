@@ -62,8 +62,10 @@ Once verified: **Sitemaps → Add a new sitemap → `sitemap.xml`**.
 - The sitemap lists the **catalogue page (`/`) first**, then every video page.
   Home used to be `noindex, follow`; that made Search Console report *"Excluded
   by 'noindex' tag"* on the one URL people actually share (and on every
-  `#/watch/<id>` link, which is the same document — the hash never reaches the
-  server), and left a JavaScript-only body with no links for a crawler to
+  `#/watch/<id>` link the old build copied, which is the same document — a fragment
+  never reaches the server), and left a JavaScript-only body with no links for a crawler to
+  (those links now redirect to `/watch/<id>/` before the app mounts, so nothing that
+  was ever shared points at a URL the crawler cannot read)
   follow. It is now an ordinary indexable page, canonical to `/`, carrying
   plain text links to the newest 24 clips inside `#root` — React replaces that
   list when it mounts, so visitors never see it, and it is text only, so nothing
@@ -132,18 +134,45 @@ https://<worker>/api/admin/settings` — `autoRebuild` tells you the Worker may
 fire rebuilds (either target counts; `github` only reflects GitHub config).
 The dashboard's **Rebuild site** button remains for manual runs either way.
 
-## 5 · What Google already gets from every video page
+## 4b · The URL changed: what to do about it
+
+Video pages used to be indexed at `/v/<id>/` while the app itself lived behind
+`/#/watch/<id>` — an address no crawler ever saw, and a title nowhere in the path.
+Now the clip's own page is **`/watch/<id>/<slug>/`** (the slug is the title, cut on a
+word boundary at 64 characters), that path is what the sitemap advertises, and
+`/v/<id>/` is an alias with the same content and a canonical pointing at it.
+
+What that means for a site that is already indexed:
+
+1. **Submit the new `sitemap.xml`** (Sitemaps → Add a new sitemap → `sitemap.xml`). The old one
+   is replaced at the same URL, so this is a re-read, not an addition — but do it by hand anyway,
+   because it is what tells Google the file changed today.
+2. **Leave `/v/<id>/` alone.** Nothing is redirected and nothing is removed: those pages still
+   answer 200 for the links already pasted into Telegram, and their `rel=canonical` moves the
+   signals. Expect both URLs to sit in the index for a few weeks, with the `/v/` entries marked
+   *"Duplicate, Google chose different canonical than user"* as they are re-crawled. That is the
+   transition working, not a fault.
+3. **Do not add a redirect from `/v/` to `/watch/`.** A person's saved link must keep opening the
+   clip in whichever mode the site is in, and a 301 would make every chat preview from before the
+   change crawl a second time for nothing. The canonical already says what it is.
+4. **Old `/#/watch/<id>` links keep working.** `src/main.tsx` turns a path-shaped fragment into the
+   clean path before React mounts (`legacyHashTarget` in `src/lib/site.ts`, with vectors pinned in
+   `scripts/verify-dom.cjs`), so a bookmark from last year opens the clip rather than the home grid.
+5. After a week, **Pages → Indexed, indexed** should show `/watch/…` rows; if it still shows only
+   `/v/…` rows, check Coverage for a `noindex` header coming from the host rather than the build
+   (section 7 covers the `curl -sI` read that tells them apart).
+
 
 | signal | how it's produced |
 | --- | --- |
 | unique `<title>` + `meta description` | prerender, from the video's own title/first description line |
-| `rel=canonical` | `VITE_SITE_URL/v/<id>/` — trailing slash is the canonical form everywhere |
+| `rel=canonical` | `VITE_SITE_URL/watch/<id>/<slug>/` — the clip's title in the path, trailing slash included. `/v/<id>/` is built as well (every link already sent points there) and carries the **same** canonical, so one clip is one document to Google whichever address a person holds |
 | `robots: index, follow, max-image-preview:large` | video pages **and the catalogue page**; `noindex, follow` on the fallback shells; `noindex` + `Disallow` on `/admin` |
 | **video object tags** (`og:video`, `og:video:secure_url`, `og:video:type`) | the same URL the page's own JSON-LD calls `contentUrl`. A chat app fetching `/v/<id>/` chooses between a player card and a plain link on exactly these tags, and the URL it points at is the page's own JSON-LD `contentUrl`, so the two can never disagree. No pixel size is claimed: the build knows the card's dimensions, never the clip's |
 | a **visible** breadcrumb on a category page | `BrowsePage` renders `Home › Category`, because the page's JSON-LD declares a `BreadcrumbList`. Markup for a trail nobody can see is the first thing a reviewer notices |
 | exactly one `robots` tag per document | `applyHead()` replaces the template's, never adds a second — two tags with different verdicts are read as `noindex` |
-| a static crawl path into every video | `dist/index.html` links the newest 24 `/v/<id>/` URLs inside `#root`; the sitemap covers the rest |
-| Open Graph + Twitter cards | title, description, poster, URL — link unfurls render a player card in social apps |
+| a static crawl path into every video | `dist/index.html` links the newest 24 **titled** `/watch/<id>/<slug>/` URLs inside `#root` — the same strings the sitemap advertises and the files the build wrote; the app's own cards link to those same URLs |
+| Open Graph + Twitter cards | title, description, poster, URL — link unfurls render a player card in social apps. `og:url` is the canonical watch URL, so a card previewed from the old `/v/` address points a crawler at the one page that counts |
 | schema.org `VideoObject` | name, description, `thumbnailUrl`, `uploadDate` (update-aware), duration, `contentUrl`/`embedUrl`, real `UserPlays` count from the view tracker |
 | `sitemap.xml` with `lastmod` + image extension | regenerated every build, retries the bot feed three times before falling back |
 | a static heading and caption on every video page | the raw document contains the same `<h1>` and the same description paragraph `DirectVideoPage` renders after hydration — nothing is shown to a crawler that a visitor does not see |

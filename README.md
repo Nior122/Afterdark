@@ -99,12 +99,12 @@ The site ships with a runtime switch, stored in the Worker's KV so it needs no r
 | Mode | What visitors get |
 | --- | --- |
 | `public` (default) | The full catalogue: home feed, categories, search, related videos. The home feed splits itself by length: clips **under 60 seconds** form a **Shorts** wall (uniform 9:16 grid tiles) at the top, and the longer videos — plus anything whose duration is unknown — list under **Latest videos** beneath it. Every sub-minute clip also wears a small red **Short** badge at its thumbnail's bottom-left corner wherever it is listed (wall, category grids, search rows, related videos). Phones get a fixed bottom tab bar — **Home · Categories · Shorts · Trending** — and `/#/shorts` is the full wall page |
-| `direct` | Link-only: no home page, no menu, no related videos, no links between videos. Each video opens **only** from its own URL `/v/<id>/` |
+| `direct` | Link-only: no home page, no menu, no related videos, no links between videos. Each video opens **only** from its own URL — `/watch/<id>/<slug>/`, or the older `/v/<id>/` |
 
 **Home-page redirect.** In `direct` mode the owner can point every non-video URL at an
 external link (an ad/affiliate offer, say). It is a **real 302** issued by
 `functions/_middleware.ts` — not a JavaScript hop — so it works with scripts disabled and ad
-networks see genuine traffic. Never redirected: video pages `/v/<id>/`, the dashboard
+networks see genuine traffic. Never redirected: video pages (`/watch/…`, `/v/…`), the dashboard
 `/admin`, `sitemap.xml`, `robots.txt` and every asset. With no URL set, the home page shows the
 neutral 18+ page instead. Set it from the dashboard (**Site mode → Home-page redirect**) or with
 `/redirect <url>` in the bot; `/redirect off` clears it. The dashboard is served as a plain `200`
@@ -126,7 +126,7 @@ Owner-pasted ad code, switched on/off live — no rebuild, no redeploy:
 | `native` | In-feed unit at the end of the content column |
 | `sidebar` | Under the sidebar navigation |
 | `footer` | Above the footer, every page |
-| `video` | Under the player on **every opened clip** — on `/watch/<id>/` and on the standalone `/v/<id>/` page, in both site modes |
+| `video` | Under the player on **every opened clip** — on the canonical `/watch/<id>/<slug>/` and on the standalone `/v/<id>/` page, in both site modes |
 | `popunder` | One global script (popunder / interstitial networks). How often it arms is a switch in the **Ads** tab — **once per opened clip** (default), once per visit, or on every page change. It is never once per browser document: an SPA does not reload, so a once-per-load flag means once per visit, which is what made a popunder "show once and stop" |
 
 Paste each network's snippet in the dashboard's **Ads** tab, then switch ads on (there, or with
@@ -167,12 +167,16 @@ Discovery never depends on internal links, in either mode:
 - `robots.txt` is `User-agent: *` / `Allow: /` / `Disallow: /admin` / `Sitemap: …/sitemap.xml` —
   the public catalogue is fully open, the admin console is kept out of the index, and crawlers get
   exactly the same HTML visitors get (no cloaking).
-- Every `/v/<id>/` page is a real static file with its own `<title>`, meta description,
-  `<meta name="robots" content="index, follow">`, canonical URL, Open Graph + Twitter cards
-  (`summary_large_image`) and a schema.org `VideoObject` block (`name`, `description`,
-  `thumbnailUrl`, `uploadDate`, `contentUrl`/`embedUrl`, `duration`).
-- `/`, the 404 shell and `/admin/` are `noindex` — the catalogue's hash routes are not per-video
-  URLs, so indexable content lives at the video URLs only. The shells are still `follow`, and
+- Every clip's canonical page — `/<id>`-and-title at **`/watch/<id>/<slug>/`** — is a real static
+  file with its own `<title>`, meta description, `<meta name="robots" content="index, follow">`,
+  canonical URL, Open Graph + Twitter cards (`summary_large_image`) and a schema.org `VideoObject`
+  block (`name`, `description`, `thumbnailUrl`, `uploadDate`, `contentUrl`/`embedUrl`, `duration`).
+  The words in the URL are the words in the title tag, the JSON-LD and the sitemap entry, produced
+  by one `videoSlug`/`slugify` pair that `verify.mjs` pins against the same vectors.
+- `/v/<id>/` is built too and answers 200, because links already sent in Telegram point at it. It is
+  an **alias**: the same head, `rel=canonical` pointing at the watch URL, and no sitemap entry — two
+  addresses, one document.
+- The 404 shell and `/admin/` are `noindex` (still `follow`), and
   `/admin` is also disallowed in `robots.txt`; a `/v/<id>/` URL that no video owns answers a
   real `404` instead of a soft one.
 
@@ -258,7 +262,7 @@ Two more switches live in the same places, and both exist because the free plan 
   hostname is not knowable from this repository; this is where it is known. No token, no KV beyond what the
   request would have cost anyway.
 
-With counting on, the machinery is the original one: every video page (`/v/<id>/` in both modes,
+With counting on, the machinery is the original one: every video page (`/watch/…` and its `/v/<id>/` alias, in both modes,
 and the catalogue's `/watch/:id`) posts once per load with a random browser-session id
 (sessionStorage, nothing identifying), the Worker dedupes per video per session with a 24 h marker
 (`view:<id>:<hash>`), the counter lives at `views:<id>`, ships in the feed as `views`, and the
@@ -336,7 +340,7 @@ baked into the build, so none of it needs a rebuild:
   [View counting (off by default)](#view-counting-off-by-default).
   Every row shows
   the thumbnail, view count,
-  added date, per-row category/rename/delete, plus **copy link** (canonical `/v/<id>/` URL) and
+  added date, per-row category/rename/delete, plus **copy link** (the canonical `/watch/<id>/<slug>/` URL) and
   **open page**.
 - **Ads, per slot** — each slot has its own enable next to the global toggle, and a preview mode
   outlines every slot on the live site without running third-party code (see [Ads](#ads)).
@@ -396,10 +400,10 @@ src/
   lib/admin.ts   typed client for the Worker's admin API (token in sessionStorage)
   lib/site.ts    canonical site URL, deployment base path
   lib/meta.ts    per-video <title>/description/Open Graph/VideoObject data
-  Root.tsx       path router for /v/<id>/ and /admin/, hash router + mode gate otherwise
+  Root.tsx       one BrowserRouter: /v/<id>/ alias, /admin/, and the app's own route table
   pages/         one component per route (DirectVideoPage, AdminPage, NotFoundPage…)
 scripts/
-  prerender.mjs       static /v/<id>/ pages, sitemap.xml, robots.txt, 404 shell
+  prerender.mjs       static /watch/<id>/<slug>/ + /v/<id>/ pages, sitemap.xml, robots.txt, 404 shell
   verify.mjs          checks the built HTML against the indexing rules
   verify:dom          mounts the app in jsdom (needs `npm i --no-save jsdom`)
 functions/_middleware.ts  Pages middleware: direct-mode 302, new-video fallback
@@ -466,8 +470,10 @@ is dark and `<div id="root">` is empty. Check, in this order:
   and none should be quoted as one. `faceForVideo(video)` returns the channel's face, so all
   uploads from one channel look like the same uploader; the per-video `avatar` field
   overrides it when you need to pin a specific face. Cards and rows show
-  `name · subscribers`; the watch page, subscriptions rail, search results and the bell
-  feed all read the same resolver. Each channel has a page — `/channel/:id`, reachable by
+  `name · subscribers`; the watch page, subscriptions rail and search results all read the
+  same resolver. (There is no notifications menu: with no account and no server-side feed, a
+  bell would only ever show invented rows — see the comment in `src/components/Header.tsx`.)
+  Each channel has a page — `/channel/:id`, reachable by
   clicking any uploader name or face, plus the sidebar subscriptions, the subscriptions rail
   and search results — listing every video attributed to it (`videosForChannel`). There are
   still no visitor accounts.
@@ -513,10 +519,19 @@ is dark and `<div id="root">` is empty. Check, in this order:
 
 ## Deployment
 
-The app is a static build — `npm run build` emits `dist/` with no server requirements. The
-catalogue uses a **HashRouter** (`/#/watch/…`) so it works from any path, while the indexable
-pages are real files: `dist/v/<id>/index.html` per video, `dist/admin/index.html`, `404.html`,
-`sitemap.xml` and `robots.txt`. Set `VITE_SITE_URL` (repo variable for Pages) to the public origin
+The app is a static build — `npm run build` emits `dist/` with no server requirements. It runs on
+**clean paths** (`/watch/<id>/<slug>/`, `/browse/<slug>/`, `/shorts`, `/results?q=…`), and every
+page that has to be indexable is a **real file**: `dist/watch/<id>/<slug>/index.html` per video,
+`dist/v/<id>/index.html` for the old links, `dist/browse/<slug>/index.html` per category,
+`dist/admin/index.html`, `404.html`, `sitemap.xml` and `robots.txt`.
+
+Routes that are *not* built as files (`/explore`, `/shorts`, `/results?q=…`) need the host to
+answer with the shell, which is what `public/_redirects` says for Cloudflare Pages and what
+`netlify.toml` / `vercel.json` already do. GitHub Pages cannot rewrite at all: there those paths
+fall through to `dist/404.html` (the same app shell, served with a 404 status) and still render —
+they are navigation, not content, so nothing that should rank depends on it. A `#/watch/<id>` link
+from the old build is rewritten to the clean path in `main.tsx` before anything mounts, so links
+already sent out keep opening the clip they name. Set `VITE_SITE_URL` (repo variable for Pages) to the public origin
 so canonical/OG URLs and the sitemap are absolute; it falls back to
 `https://nior122.github.io/Afterdark`.
 

@@ -288,10 +288,16 @@ if (check('sitemap.xml answers', sitemap.ok && sitemap.status === 200, sitemap.o
   check('every <loc> is on this hostname', offHost.length === 0, `${offHost.length} off-host, e.g. ${offHost.slice(0, 2).join(' ')}`)
   const doubled = locs.filter((loc) => loc.slice(loc.indexOf('://') + 3).includes('//'))
   check('no <loc> carries a doubled slash', doubled.length === 0, doubled.slice(0, 2).join(' '))
-  videoLoc = locs.find((loc) => /\/v\/[^/]+\/$/.test(loc)) || ''
+  // The canonical clip URL is /watch/<id>/<slug>/ now; /v/<id>/ is the alias every
+  // older share still points at. Both are probed below, because a domain migration is
+  // exactly the moment a wrong canonical becomes visible to Google.
+  videoLoc = locs.find((loc) => /\/watch\/[^/]+\/[^/]+\/$/.test(loc)) || locs.find((loc) => /\/v\/[^/]+\/$/.test(loc)) || ''
   categoryLoc = locs.find((loc) => /\/browse\/[^/]+\/$/.test(loc)) || ''
   check('the sitemap includes category pages', Boolean(categoryLoc), 'no /browse/ entry — this deploy predates the category pages')
-  if (!videoLoc) note('no /v/ entry in the sitemap', 'nothing to spot-check')
+  if (!videoLoc) note('no video entry in the sitemap', 'nothing to spot-check')
+  else if (/\/v\//.test(videoLoc) && !locs.some((loc) => /\/watch\//.test(loc))) {
+    note('the sitemap still lists /v/ URLs', 'this deploy predates the titled URLs — rebuild and redeploy the site')
+  }
   note('sitemap size', `${locs.length} URLs`)
 }
 
@@ -336,7 +342,9 @@ if (categoryLoc) {
     check('it is canonical to itself on this host', onSite(first(category.body, /<link rel="canonical" href="([^"]+)"/)))
     check('it is indexable', /content="index, follow/.test(category.body))
     check('it shows a breadcrumb a crawler can read', /aria-label="Breadcrumb"/.test(category.body))
-    check('it lists clips rather than an empty shell', /\/v\//.test(category.body))
+    check('it lists clips rather than an empty shell',
+      /\/watch\//.test(category.body) || /\/v\//.test(category.body),
+      'no clip link in the raw HTML — the category page is a shell to a crawler')
   }
 }
 
@@ -348,12 +356,30 @@ if (check('/admin/ answers', admin.ok && admin.status < 400, admin.ok ? String(a
   const hidden = /noindex/i.test(admin.robotsHeader) || /name="robots" content="[^"]*noindex/i.test(admin.body)
   check('/admin/ tells crawlers to stay out', hidden, `header="${admin.robotsHeader}"`)
 }
-const ghost = await grab(`${siteBase}/v/this-id-does-not-exist-99999/`)
-if (ghost.ok) {
-  const safe = ghost.status === 404 || /noindex/i.test(ghost.robotsHeader) || /content="[^"]*noindex/i.test(ghost.body)
-  check('an unknown video id is not indexable', safe, `${ghost.status} header="${ghost.robotsHeader}"`)
-} else {
-  note('unknown-id probe failed', ghost.error)
+for (const ghostPath of ['/v/this-id-does-not-exist-99999/', '/watch/this-id-does-not-exist-99999/']) {
+  const ghost = await grab(`${siteBase}${ghostPath}`)
+  if (ghost.ok) {
+    const safe = ghost.status === 404 || /noindex/i.test(ghost.robotsHeader) || /content="[^"]*noindex/i.test(ghost.body)
+    check(`an unknown video id is not indexable (${ghostPath.split('/')[1]})`, safe,
+      `${ghost.status} header="${ghost.robotsHeader}"`)
+  } else {
+    note('unknown-id probe failed', ghost.error)
+  }
+}
+
+// The alias must not become a second copy of the clip in the index. On a host whose
+// middleware renders `/watch/<id>/` live, this is also the proof that the titled URL
+// — not the address that happened to be requested — is what gets published.
+if (videoLoc && /\/watch\//.test(videoLoc)) {
+  const legacyPath = videoLoc.replace(/\/watch\/([^/]+)\/[^/]+\/$/, '/v/$1/')
+  if (legacyPath !== videoLoc) {
+    const alias = await grab(absolute(legacyPath))
+    if (check('the old /v/<id>/ address still answers', alias.ok && alias.status === 200, alias.ok ? String(alias.status) : alias.error)) {
+      const aliasCanonical = first(alias.body, /<link rel="canonical" href="([^"]+)"/)
+      check('and it names the titled watch URL as canonical',
+        aliasCanonical.replace(/\/+$/, '') === videoLoc.replace(/\/+$/, ''), aliasCanonical)
+    }
+  }
 }
 
 // ------------------------------------------------------ what is deployed ----

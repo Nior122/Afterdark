@@ -39,7 +39,7 @@ import {
 import { captionHint, captionIssues, captionReason } from '../lib/captions'
 import { readFeedCacheMarkers, type FeedCacheProbe } from '../lib/feedcache'
 import { applyNeutralMeta } from '../lib/meta'
-import { adminPath, deployBase, videoPath, videoUrl } from '../lib/site'
+import { adminPath, deployBase, watchPath, watchUrl } from '../lib/site'
 import {
   AD_POP_ARM_MODES,
   AD_SLOT_NAMES,
@@ -1280,7 +1280,10 @@ function VideoManager({
   }
 
   async function copyLink(video: AdminVideo) {
-    const link = videoUrl(video.id)
+    // The canonical URL, title included — the same string the site's own share
+    // button produces, so what the owner pastes in Telegram is what a visitor
+    // ends up reading. (`/v/<id>/` still answers, for links already sent.)
+    const link = watchUrl(video.id, video.title)
     try {
       await navigator.clipboard.writeText(link)
     } catch {
@@ -1315,7 +1318,8 @@ function VideoManager({
     )
   }
 
-  const openHref = (id: string) => `${deployBase().replace(/\/$/, '')}${videoPath(id)}`
+  const openHref = (video: AdminVideo) =>
+    `${deployBase().replace(/\/$/, '')}${watchPath(video.id, video.title)}`
 
   return (
     <div className="mt-4">
@@ -1603,7 +1607,7 @@ function VideoManager({
                   {copiedId === video.id ? <Check size={15} className="text-emerald-600" /> : <Copy size={15} />}
                 </IconButton>
                 <a
-                  href={openHref(video.id)}
+                  href={openHref(video)}
                   target="_blank"
                   rel="noreferrer noopener"
                   title="Open video page"

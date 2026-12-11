@@ -269,11 +269,11 @@ async function run() {
     navAnchors.length === 4 &&
       ['Home', 'Categories', 'Shorts', 'Trending'].every((label, i) => navAnchors[i].textContent.trim() === label),
     JSON.stringify(navAnchors.map((a) => a.textContent)))
-  check('bottom nav: hash-route hrefs and the home tab marked current',
-    (navAnchors[0]?.getAttribute('href') || '').endsWith('#/') &&
+  check('bottom nav: real-path hrefs, no fragment, and the home tab marked current',
+    !(navAnchors[0]?.getAttribute('href') || '').includes('#') &&
       ['/explore', '/shorts', '/trending'].every((href) => navAnchors.some((a) => (a.getAttribute('href') || '').includes(href))) &&
       navAnchors[0]?.getAttribute('aria-current') === 'page')
-  const domShorts = mountApp('/#/shorts', 'public')
+  const domShorts = mountApp('/shorts/', 'public')
   await wait(700)
   const shortsPageText = domShorts.window.document.body.textContent
   check('shorts page: lists the sub-minute clip and nothing longer',
@@ -325,7 +325,7 @@ async function run() {
     id: 'tg-guard-1', title: 'Guarded File Clip', category: 'Homemade',
     sourceUrl: 'https://files.example.test/clip.mp4', createdAt: Date.parse('2026-10-10T00:00:00Z'),
   }]
-  const guardDom = mountApp('/#/watch/tg-guard-1', 'public')
+  const guardDom = mountApp('/watch/tg-guard-1/', 'public')
   await wait(700)
   const guardVideo = guardDom.window.document.querySelector('[data-capture-guard] video')
   check(
@@ -368,9 +368,10 @@ async function run() {
       !guardDom.window.document.querySelector('[data-play-gate]'))
 
     // ---- what a shared link becomes (src/lib/site.ts shareUrl) ----
-    // A chat app builds its preview card from the HTML at the URL, so the link
-    // the site hands out must be the video's own prerendered /v/ page. The
-    // in-app /watch/ route is the same video but a bare shell to a bot.
+    // The canonical URL, title and all. It used to be the /v/ page because that was
+    // the only address with an og: block in its HTML; the watch page is prerendered
+    // with the identical head now, so the link a person copies, the link the sitemap
+    // advertises and the page a chat app previews are one URL instead of three.
     const prompts = []
     guardDom.window.prompt = (title, value) => {
       prompts.push(value)
@@ -382,8 +383,8 @@ async function run() {
     check('share: the watch page exposes a Share action', Boolean(sharePill))
     sharePill?.click()
     await wait(30)
-    check('share: the copied link is the video page that previews, not the SPA route',
-      prompts.length === 1 && prompts[0] === 'https://afterdark.test/v/tg-guard-1/',
+    check('share: the copied link is the canonical titled URL',
+      prompts.length === 1 && prompts[0] === 'https://afterdark.test/watch/tg-guard-1/guarded-file-clip/',
       JSON.stringify(prompts))
 
     const kebab = guardDom.window.document.querySelector('button[aria-label="More actions"]')
@@ -396,11 +397,40 @@ async function run() {
     check('share: the card menu has the same action', Boolean(shareItem))
     shareItem?.click()
     await wait(30)
-    check('share: the card menu copies the same preview-ready link',
-      prompts.length === 1 && prompts[0] === 'https://afterdark.test/v/tg-guard-1/',
+    check('share: the card menu copies the same titled URL, not a /v/ alias',
+      prompts.length === 1 && prompts[0] === 'https://afterdark.test/watch/tg-guard-1/guarded-file-clip/',
       JSON.stringify(prompts))
+    // The address bar itself: a link that arrived without the title gets it added,
+    // by replace (Back must still leave the clip the way it was found).
+    check('route: the watch page put the title in the address bar',
+      /\/watch\/tg-guard-1\/guarded-file-clip\/$/.test(guardDom.window.location.pathname),
+      guardDom.window.location.pathname)
   }
   feedVideos = []
+
+  // ---- links from before the clean-URL change (src/lib/site.ts legacyHashTarget) ----
+  // Shared in Telegram, bookmarked, written into other people's pages: these cannot
+  // 404 and cannot land on the home grid. The rewrite runs in main.tsx before
+  // anything mounts, so the function is exercised here with its real inputs.
+  {
+    const { legacyHashTarget } = require(bundle)
+    const VECTORS = [
+      ['#/watch/tg-1', '/watch/tg-1/', 'the app route an older build copied'],
+      ['#/watch/tg-1/', '/watch/tg-1/', 'a trailing slash changes nothing'],
+      ['#/results?q=pov', '/results/?q=pov', 'the query survives the move'],
+      ['#/browse/Pornhub', '/browse/Pornhub/', 'a category link'],
+      ['#/shorts', '/shorts/', 'a tab link'],
+      ['#top', '', 'a plain fragment is not a route'],
+      ['#t=40', '', 'a player timestamp is not a route'],
+      ['#/', '', 'an empty hash is the home page already'],
+      ['#/watch/tg-1', '/Afterdark/watch/tg-1/', 'under a sub-path deployment'],
+    ]
+    for (const [hash, want, why] of VECTORS) {
+      const base = hash === '#/watch/tg-1' && want.startsWith('/Afterdark') ? '/Afterdark/' : '/'
+      check(`legacy hash ${hash} → ${want || 'left alone'} (${why})`, legacyHashTarget(hash, base) === want,
+        legacyHashTarget(hash, base))
+    }
+  }
 
   dom = mountApp('/v/v-pov-tatum-christine/', 'direct')
   await wait(600)
@@ -757,8 +787,9 @@ async function run() {
     const meta = (attr, key) => head.querySelector(`meta[${attr}="${key}"]`)?.getAttribute('content') || ''
     check('the browser page is indexable with the large image preview',
       meta('name', 'robots') === 'index, follow, max-image-preview:large', meta('name', 'robots'))
-    check('canonical points at the /v/ page, not the /watch/ URL the app is on',
-      /\/v\/v-long\/$/.test(head.querySelector('link[rel="canonical"]')?.href || ''),
+    check('canonical points at the titled watch URL, the page the sitemap advertises',
+      /^https:\/\/afterdark\.test\/watch\/v-long\/pov-milf-slut-with-huge-watermelons-takes-on-a-huge-cock-kat\/$/.test(
+        head.querySelector('link[rel="canonical"]')?.href || ''),
       head.querySelector('link[rel="canonical"]')?.href)
     check('the JSON-LD the browser writes parses and is a VideoObject', (() => {
       const raw = head.querySelector('script[type="application/ld+json"]')?.textContent || '{}'

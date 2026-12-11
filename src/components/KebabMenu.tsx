@@ -11,17 +11,23 @@ import {
   Trash2,
 } from 'lucide-react'
 import { useClickOutside, useEscape } from '../lib/hooks'
-import { shareUrl } from '../lib/site'
+import { shareUrl, watchPath } from '../lib/site'
 import { useStore } from '../lib/store'
 
 interface KebabMenuProps {
   videoId: string
+  /**
+   * The clip's title, so this menu's "watch" and "copy link" build the same URL the
+   * card links to (`/watch/<id>/<slug>/`). Optional: the id-only address opens the
+   * same clip and the page adds the slug on arrival.
+   */
+  title?: string
   advertiser?: string
   onDelete?: () => void
   menuAlign?: 'left' | 'right'
 }
 
-export default function KebabMenu({ videoId, advertiser, onDelete, menuAlign = 'right' }: KebabMenuProps) {
+export default function KebabMenu({ videoId, title = '', advertiser, onDelete, menuAlign = 'right' }: KebabMenuProps) {
   const { watchLater, liked, toggleWatchLater, toggleLike } = useStore()
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -37,7 +43,7 @@ export default function KebabMenu({ videoId, advertiser, onDelete, menuAlign = '
   async function share() {
     // Share the video's own prerendered page: it is the only URL that carries
     // the Open Graph tags a chat app turns into a thumbnail + caption card.
-    const url = shareUrl(videoId)
+    const url = shareUrl(videoId, title)
     try {
       await navigator.clipboard.writeText(url)
       setCopied(true)
@@ -115,7 +121,7 @@ export default function KebabMenu({ videoId, advertiser, onDelete, menuAlign = '
             type="button"
             role="menuitem"
             onClick={() => {
-              navigate(`/watch/${videoId}`)
+              navigate(watchPath(videoId, title))
               close()
             }}
             className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left text-[13.5px] text-ink hover:bg-panel"

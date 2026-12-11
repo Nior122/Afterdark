@@ -1,3 +1,5 @@
+
+import { watchPath } from '../lib/site'
 import { Link } from 'react-router-dom'
 import { BadgeCheck } from 'lucide-react'
 import type { Ad, Video } from '../data/seed'
@@ -23,7 +25,7 @@ export default function VideoRow({ video, description, compact = false }: VideoR
   return (
     <div className={`group/row flex gap-3 ${compact ? '' : 'gap-4'}`}>
       <Link
-        to={`/watch/${video.id}`}
+        to={watchPath(video.id, video.title)}
         className={`relative shrink-0 overflow-hidden rounded-xl bg-raise ${
           video.isPortrait
             ? compact
@@ -59,7 +61,7 @@ export default function VideoRow({ video, description, compact = false }: VideoR
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
             <Link
-              to={`/watch/${video.id}`}
+              to={watchPath(video.id, video.title)}
               className={`line-clamp-2 font-semibold leading-[1.35] text-ink ${
                 compact ? 'text-[14px]' : 'text-[17px]'
               }`}
@@ -104,7 +106,7 @@ export default function VideoRow({ video, description, compact = false }: VideoR
             )}
           </div>
 
-          {!compact && <KebabMenu videoId={video.id} />}
+          {!compact && <KebabMenu videoId={video.id} title={video.title} />}
         </div>
       </div>
     </div>

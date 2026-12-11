@@ -66,8 +66,67 @@ export const absoluteUrl = (siteUrl, path) => {
   return `${siteUrl}/${String(path).replace(/^(\.\/)+/, '').replace(/^\/+/, '')}`
 }
 
-export const videoPageUrl = (siteUrl, id) =>
-  `${siteUrl.replace(/\/+$/, '')}/v/${encodeURIComponent(id)}/`
+/** Kept in step with `SLUG_MAX` in src/lib/site.ts (verify.mjs pins both). */
+const SLUG_MAX = 64
+
+/**
+ * Title → words for the URL. This is the build-side mirror of `slugify` in
+ * src/lib/site.ts — scripts cannot import from src/, so the two are pinned
+ * against the same vectors by scripts/verify.mjs instead. The reason it matters:
+ * the page the build writes must sit at the URL the app would generate for the
+ * same clip, or every video has two URLs and the prerendered one is never
+ * reached from inside the site.
+ */
+export function videoSlug(title) {
+  const words = String(title || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  if (words.length <= SLUG_MAX) return words
+  const cut = words.slice(0, SLUG_MAX)
+  const back = cut.lastIndexOf('-')
+  return (back > 24 ? cut.slice(0, back) : cut).replace(/-+$/g, '')
+}
+
+const siteRoot = (siteUrl) => String(siteUrl || '').replace(/\/+$/, '')
+
+/**
+ * The canonical URL of a clip: `/watch/<id>/<slug>/`.
+ *
+ * Takes the whole video (or a bare id, which simply yields the slugless form) so
+ * a caller cannot write the canonical URL with one title and the file at another.
+ * The id leads because links already posted in Telegram carry nothing but the id,
+ * and because a caption is edited — a title change must move the decoration, never
+ * break the address.
+ */
+export const videoPageUrl = (siteUrl, video) => {
+  const id = video && typeof video === 'object' ? video.id : video
+  const title = video && typeof video === 'object' ? video.title : ''
+  const base = `${siteRoot(siteUrl)}/watch/${encodeURIComponent(id)}/`
+  const slug = videoSlug(title)
+  return slug ? `${base}${encodeURIComponent(slug)}/` : base
+}
+
+/**
+ * The same path, relative to the deploy root and without a leading slash — what a
+ * build-time `<a href>` needs, where the site's `base` tag does the rest. One
+ * function, because the file the build writes, the link a crawler reads and the
+ * URL the app navigates to have to be the same string.
+ */
+export const videoHref = (video) => {
+  const slug = videoSlug(video && video.title)
+  return `watch/${encodeURIComponent(video && video.id)}/${slug ? `${encodeURIComponent(slug)}/` : ''}`
+}
+
+/**
+ * The old shape, `/v/<id>/`. Still built, still served, never canonical: it is
+ * what every link sent before the title entered the URL points at, and its page
+ * carries the same `rel=canonical` as the watch page so the two are one document
+ * to a crawler instead of two competing copies.
+ */
+export const legacyVideoUrl = (siteUrl, id) => `${siteRoot(siteUrl)}/v/${encodeURIComponent(id)}/`
 
 export function isoDate(addedAt) {
   const raw = String(addedAt || '').trim()
@@ -274,7 +333,7 @@ export function videoJsonLd(siteUrl, video) {
     description: metaDescription(video),
     thumbnailUrl: [absoluteUrl(siteUrl, video.thumbnail)],
     uploadDate: isoDate(video.updatedAt || video.addedAt),
-    url: videoPageUrl(siteUrl, video.id),
+    url: videoPageUrl(siteUrl, video),
     ...(duration ? { duration } : {}),
     ...playerUrls(video),
     isFamilyFriendly: false,
@@ -349,7 +408,7 @@ export function buildHead(siteUrl, video, { verification = '', cover = null } = 
   const tagList = [...new Set([video.category, ...(video.tags || [])].map((tag) => String(tag || '').trim()).filter(Boolean))]
   const coverPath = cover && cover.path ? String(cover.path) : ''
   const image = absoluteUrl(siteUrl, coverPath || video.thumbnail)
-  const url = videoPageUrl(siteUrl, video.id)
+  const url = videoPageUrl(siteUrl, video)
   const sized = coverPath
     ? [
         `<meta property="og:image:width" content="${Number(cover.width) || 0}" />`,
@@ -460,7 +519,7 @@ export function collectionJsonLd(siteUrl, page) {
             .map((video, index) => ({
               '@type': 'ListItem',
               position: index + 1,
-              url: videoPageUrl(siteUrl, video.id),
+              url: videoPageUrl(siteUrl, video),
               name: video.title,
             })),
         },
@@ -532,7 +591,7 @@ export function categoryBody(page, { basePath = '/' } = {}) {
     .reverse()
     .map((video) => {
       const bits = [video.duration, video.category].filter(Boolean).map((bit) => String(bit).trim()).join(' · ')
-      return `      <li><a href="${basePath}v/${encodeURIComponent(video.id)}/">${escapeHtml(String(video.title).trim())}</a>${
+      return `      <li><a href="${basePath}${videoHref(video)}">${escapeHtml(String(video.title).trim())}</a>${
         bits ? `<span> — ${escapeHtml(bits)}</span>` : ''
       }</li>`
     })
@@ -598,7 +657,7 @@ export function sitemapXml(siteUrl, videos, covers = new Map(), { includeHome = 
     const thumb = poster ? absoluteUrl(siteUrl, poster) : ''
     return [
       '  <url>',
-      `    <loc>${escapeXml(videoPageUrl(siteUrl, video.id))}</loc>`,
+      `    <loc>${escapeXml(videoPageUrl(siteUrl, video))}</loc>`,
       `    <lastmod>${isoDate(video.updatedAt || video.addedAt).slice(0, 10)}</lastmod>`,
       thumb
         ? '    <image:image>\n'

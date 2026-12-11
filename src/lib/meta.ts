@@ -1,5 +1,5 @@
 import type { Video } from '../data/seed'
-import { absoluteUrl, SITE_NAME, videoUrl } from './site'
+import { absoluteUrl, SITE_NAME, watchUrl } from './site'
 import { resolveSource } from './video'
 
 /**
@@ -69,7 +69,7 @@ function tagListFor(video: Video): string[] {
 /** schema.org VideoObject for a video, as a plain object. */
 export function videoJsonLd(video: Video): Record<string, unknown> {
   const image = absoluteUrl(video.thumbnail)
-  const pageUrl = videoUrl(video.id)
+  const pageUrl = watchUrl(video.id, video.title)
   const source = resolveSource(video.videoUrl)
   const data: Record<string, unknown> = {
     '@context': 'https://schema.org',
@@ -143,7 +143,12 @@ export function applyVideoMeta(video: Video): void {
   const title = pageTitleFor(video)
   const description = metaDescriptionFor(video)
   const image = absoluteUrl(video.thumbnail)
-  const canonical = videoUrl(video.id)
+  // The canonical address carries the clip's title, which is what a search result
+  // URL shows a person. Same rule as the build (videoPageUrl in scripts/seo.mjs)
+  // and the same function pair as the app's own links — if these three ever
+  // disagree, every video has two URLs and the prerendered one is the one nobody
+  // links to.
+  const canonical = watchUrl(video.id, video.title)
 
   document.title = title
   upsertMeta('name', 'description', description)

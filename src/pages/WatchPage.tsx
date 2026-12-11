@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
   Bell,
   Bookmark,
@@ -24,7 +24,8 @@ import { useCaptureShield, videoGuardProps } from '../lib/anticapture'
 import { avatarFallbackFor } from '../lib/avatars'
 import { channelForVideo, faceForVideo } from '../lib/uploader'
 import { usePageTitle } from '../lib/hooks'
-import { shareUrl } from '../lib/site'
+import { shareUrl, watchPath } from '../lib/site'
+import { applyVideoMeta } from '../lib/meta'
 import { useStore } from '../lib/store'
 import { reportVideoView } from '../lib/views'
 import { formatCount, resolveSource } from '../lib/video'
@@ -66,6 +67,7 @@ function ActionPill({
 export default function WatchPage() {
   const { id = '' } = useParams()
   const navigate = useNavigate()
+  const location = useLocation()
   const {
     getVideo,
     removeVideo,
@@ -85,6 +87,29 @@ export default function WatchPage() {
   const ad = video && 'isAd' in video && video.isAd ? (video as Ad) : null
 
   usePageTitle(video?.title ?? 'Video')
+  // The watch page is the canonical URL now (the build writes a real file at it),
+  // so it owns the metadata the /v/ page used to be the only carrier of.
+  useEffect(() => {
+    if (video) applyVideoMeta(video)
+  }, [video?.id, video?.title])
+  /**
+   * Put the title in the address bar, once.
+   *
+   * Links can legitimately arrive without the slug (`/watch/<id>/` from the bot,
+   * from an old share, from a typed URL), and a clip can be renamed while someone
+   * is looking at it. A `replace` navigation fixes the address without adding a
+   * history entry, so Back still leaves the clip the way the visitor found it — and
+   * because the slug is never used to resolve anything, a stale one is only ever
+   * cosmetic, never a 404.
+   */
+  useEffect(() => {
+    if (!video) return
+    // Router-relative path: a deployment under /Afterdark/ must not be compared
+    // against window.location.pathname, which carries that prefix.
+    const here = location.pathname.replace(/\/+$/, '')
+    const want = watchPath(video.id, video.title).replace(/\/+$/, '')
+    if (want !== here && want.startsWith(`/watch/${video.id}`)) navigate(`${want}/`, { replace: true })
+  }, [video?.id, video?.title])
   useEffect(() => {
     if (id) recordHistory(id)
   }, [id, recordHistory])
@@ -141,9 +166,10 @@ export default function WatchPage() {
     ].join('\n')
 
   async function copyLink() {
-    // The /v/ page, not /watch/: a chat preview is built from the HTML that URL
-    // serves, and only /v/<id>/ ships the card's thumbnail and caption.
-    const link = shareUrl(video!.id)
+    // The canonical watch URL. It used to be /v/<id>/ here because that was the
+    // only address with prerendered Open Graph tags — the watch page has its own
+    // built file now, so the card and the address a person pastes are the same URL.
+    const link = shareUrl(video!.id, video!.title)
     try {
       await navigator.clipboard.writeText(link)
       setCopied(true)
@@ -354,6 +380,7 @@ export default function WatchPage() {
             />
             <KebabMenu
               videoId={video.id}
+              title={video.title}
               advertiser={ad?.advertiser}
               onDelete={
                 video.id.startsWith('u-')

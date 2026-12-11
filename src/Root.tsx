@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { BrowserRouter, HashRouter, Route, Routes, useParams } from 'react-router-dom'
+import { BrowserRouter, Route, Routes, useParams } from 'react-router-dom'
 import App from './App'
 import AgeGate from './components/AgeGate'
 import ErrorBoundary from './components/ErrorBoundary'
@@ -12,19 +12,20 @@ import { useSiteSettings } from './lib/settings'
 /**
  * Picks the app for the URL. Exactly one router is mounted at a time.
  *
- *   /v/<id>/   own prerendered file → path router → standalone video page
- *   /browse/<slug>/  own prerendered file → path router → hops into the app's
- *                   category route, so a visit from Google or a shared link
- *                   lands on the listing rather than on the home grid
- *   /admin/    own prerendered file → path router → owner dashboard
- *   anything else → the catalogue's hash routes, or the neutral 404 when the
- *                   owner has switched the site to direct-link mode
+ *   /v/<id>/       own prerendered file → path router → hops to the canonical
+ *                  /watch/<id>/<slug>/ in catalogue mode, stays the standalone
+ *                  player in direct-link mode. It is the address every link sent
+ *                  before the title joined the URL points at.
+ *   /admin/        own prerendered file → path router → owner dashboard
+ *   anything else (/watch/…, /browse/…, /shorts, /results) → the app's own
+ *                  route table, on real paths, or the neutral 404 when the owner
+ *                  has switched the site to direct-link mode
  *
  * Important: everything that can render a <Link> must live *inside* a router.
  * The age gate is therefore mounted inside each branch, not above this
  * component (it renders the wordmark, which links home).
  */
-type RouteKind = 'video' | 'admin' | 'browse' | 'site'
+type RouteKind = 'video' | 'admin' | 'site'
 
 function routeKind(): RouteKind {
   const base = deployBase()
@@ -32,7 +33,8 @@ function routeKind(): RouteKind {
   const relative = (path.startsWith(base) ? path.slice(base.length) : path).replace(/^\/+/, '')
   if (relative === 'v' || relative.startsWith('v/')) return 'video'
   if (relative === 'admin' || relative.startsWith('admin/')) return 'admin'
-  if (relative === 'browse' || relative.startsWith('browse/')) return 'browse'
+  // /browse/<slug>/ used to be its own branch, existing only to hop a crawler's
+  // landing page into a hash route. The app answers that path directly now.
   return 'site'
 }
 
@@ -45,12 +47,17 @@ function basename(): string {
 const MODE_WAIT_MS = 1500
 
 /**
- * A shared /v/<id>/ link while the site is in direct mode shows the clean
- * standalone page — that is what link-only mode is for. Once the owner flips
- * the site to public, the same link follows the mode and opens the full watch
- * experience (header, up-next, share), because the refresh on mount / tab
- * focus reports 'public'. The hop is one-way: the legacy #/watch shim in
- * main.tsx stays quiet while the site is public, so the two cannot ping-pong.
+ * A shared /v/<id>/ link is the OLD address for a clip. In direct mode this page
+ * is the experience — a player with no catalogue behind it. Once the site is
+ * public the same link moves to `/watch/<id>/`, because that is the page with the
+ * header, the up-next rail and the share button, and it is the URL the build
+ * writes and the sitemap advertises. The title slug is appended by the watch page
+ * itself once the clip's title is known: nothing here knows it, and inventing a
+ * wrong one would put a stale title in the address bar.
+ *
+ * One-way by construction — `/watch/` never sends anyone back to `/v/`, and the
+ * legacy `#/watch/` shim in main.tsx runs before anything mounts — so no redirect
+ * chain is possible and a crawler is never handed two live versions of one page.
  */
 function VideoRoute() {
   const { id } = useParams()
@@ -58,7 +65,7 @@ function VideoRoute() {
 
   useEffect(() => {
     if (mode === 'public' && id) {
-      window.location.replace(`${deployBase()}#/watch/${encodeURIComponent(id)}`)
+      window.location.replace(`${deployBase()}watch/${encodeURIComponent(id)}/`)
     }
   }, [mode, id])
 
@@ -70,25 +77,6 @@ function VideoRoute() {
     )
   }
   return <DirectVideoPage />
-}
-
-/**
- * A category URL is written by the build (scripts/prerender.mjs) so a crawler can
- * index `/browse/pov/` at all — but the catalogue's own routes live behind the
- * hash router, and a category page rendered by the hash branch would show the
- * home grid at a category address. So the clean URL hands the visitor to the real
- * listing, the same way a shared /v/<id>/ link hands over to the watch view.
- */
-function BrowseRoute() {
-  const { category = '' } = useParams()
-  useEffect(() => {
-    window.location.replace(`${deployBase()}#/browse/${encodeURIComponent(category)}`)
-  }, [category])
-  return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-surface text-[13px] text-muted" aria-busy="true">
-      Opening this category on the site…
-    </div>
-  )
 }
 
 /** The catalogue, gated by the site mode. */
@@ -104,7 +92,18 @@ function CatalogueRoot() {
   // Direct mode must never flash a feed full of links, so a known 'direct'
   // wins immediately. While the mode is unknown we wait — but only briefly:
   // an unreachable Worker must not leave a permanently empty page.
-  if (mode === 'direct') return <NotFoundPage />
+  if (mode === 'direct') {
+    // Link-only mode still has to play a link, and a link is now
+    // `/watch/<id>/<slug>/`. So that path answers here too — with the standalone
+    // player, no header, no sidebar, nothing that lists another clip.
+    return (
+      <Routes>
+        <Route path="/watch/:id" element={<AgeGate><DirectVideoPage /></AgeGate>} />
+        <Route path="/watch/:id/:slug" element={<AgeGate><DirectVideoPage /></AgeGate>} />
+        <Route path="*" element={<NotFoundPage />} />
+      </Routes>
+    )
+  }
   if (mode === null && !waited) return <div className="min-h-screen bg-surface" aria-busy="true" />
   return <AgeGate><App /></AgeGate>
 }
@@ -119,19 +118,6 @@ export default function Root() {
           <Routes>
             <Route path="/v/:id" element={<AgeGate><VideoRoute /></AgeGate>} />
             <Route path="*" element={<AgeGate><NotFoundPage /></AgeGate>} />
-          </Routes>
-        </BrowserRouter>
-      </ErrorBoundary>
-    )
-  }
-
-  if (kind === 'browse') {
-    return (
-      <ErrorBoundary>
-        <BrowserRouter basename={basename()}>
-          <Routes>
-            <Route path="/browse/:category" element={<BrowseRoute />} />
-            <Route path="*" element={<BrowseRoute />} />
           </Routes>
         </BrowserRouter>
       </ErrorBoundary>
@@ -155,9 +141,9 @@ export default function Root() {
 
   return (
     <ErrorBoundary>
-      <HashRouter>
+      <BrowserRouter basename={basename()}>
         <CatalogueRoot />
-      </HashRouter>
+      </BrowserRouter>
     </ErrorBoundary>
   )
 }

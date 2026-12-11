@@ -1,3 +1,5 @@
+
+import { watchPath } from '../lib/site'
 import { Link } from 'react-router-dom'
 import type { Ad, Video } from '../data/seed'
 import { isShortVideo } from '../lib/video'
@@ -15,7 +17,7 @@ export default function ShortsGrid({ videos }: { videos: (Video | Ad)[] }) {
   return (
     <div className="grid grid-cols-2 gap-x-3 gap-y-6 sm:grid-cols-3 lg:grid-cols-4 feed:grid-cols-5">
       {videos.map((video) => (
-        <Link key={video.id} to={`/watch/${video.id}`} className="group/short block min-w-0">
+        <Link key={video.id} to={watchPath(video.id, video.title)} className="group/short block min-w-0">
           <span className="relative block aspect-[9/16] overflow-hidden rounded-xl bg-raise">
             <img
               src={video.thumbnail}

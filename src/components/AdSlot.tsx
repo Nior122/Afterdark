@@ -119,9 +119,22 @@ function openedClip(pathname: string): string {
  * ad tag that loads on every route change looks like fraud, and one that loads per document
  * looks like a broken ad on a site nobody ever reloads.
  */
+/**
+ * The watch page rewrites its own address to add the clip's title
+ * (`/watch/<id>/` → `/watch/<id>/<slug>/`). That is the same content view under a
+ * prettier URL, and a rename while someone is watching would move it again — so the
+ * per-page cadence keys on the page, not on the string in the address bar.
+ */
+const WATCH_SLUG = /^(\/watch\/[^/]+)\/[^/]+\/?$/
+
+function pageKey(pathname: string): string {
+  const match = WATCH_SLUG.exec(pathname)
+  return match ? match[1] : pathname
+}
+
 function armKeyFor(popArm: string, pathname: string): string {
   if (popArm === 'visit') return '__visit__'
-  if (popArm === 'page') return pathname
+  if (popArm === 'page') return pageKey(pathname)
   return openedClip(pathname) || '__visit__'
 }
 
