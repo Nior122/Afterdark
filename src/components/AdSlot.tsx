@@ -113,18 +113,31 @@ function openedClip(pathname: string): string {
   return match ? match[1] : ''
 }
 
+/**
+ * What counts as "a new view" for the global script, under each cadence. The dashboard switch
+ * picks between them because the right answer depends on what the network will tolerate: an
+ * ad tag that loads on every route change looks like fraud, and one that loads per document
+ * looks like a broken ad on a site nobody ever reloads.
+ */
+function armKeyFor(popArm: string, pathname: string): string {
+  if (popArm === 'visit') return '__visit__'
+  if (popArm === 'page') return pathname
+  return openedClip(pathname) || '__visit__'
+}
+
 export function GlobalAdScript() {
   const { ads } = useSiteSettings()
   const location = useLocation()
   const code =
     !ads.preview && ads.enabled && ads.slotsOn.popunder ? String(ads.popunder || '').trim() : ''
-  const armKey = openedClip(location.pathname) || '__visit__'
+  const armKey = armKeyFor(ads.popArm, location.pathname)
 
   useEffect(() => {
     if (!code) return
     // Same view (including StrictMode's second mount of it): never a second load.
     if (armedFor === armKey) return
     // Coming back off a clip to a listing is not a new content view — do not spend one.
+    // (`page` cadence never reaches here: its key is the path, not '__visit__'.)
     if (armKey === '__visit__' && armedFor !== '' && armedFor !== '__visit__') return
     armedFor = armKey
     const template = document.createElement('template')

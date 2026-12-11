@@ -127,10 +127,11 @@ Owner-pasted ad code, switched on/off live — no rebuild, no redeploy:
 | `sidebar` | Under the sidebar navigation |
 | `footer` | Above the footer, every page |
 | `video` | Under the player on **every opened clip** — on `/watch/<id>/` and on the standalone `/v/<id>/` page, in both site modes |
-| `popunder` | One global script (popunder / interstitial networks). Fires on the page load, and **arms again when a new clip is opened** — an SPA never reloaded the document, so a plain once-per-load flag made it fire exactly once per visit |
+| `popunder` | One global script (popunder / interstitial networks). How often it arms is a switch in the **Ads** tab — **once per opened clip** (default), once per visit, or on every page change. It is never once per browser document: an SPA does not reload, so a once-per-load flag means once per visit, which is what made a popunder "show once and stop" |
 
 Paste each network's snippet in the dashboard's **Ads** tab, then switch ads on (there, or with
-`/ads on` in the bot). Code is injected verbatim and `<script>` tags are re-created so they
+`/ads on` in the bot), and choose how often the global script arms (`/ads arm visit|clip|page` in
+the bot, or the switch in the same tab). Code is injected verbatim and `<script>` tags are re-created so they
 execute — the standard way to run third-party tags. The slots are filled at runtime from the
 Worker's `GET /api/settings`, which the page fetches **cross-origin**: that route has to answer
 with `Access-Control-Allow-Origin`, or every slot on the site renders empty while the dashboard

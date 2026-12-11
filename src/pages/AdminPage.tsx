@@ -41,11 +41,13 @@ import { readFeedCacheMarkers, type FeedCacheProbe } from '../lib/feedcache'
 import { applyNeutralMeta } from '../lib/meta'
 import { adminPath, deployBase, videoPath, videoUrl } from '../lib/site'
 import {
+  AD_POP_ARM_MODES,
   AD_SLOT_NAMES,
   EMPTY_ADS,
   FEED_ORIGIN,
   probePublicSettings,
   useSiteSettings,
+  type AdPopArm,
   type SettingsProbe,
   type AdConfig,
   type AdSlotName,
@@ -391,7 +393,12 @@ export default function AdminPage() {
 
   const saveAds = () =>
     run('ads', async () => {
-      const result = await admin.setAds(adDraft)
+      // `popArm` is deliberately NOT part of this payload. The arming cadence is a newer
+      // Worker field, and setAds verifies that every key it sent came back — sending it here
+      // would make saving ad CODE fail on a Worker that predates the switch, which is the
+      // exact thing the owner must still be able to do before they re-paste.
+      const { popArm: _arm, ...code } = adDraft
+      const result = await admin.setAds(code)
       setSettings(result)
       setAdDraft({ ...EMPTY_ADS, ...result.ads })
       setAdsDirty(false)
@@ -422,6 +429,21 @@ export default function AdminPage() {
         result.ads.slotsOn[slot]
           ? `Slot “${slot}” is enabled (while ads are on).`
           : `Slot “${slot}” is hidden even while ads are on.`,
+      )
+    })
+
+  /** How often the global (popunder) script is handed to the page. */
+  const setPopArm = (popArm: AdPopArm) =>
+    run(`ads-arm:${popArm}`, async () => {
+      const result = await admin.setAds({ popArm })
+      setSettings(result)
+      setAdDraft((current) => ({ ...current, popArm: result.ads.popArm }))
+      setNotice(
+        popArm === 'visit'
+          ? 'Popunder arms once per visit, however many clips are opened.'
+          : popArm === 'page'
+            ? 'Popunder arms on every page change — the network sees the most asks from this one.'
+            : 'Popunder arms again each time a new clip is opened.',
       )
     })
 
@@ -960,6 +982,45 @@ export default function AdminPage() {
               </p>
             </div>
           )}
+          <div className="mt-3 rounded-lg border border-line bg-surface px-3 py-2.5">
+            <p className="text-[12px] font-semibold text-ink">How often the popunder script runs</p>
+            <p className="mt-0.5 text-[11.5px] leading-relaxed text-muted">
+              The site never reloads the page between clips, so a script that runs &ldquo;once per page
+              load&rdquo; really runs once per <em>visit</em>. Pick what your network should see.
+              None of these three can beat the network&rsquo;s own per-visitor cap — that counter is a
+              cookie on their side, and a capped visitor gets nothing however often you ask.
+            </p>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {(AD_POP_ARM_MODES as readonly AdPopArm[]).map((mode) => {
+                const active = (settings?.ads.popArm ?? adDraft.popArm) === mode
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => void setPopArm(mode)}
+                    disabled={busy === `ads-arm:${mode}` || active}
+                    className={`rounded-full px-3 py-1 text-[11.5px] font-semibold transition disabled:opacity-60 ${
+                      active ? 'bg-action text-on-action' : 'bg-raise text-ink hover:bg-sunken'
+                    }`}
+                  >
+                    {mode === 'visit'
+                      ? 'Once per visit'
+                      : mode === 'clip'
+                        ? 'Once per opened clip'
+                        : 'Every page change'}
+                    {busy === `ads-arm:${mode}` ? '…' : ''}
+                  </button>
+                )
+              })}
+            </div>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+              {settings?.ads.popArm === 'page'
+                ? 'Arming on every route change is the option most likely to be read as fraud — a network may cap or mute the zone for it.'
+                : settings?.ads.popArm === 'visit'
+                  ? 'Quietest option: one ask per visit, even across a long browsing session.'
+                  : 'What a multi-page site used to do: a reload per click meant a fresh ask per clip.'}
+            </p>
+          </div>
           {settings?.ads.preview && (
             <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-[12px] leading-relaxed text-amber-700">
               <strong>Preview outlines are on.</strong> Open pages draw a dashed box wherever each slot
@@ -976,7 +1037,7 @@ export default function AdminPage() {
                 ['sidebar', 'Sidebar', 'In the left navigation, under the links.'],
                 ['footer', 'Footer', 'Above the footer, on every page.'],
                 ['video', 'Video page', 'Under the player on every opened clip, in both modes.'],
-                ['popunder', 'Popunder / interstitial', 'One global script. Fires on page load, and again each time a new clip is opened.'],
+                ['popunder', 'Popunder / interstitial', 'One global script. Arms on page load and again per the cadence switch below (opened clip by default).'],
               ] as [AdSlotName, string, string][]
             ).map(([slot, label, hint]) => (
               <div key={slot}>

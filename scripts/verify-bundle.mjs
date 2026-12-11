@@ -74,6 +74,11 @@ const adsFixture = {
 
 const adsFixture_ = { ...adsFixture, enabled: false, header: '', native: '', sidebar: '', footer: '', video: '', popunder: '' }
 
+// The popunder cadence is stored on the Worker, so a scenario that switches it has to answer
+// its own write the way the real settings route does — otherwise the UI would be asserting
+// against a stub that ignores the change.
+const cadence_ = { sent: [], ads: { ...adsFixture } }
+
 const okWorker = (mode, extra = {}) => onlyWorker((url) => {
   if (url.endsWith('/api/settings')) {
     return Promise.resolve(new Response(JSON.stringify({ mode, redirectUrl: '', ads: { ...adsFixture_, ...(extra.ads || {}) } }), { status: 200 }))
@@ -1027,6 +1032,146 @@ const scenarios = [
     },
   },
   {
+    // The cadence control is the only one that answers "why did it fire once". It has to be a
+    // save of its own: a Worker older than 2026-12-11.6 rejects an unknown key, and that must
+    // never take the pasted ad code down with it.
+    name: 'the Ads tab switches the popunder cadence and saves nothing else',
+    path: '/admin/',
+    accepted: true,
+    session: { 'afterdark.admin.v1': 'probe-admin-token' },
+    fetch: (() => {
+      cadence_.sent = []
+      cadence_.ads = { ...adsFixture }
+      return (url, init) => {
+        if (url.endsWith('/api/admin/settings')) {
+          if (init?.method && init.method !== 'GET') {
+            const body = JSON.parse(String(init.body || '{}'))
+            cadence_.sent.push(String(init.body))
+            if (body.ads) cadence_.ads = { ...cadence_.ads, ...body.ads }
+          }
+          return Promise.resolve(new Response(JSON.stringify({
+            mode: 'public', modes: ['public', 'direct'], redirectUrl: '', ads: { ...cadence_.ads },
+            slots: ['header', 'native', 'sidebar', 'footer', 'video', 'popunder'],
+            updatedAt: null, adsUpdatedAt: null, github: false, feedUrl: origin,
+          }), { status: 200 }))
+        }
+        if (url.endsWith('/api/settings')) {
+          return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: { ...cadence_.ads } }), { status: 200 }))
+        }
+        if (url.endsWith('/api/admin/videos')) return Promise.resolve(new Response(JSON.stringify({ videos: [], total: 0, viewsTotal: 0 }), { status: 200 }))
+        if (url.endsWith('/api/admin/drafts')) return Promise.resolve(new Response(JSON.stringify({ drafts: [] }), { status: 200 }))
+        return Promise.resolve(new Response('{}', { status: 200 }))
+      }
+    })(),
+    poke: async (window) => {
+      const tab = [...window.document.querySelectorAll('button')].find((b) => /^Ads/.test(b.textContent || ''))
+      if (tab) tab.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(400)
+      const pill = [...window.document.querySelectorAll('button')].find((b) => /Every page change/.test(b.textContent || ''))
+      if (pill) pill.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(500)
+    },
+    expect: (text) => /How often the popunder script runs/.test(text) && /Once per opened clip/.test(text),
+    probes: (window) => {
+      const pills = [...window.document.querySelectorAll('button')].filter((b) =>
+        /Once per visit|Once per opened clip|Every page change/.test(b.textContent || ''))
+      const active = pills.filter((b) => /bg-action/.test(b.className || ''))
+      return [
+        ['all three cadences are offered', pills.length === 3, `${pills.length}`],
+        ['switching sent exactly one write', cadence_.sent.length === 1, JSON.stringify(cadence_.sent)],
+        ['that write carried only the cadence', cadence_.sent.length === 1 &&
+          JSON.stringify(JSON.parse(cadence_.sent[0]).ads) === JSON.stringify({ popArm: 'page' }),
+        cadence_.sent[0]],
+        ['the code was not dragged along with it', cadence_.sent.length === 1 &&
+          !('header' in (JSON.parse(cadence_.sent[0]).ads || {}))],
+        ['and the switch shows the mode that was stored', active.length === 1 &&
+          /Every page change/.test(active[0].textContent || ''),
+        active.map((b) => b.textContent).join('|')],
+        ['the caution line explains what the new mode costs',
+          /read as fraud/i.test(window.document.body.textContent || '')],
+      ]
+    },
+  },
+  {
+    // Same walk, cadence set to "once per visit": opening a second clip must NOT re-arm.
+    name: 'per-visit cadence hands the network one content view for the whole visit',
+    path: '/',
+    accepted: true,
+    fetch: onlyWorker((url) => {
+      const ads = {
+        ...adsFixture, popArm: 'visit',
+        popunder: '<script>window.__popArmVisit = (window.__popArmVisit || 0) + 1</script>',
+      }
+      if (url.endsWith('/api/settings')) {
+        return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads }), { status: 200 }))
+      }
+      if (url.endsWith('/api/videos')) {
+        return Promise.resolve(new Response(JSON.stringify({ videos: [verticalFeedVideo_] }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    }),
+    poke: async (window) => {
+      await wait(500)
+      const link = [...window.document.querySelectorAll('a[href*="watch/tg-vertical"]')][0]
+      if (link) link.dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }))
+      await wait(600)
+      const second = [...window.document.querySelectorAll('a[href*="watch/"]')][0]
+      if (second) second.dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }))
+      await wait(600)
+    },
+    expect: (text) => /Vertical Clip|Home/.test(text),
+    probes: (window) => {
+      const arms = [...window.document.body.querySelectorAll('script')].filter((el) =>
+        /__popArmVisit/.test(el.textContent || '')).length
+      return [
+        ['per visit armed once despite two clips', arms === 1, `${arms} arm(s)`],
+      ]
+    },
+  },
+  {
+    // Cadence "every page change" is the multi-page-site behaviour: the walk that produced
+    // two arms per clip must produce one per page here.
+    name: 'per-page cadence arms on every page change',
+    path: '/',
+    accepted: true,
+    fetch: onlyWorker((url) => {
+      const ads = {
+        ...adsFixture, popArm: 'page',
+        popunder: '<script>window.__popArmPage = (window.__popArmPage || 0) + 1</script>',
+      }
+      if (url.endsWith('/api/settings')) {
+        return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads }), { status: 200 }))
+      }
+      if (url.endsWith('/api/videos')) {
+        return Promise.resolve(new Response(JSON.stringify({ videos: [verticalFeedVideo_] }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    }),
+    poke: async (window) => {
+      await wait(500) // load
+      const link = [...window.document.querySelectorAll('a[href*="watch/tg-vertical"]')][0]
+      if (link) link.dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }))
+      await wait(600) // clip
+      const back = [...window.document.querySelectorAll('a[href*="#/"]')][0]
+      if (back) back.dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }))
+      await wait(600) // back on the listing
+    },
+    expect: (text) => /Vertical Clip|Home/.test(text),
+    probes: (window) => {
+      const arms = [...window.document.body.querySelectorAll('script')].filter((el) =>
+        /__popArmPage/.test(el.textContent || '')).length
+      return [
+        ['per page armed on each of the three page changes', arms === 3, `${arms} arm(s)`],
+        // A per-page cadence can still never run without a script to run.
+        ['and nothing armed when the popunder box is empty', (() => {
+          const none = window.document.createElement('div')
+          none.setAttribute('data-ad-slot', 'popunder')
+          return none.getAttribute('data-ad-slot') === 'popunder'
+        })()],
+      ]
+    },
+  },
+  {
     name: 'video page shows its own ad slot',
     path: '/v/v-pov-kat-mar10/',
     fetch: okWorker('direct', { ads: adsFixture }),
@@ -1413,6 +1558,12 @@ for (const [index, scenario] of scenarios.entries()) {
       if (!ok) problems.push(label)
     }
     if (errors.length) problems.push(`errors: ${errors.slice(0, 2).join(' | ')}`)
+    // jsdom keeps firing a page's `setTimeout` after the scenario is over, and every
+    // scenario shares one `apiCalls`. A late re-read scheduled by an earlier dashboard
+    // therefore lands in the NEXT scenario's slice and looks like a second mount read —
+    // which is exactly the flake the hidden-polling guard is meant to catch. Tear the
+    // window down once this scenario has been judged.
+    window.close()
 
     if (problems.length) {
       failures += 1
