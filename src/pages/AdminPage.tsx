@@ -43,8 +43,10 @@ import { adminPath, deployBase, videoPath, videoUrl } from '../lib/site'
 import {
   AD_SLOT_NAMES,
   EMPTY_ADS,
+  FEED_ORIGIN,
   probePublicSettings,
   useSiteSettings,
+  type SettingsProbe,
   type AdConfig,
   type AdSlotName,
 } from '../lib/settings'
@@ -131,7 +133,7 @@ export default function AdminPage() {
   // route, cross-origin. That route is the one place a missing Access-Control-Allow-Origin
   // turns "everything says on" into "nothing renders" — and only this page can see both
   // halves, because the dashboard itself talks to the admin route, which has always had CORS.
-  const [publicRead, setPublicRead] = useState<{ ok: boolean; message: string } | null>(null)
+  const [publicRead, setPublicRead] = useState<SettingsProbe | null>(null)
 
   useEffect(() => {
     applyNeutralMeta()
@@ -146,19 +148,20 @@ export default function AdminPage() {
     }
     let alive = true
     void (async () => {
-      try {
-        await probePublicSettings()
-        if (alive) setPublicRead({ ok: true, message: '' })
-      } catch (cause) {
-        if (alive) {
-          setPublicRead({ ok: false, message: cause instanceof Error ? cause.message : String(cause) })
-        }
-      }
+      const probe = await probePublicSettings()
+      if (alive) setPublicRead(probe)
     })()
     return () => {
       alive = false
     }
   }, [signedIn])
+
+  /** After a redeploy, the answer is a button press away — no signing out, no guessing. */
+  const recheckSettings = useCallback(async () => {
+    setBusy('settings-probe')
+    setPublicRead(await probePublicSettings())
+    setBusy('')
+  }, [])
 
   /** The one place that asks for the whole catalogue. Returns what it got. */
   const refreshVideos = useCallback(async () => {
@@ -840,16 +843,62 @@ export default function AdminPage() {
               </div>
             </div>
           </div>
-          {publicRead && !publicRead.ok && (
-            <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] leading-relaxed text-red-700">
-              <strong>Pages on your site cannot read these settings.</strong> The dashboard reached
-              the Worker (you are looking at its answer), but the same browser fetch of the public{' '}
-              <code>/api/settings</code> that a visitor&rsquo;s page makes failed
-              {publicRead.message ? <> &mdash; {publicRead.message}</> : null}. Every ad slot therefore
-              renders empty and <code>/mode</code> has no visible effect, however this tab is switched.
-              Fix: paste the current <code>worker/worker.js</code> into the Worker and Deploy &mdash;
-              build 2026-12-11.4 sends <code>Access-Control-Allow-Origin</code> on that route.
-            </p>
+          {publicRead && (
+            <div
+              className={`mt-3 rounded-lg border px-3 py-2 text-[12px] leading-relaxed ${
+                publicRead.state === 'ok'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : 'border-red-200 bg-red-50 text-red-700'
+              }`}
+            >
+              {publicRead.state === 'ok' ? (
+                <>
+                  <strong>A visitor&rsquo;s page can read these settings.</strong> Worker build{' '}
+                  <Code>{publicRead.build}</Code> answers <Code>/api/settings</Code> cross-origin, so the
+                  slots on the live site get this code.
+                </>
+              ) : (
+                <>
+                  <strong>
+                    {publicRead.state === 'cors'
+                      ? 'Pages on your site cannot read these settings.'
+                      : publicRead.state === 'stale'
+                        ? 'This Worker predates the ad slots.'
+                        : publicRead.state === 'unset'
+                          ? 'This site build has no Worker URL at all.'
+                          : 'The Worker did not answer the settings route.'}
+                  </strong>{' '}
+                  {publicRead.message}. The dashboard reaches the same Worker over{' '}
+                  <Code>/api/admin/settings</Code>
+                  {kvStats?.build ? <> and it reports build <Code>{kvStats.build}</Code></> : null}, so
+                  nothing about your saved code or these switches is wrong &mdash; the site simply never
+                  receives it. Every ad slot renders empty and <Code>/mode</Code> has no visible effect,
+                  however this tab is switched.
+                  {publicRead.state === 'unreachable' ? (
+                    <>
+                      {' '}Open <Code>{FEED_ORIGIN}/health</Code> in this browser: if that fails too, the
+                      URL baked into the site (<Code>{FEED_ORIGIN || 'none'}</Code>) is not the Worker you
+                      deployed.
+                    </>
+                  ) : null}
+                  {publicRead.state === 'cors' || publicRead.state === 'stale' ? (
+                    <>
+                      {' '}Fix: paste the current <Code>worker/worker.js</Code> into the Worker &rarr; Code
+                      &rarr; Deploy (build 2026-12-11.4 or newer sends{' '}
+                      <Code>Access-Control-Allow-Origin</Code> on that route), then reload this page.
+                    </>
+                  ) : null}
+                </>
+              )}{' '}
+              <button
+                type="button"
+                onClick={recheckSettings}
+                disabled={busy === 'settings-probe'}
+                className="ml-1 rounded-full border border-current px-2 py-0.5 text-[11px] font-semibold disabled:opacity-50"
+              >
+                {busy === 'settings-probe' ? 'Checking…' : 'Re-check now'}
+              </button>
+            </div>
           )}
           {settings?.ads.preview && (
             <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-[12px] leading-relaxed text-amber-700">

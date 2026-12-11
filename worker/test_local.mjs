@@ -909,6 +909,17 @@ async function main() {
     check('the preflight answers with the same permission',
       preflight.status === 204 && preflight.headers.get('Access-Control-Allow-Origin') === '*',
       String(preflight.status))
+
+    // Since .5 the settings answer also names the build, so the question "did my paste take?"
+    // is answered by the very route the site depends on — the dashboard prints it, and a
+    // reader never has to wonder whether they are looking at an old Worker.
+    const settingsBody = await (await call(env, 'https://worker.test/api/settings')).json()
+    const healthBuild = /build (\d{4}-\d{2}-\d{2}\.\d+)/.exec(
+      await (await call(env, 'https://worker.test/health')).text(),
+    )?.[1] || ''
+    check('the public settings answer names the build /health reports',
+      Boolean(healthBuild) && settingsBody.build === healthBuild,
+      JSON.stringify({ settings: settingsBody.build, health: healthBuild }))
   }
   await webhook(env, callback(111, 'mode:public'))
   check('mode switched back', (await (await call(env, 'https://worker.test/api/settings')).json()).mode === 'public')
@@ -1420,6 +1431,11 @@ async function main() {
   const rebuild = await admin('rebuild', { method: 'POST', headers: auth, body: '{}' })
   check('rebuild explains it is not configured', rebuild.status === 503)
   check('CORS preflight allowed', (await call(adminEnv, 'https://worker.test/api/admin/settings', { method: 'OPTIONS' })).status === 204)
+  {
+    const adminSettings = await (await admin('settings', { headers: auth })).json()
+    check('and the admin settings answer names it too, so the dashboard can print what is running',
+      /^\d{4}-\d{2}-\d{2}\.\d+$/.test(String(adminSettings.build)), JSON.stringify(adminSettings.build))
+  }
 
   console.log('— in-place repair of stale listings (re-pasting a broken link fixes it)')
   // Seed a pre-salvage record: published pointing at the page itself, no

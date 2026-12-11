@@ -42,9 +42,9 @@
  *                                    add ?poster=1 for the largest one on record
  *                                    — what a chat preview card wants)
  *                                    external posters proxied for the same reason)
- *   GET  /api/settings             Runtime site config: mode, redirect, ads (cross-origin:
- *                                the site fetches this from another host, so it must
- *                                carry Access-Control-Allow-Origin)
+ *   GET  /api/settings             Runtime site config: mode, redirect, ads, build
+ *                                (cross-origin: the site fetches this from another host, so
+ *                                it must carry Access-Control-Allow-Origin — build .4)
  *   GET  /api/admin/views/daily    Daily view totals (Lagos-day buckets, 7-day history)
  *   /api/admin/*                   Dashboard API (Bearer ADMIN_TOKEN): videos incl.
  *                                  view counts, bulk delete/recategorise, drafts,
@@ -144,7 +144,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-11.4'
+const WORKER_BUILD = '2026-12-11.5'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -1232,6 +1232,9 @@ async function handleSettings(env) {
     // The site skips its view POSTs when this is false, which is the whole
     // point of exposing it: no request fired, no KV operation behind it.
     count_views: await viewsCountingEnabled(env),
+    // "Did my paste take?" answered by the very route the site depends on, so the
+    // dashboard can name the build a visitor's page is actually reading — for free.
+    build: WORKER_BUILD,
   })
   // The site asks on every load; never let a switch (or an ad edit) sit in a
   // browser or CDN cache. `Vary` keeps shared caches honest.
@@ -2008,6 +2011,9 @@ async function settingsSnapshot(env, request) {
   return {
     mode,
     modes: MODES,
+    // Same reason as on the public route: the dashboard can then say which Worker build is
+    // serving it, instead of the owner guessing whether the paste took.
+    build: WORKER_BUILD,
     // What the Drafts tab needs to explain itself: held uploads are a policy, not a bug.
     upload_review: uploadReviewOn(env),
     redirectUrl,

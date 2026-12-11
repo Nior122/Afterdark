@@ -820,6 +820,94 @@ const scenarios = [
     ],
   },
   {
+    // The owner's question after a redeploy is "did my paste take?" — answered here, in the
+    // tab where the switches live, instead of by curl.
+    name: 'the Ads tab proves that a visitor’s page can read these settings',
+    path: '/admin/',
+    accepted: true,
+    session: { 'afterdark.admin.v1': 'probe-admin-token' },
+    fetch: onlyWorker((url) => {
+      if (url.endsWith('/api/admin/settings')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          mode: 'public', modes: ['public', 'direct'], redirectUrl: '', ads: { ...adsFixture },
+          slots: ['header', 'native', 'sidebar', 'footer', 'video', 'popunder'],
+          updatedAt: null, adsUpdatedAt: null, github: false, feedUrl: origin,
+          count_views: true, upload_review: true, build: '2026-12-11.5',
+        }), { status: 200 }))
+      }
+      // The PUBLIC route, cross-origin, answering the way 2026-12-11.4+ does.
+      if (url.endsWith('/api/settings')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          mode: 'public', redirectUrl: '', ads: { ...adsFixture }, count_views: true, build: '2026-12-11.5',
+        }), { status: 200 }))
+      }
+      if (url.endsWith('/api/admin/videos')) {
+        return Promise.resolve(new Response(JSON.stringify({ videos: [] }), { status: 200 }))
+      }
+      if (url.endsWith('/api/admin/drafts')) return Promise.resolve(new Response(JSON.stringify({ drafts: [] }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    }),
+    poke: async (window) => {
+      const tab = [...window.document.querySelectorAll('button')].find((b) => /^Ads/.test(b.textContent || ''))
+      if (tab) tab.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(400) // the probe is a second round trip after the tab opens
+    },
+    expect: (text) =>
+      /can read these settings/i.test(text) &&
+      /2026-12-11\.5/.test(text) &&
+      /Re-check now/.test(text) &&
+      !/cannot read these settings/i.test(text),
+  },
+  {
+    // "Failed to fetch" alone is ambiguous in the console — a route with no CORS header and a
+    // host that never answers look identical. The no-cors second attempt tells them apart, and
+    // the line has to name which one happened plus the build the Worker reports.
+    name: 'the Ads tab names the reason when the public route is unreadable',
+    path: '/admin/',
+    accepted: true,
+    session: { 'afterdark.admin.v1': 'probe-admin-token' },
+    fetch: onlyWorker((url, init) => {
+      if (url.endsWith('/api/settings')) {
+        // A browser that may not read the body rejects the CORS fetch; the opaque no-cors
+        // probe still reaches the Worker, which is what proves it is up.
+        // jsdom cannot build a real opaque response (status 0 is out of range), and it does
+        // not need to: what the probe reads is only whether this promise settles.
+        if (init?.mode === 'no-cors') return Promise.resolve(new Response('', { status: 200 }))
+        return Promise.reject(new TypeError('Failed to fetch'))
+      }
+      if (url.endsWith('/api/admin/settings')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          mode: 'public', modes: ['public', 'direct'], redirectUrl: '', ads: { ...adsFixture },
+          slots: ['header', 'native', 'sidebar', 'footer', 'video', 'popunder'],
+          updatedAt: null, adsUpdatedAt: null, github: false, feedUrl: origin, count_views: true,
+        }), { status: 200 }))
+      }
+      if (url.endsWith('/api/admin/kv-stats')) {
+        // `routes` must be an array or the client treats the whole answer as absent.
+        return Promise.resolve(new Response(JSON.stringify({
+          build: '2026-12-11.1', totals: { ops: 4 }, routes: [],
+        }), { status: 200 }))
+      }
+      if (url.endsWith('/api/admin/videos')) {
+        return Promise.resolve(new Response(JSON.stringify({ videos: [] }), { status: 200 }))
+      }
+      if (url.endsWith('/api/admin/drafts')) return Promise.resolve(new Response(JSON.stringify({ drafts: [] }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    }),
+    poke: async (window) => {
+      const tab = [...window.document.querySelectorAll('button')].find((b) => /^Ads/.test(b.textContent || ''))
+      if (tab) tab.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(400)
+    },
+    expect: (text) =>
+      // Headline, the reason, the build the Worker reports, and the file to paste.
+      /cannot read these settings/i.test(text) &&
+      /Access-Control-Allow-Origin/.test(text) &&
+      /2026-12-11\.1/.test(text) &&
+      /Re-check now/.test(text) &&
+      /worker\/worker\.js/.test(text),
+  },
+  {
     name: 'ad slots render the owner code',
     path: '/',
     fetch: okWorker('public', { ads: adsFixture }),

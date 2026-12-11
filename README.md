@@ -135,7 +135,9 @@ execute — the standard way to run third-party tags. The slots are filled at ru
 Worker's `GET /api/settings`, which the page fetches **cross-origin**: that route has to answer
 with `Access-Control-Allow-Origin`, or every slot on the site renders empty while the dashboard
 still reports them on (builds up to `2026-12-11.3` did exactly that; `2026-12-11.4` sends the
-header, and the Ads tab now says so in red when a browser cannot read the public route). Each slot **reserves its height**, so ads
+header). Both settings routes also report the running `build` since `2026-12-11.5`, and the Ads
+tab makes that same cross-origin request itself: a red line naming the reason, or a green line
+confirming visitors can read it, with **Re-check now** so a redeploy is verified in one press. Each slot **reserves its height**, so ads
 never shift the layout, and with ads off (the default) nothing at all is rendered. The dashboard
 stays ad-free so you always have a page that loads without third-party scripts. Ads are limited
 to 20 KB per slot and shown on video pages in both modes.
