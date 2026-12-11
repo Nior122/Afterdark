@@ -32,7 +32,9 @@ export default function ShortsGrid({ videos }: { videos: (Video | Ad)[] }) {
           <span className="mt-1.5 line-clamp-2 block text-[13px] font-semibold leading-snug text-ink">
             {video.title}
           </span>
-          <span className="mt-0.5 block whitespace-nowrap text-[12px] text-muted">{video.views}</span>
+          {video.views ? (
+            <span className="mt-0.5 block whitespace-nowrap text-[12px] text-muted">{video.views}</span>
+          ) : null}
         </Link>
       ))}
     </div>

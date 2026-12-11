@@ -15,6 +15,8 @@ export interface Video {
   title: string
   thumbnail: string
   duration: string
+  /** Display string. '' means no measured count, and the card then shows none:
+   *  nothing in this repo generates a placeholder audience number any more. */
   views: string
   /** Display-only relative age ("2 months ago"), also shown on cards. */
   publishedAt: string
@@ -374,7 +376,7 @@ export const SEED_VIDEOS: Video[] = [
     title: 'BDSM Blowjob In DarkNaija Porn',
     thumbnail: 'https://darknaija.com/wp-content/uploads/2026/10/ng-porn-5512-im149.jpg',
     duration: '—',
-    views: '0 views',
+    views: '',
     publishedAt: 'Just added',
     addedAt: '2026-10-30T10:07:00Z',
     channelId: '',
@@ -388,7 +390,7 @@ export const SEED_VIDEOS: Video[] = [
     title: 'VIDEO: Masturbating After School Lectures',
     thumbnail: 'https://darknaija.com/wp-content/uploads/2026/10/ng-porn-5512-im150.jpg',
     duration: '—',
-    views: '0 views',
+    views: '',
     publishedAt: 'Just added',
     addedAt: '2026-10-30T10:07:00Z',
     channelId: '',
@@ -402,7 +404,7 @@ export const SEED_VIDEOS: Video[] = [
     title: 'Fucking Horny Tourist I Met In Cape Town',
     thumbnail: 'https://darknaija.com/wp-content/uploads/2026/10/ng-porn-5512-im147.jpg',
     duration: '—',
-    views: '0 views',
+    views: '',
     publishedAt: 'Just added',
     addedAt: '2026-10-30T10:07:00Z',
     channelId: '',
@@ -416,7 +418,7 @@ export const SEED_VIDEOS: Video[] = [
     title: 'NextDoorStudios – Couple Invites A Third For Raw Threesome',
     thumbnail: 'https://mzansiadultblog.com/wp-content/uploads/2026/08/nextdoorstudios-couple-invites-a-third-for-raw-threesome.jpg',
     duration: '10:30',
-    views: '0 views',
+    views: '',
     publishedAt: 'Just added',
     addedAt: '2026-10-30T09:51:56Z',
     channelId: '',
@@ -435,7 +437,7 @@ export const SEED_VIDEOS: Video[] = [
     title: 'BANGBROS – Curvy West Coast Chocolate Bunny Alia Starr Taking White Cock',
     thumbnail: 'https://mzansiadultblog.com/wp-content/uploads/2026/08/bangbros-curvy-west-coast-chocolate-bunny-alia-starr-taking-white-cock-1.jpg',
     duration: '12:00',
-    views: '0 views',
+    views: '',
     publishedAt: 'Just added',
     addedAt: '2026-10-30T09:51:56Z',
     channelId: '',
@@ -454,7 +456,7 @@ export const SEED_VIDEOS: Video[] = [
     title: 'Face Crushers – Scene 1',
     thumbnail: 'https://mzansiadultblog.com/wp-content/uploads/2026/08/face-crushers-scene-1.jpg',
     duration: '31:43',
-    views: '0 views',
+    views: '',
     publishedAt: 'Just added',
     addedAt: '2026-10-30T09:51:56Z',
     channelId: '',
@@ -473,7 +475,7 @@ export const SEED_VIDEOS: Video[] = [
     title: 'Hot Nylon Milf With Standing Tits At Sex Meeting - Isabella Clark',
     thumbnail: 'https://static-ca-cdn.eporner.com/thumbs/static4/1/11/114/11476375/13_240.jpg',
     duration: '12:01',
-    views: '0 views',
+    views: '',
     publishedAt: 'Just added',
     addedAt: '2026-10-30T09:26:32Z',
     channelId: '',
@@ -492,7 +494,7 @@ export const SEED_VIDEOS: Video[] = [
     title: 'Sunday Sex Show 55',
     thumbnail: 'https://static-ca-cdn.eporner.com/thumbs/static4/1/17/179/17900008/15_240.jpg',
     duration: '6:26',
-    views: '0 views',
+    views: '',
     publishedAt: 'Just added',
     addedAt: '2026-10-30T09:26:32Z',
     channelId: '',
@@ -511,7 +513,7 @@ export const SEED_VIDEOS: Video[] = [
     title: 'Although It Is A Public Swimming Public Pool This Couple Fucks Without Any Shame',
     thumbnail: 'https://static-ca-cdn.eporner.com/thumbs/static4/1/10/104/10491903/8_240.jpg',
     duration: '9:11',
-    views: '0 views',
+    views: '',
     publishedAt: 'Just added',
     addedAt: '2026-10-30T09:26:32Z',
     channelId: '',
@@ -532,7 +534,7 @@ export const SEED_VIDEOS: Video[] = [
     thumbnail:
       'https://cdn4.telesco.pe/file/cXcslCvdElEiVY8r9F7DrBSzOABHsWuTWLdv21LdXVGRG-LoQPvmAzM2IO9ef9ugkLykWQWsG0K-x-5WwR-ct2gS-75fnwmjdNT-Upz4QKweba5kyU7mh1u4LcMrxFgK55NIkf8k7wJN3PdbnhS_dJRlniPPgiTcwDgw4l4-bfmkoNsF4tMZCSloak6dFemUsXz39RQdYTOrotEgh4p7b5mRIGG-B0gCY_V4pRQsJ79rgEdaMplFMQq6gaGoHx8p3MdNC4ZegLHSahG07xobEGK_y5AkQhPlPE_mr0i366-r_VClMwo_hNLlZ4lZ2rXYip1wE65CKm0fpnIEyvNB3w',
     duration: '0:54',
-    views: '686 views',
+    views: '',
     publishedAt: '2 months ago',
     // Date added — sitemap <lastmod> and schema.org uploadDate.
     addedAt: '2026-08-22',
@@ -548,7 +550,7 @@ export const SEED_VIDEOS: Video[] = [
     title: 'Tatum Christine - Sister Wants Step Brothers Cock',
     thumbnail: 'https://static-ca-cdn.eporner.com/thumbs/static4/1/17/179/17960055/3_240.jpg',
     duration: '30:10',
-    views: '31.9K views',
+    views: '',
     publishedAt: '2 months ago',
     // Date added — sitemap <lastmod> and schema.org uploadDate.
     addedAt: '2026-08-22',
@@ -585,7 +587,7 @@ export const SEED_VIDEOS: Video[] = [
     title: '!! Risky Proposition!! Innocent Hooters Waitress Reveals Her Dirtiest Secrets - Barbie Hard Peru',
     thumbnail: 'https://static-ca-cdn.eporner.com/thumbs/static4/1/16/164/16427995/15_240.jpg',
     duration: '19:33',
-    views: '443K views',
+    views: '',
     publishedAt: '7 months ago',
     // Date added — sitemap <lastmod> and schema.org uploadDate.
     addedAt: '2026-03-22',
@@ -625,7 +627,7 @@ export const SEED_VIDEOS: Video[] = [
     title: 'POV MILF Slut With Huge Watermelons Takes On A Huge Cock [Kat Mar10]',
     thumbnail: 'https://static-ca-cdn.eporner.com/thumbs/static4/1/18/186/18662143/9_240.jpg',
     duration: '30:59',
-    views: '7.5K views',
+    views: '',
     publishedAt: '5 days ago',
     // Date added — sitemap <lastmod> and schema.org uploadDate.
     addedAt: '2026-10-17',

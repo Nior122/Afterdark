@@ -108,7 +108,8 @@ export default function ResultsPage() {
               video={video}
               description={
                 video.description ??
-                `${video.category} · ${video.views} · ${video.publishedAt}. Watch ${video.title} in full on AfterDark.`
+                [video.category, video.views, video.publishedAt].filter(Boolean).join(' ') +
+                  `. Watch ${video.title} in full on AfterDark.`
               }
             />
           ))}

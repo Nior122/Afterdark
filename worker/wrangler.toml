@@ -7,6 +7,22 @@ name = "afterdark-telegram-bot"
 main = "worker.js"
 compatibility_date = "2025-01-01"
 
+# Text variables. All optional; the three required ones are secrets, set with
+# `npx wrangler secret put BOT_TOKEN` and friends.
+[vars]
+# The origin the bot's /admin link points at. Leaving this out is survivable: sign in to
+# /admin/ on the site and press "Link this domain", which stores the same answer in KV
+# (key cfg:site). The variable always wins over what is stored, and /health prints which
+# one it used -- that is the whole reason it prints it.
+# SITE_URL = "https://amateurbae.com"
+# Feed cache layers. FEED_MEMO_MS is the per-instance memo in ms (0 disables);
+# FEED_EDGE_CACHE=off stops GET /api/videos being written to Cloudflare's edge cache;
+# FEED_EDGE_TTL_SEC (5-3600, default 60) is how long that entry may answer.
+# FEED_MEMO_MS = "60000"
+# FEED_EDGE_CACHE = "on"
+# FEED_EDGE_TTL_SEC = "60"
+# HEAL_MINUTES = "30"
+
 [[kv_namespaces]]
 binding = "VIDEOS"
 id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"

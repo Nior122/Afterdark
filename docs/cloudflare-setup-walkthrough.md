@@ -164,8 +164,9 @@ Nothing else is required, and there is one variable you may add later. It is typ
 | --- | --- | --- |
 | `COUNT_VIEWS` | `on` (or leave the variable off) | Turns real view counting on, overriding the dashboard switch. Off is the default and the right answer on the free plan: a counted view is a KV write, and writes are capped at 1,000/day. A visitor costs nothing while this is off |
 | `FEED_MEMO_MS` | optional | The Worker's own per-instance cache of the assembled feed, in ms. Default 60000; `0` turns it off. It is the only layer that works on `*.workers.dev` |
-| `FEED_EDGE_CACHE` | optional | `off` stops `GET /api/videos` being written to Cloudflare's edge cache. On by default, and a no-op on `*.workers.dev` — it needs a custom hostname or route |
+| `FEED_EDGE_CACHE` | optional | `off` stops `GET /api/videos` being written to Cloudflare's edge cache. On by default; the documented non-functional cases are the dashboard editor and Playground previews, and whether it holds on the live `*.workers.dev` hostname is what `X-Edge-Cache` on the response tells you |
 | `FEED_EDGE_TTL_SEC` | optional | Freshness of that edge entry: 5—3600, default 60. Short deliberately, because a Cache API delete only reaches the data centre that ran the Worker |
+| `SITE_URL` | `https://yourdomain.com` | The origin the bot's `/admin` link points at, and the site name in a card. It is a variable, so a domain move does not update it. If you would rather not open this page again, sign in to `/admin/` and press **Link this domain**: the dashboard registers the origin it is served from into KV (`cfg:site`) and the Worker uses that whenever this variable is empty. The variable always wins |
 | `HEAL_MINUTES` | optional | How often the index self-heal may run on a dashboard open, default 30. `0` restores the old heal-on-every-open behaviour |
 | `SETTINGS_MEMO_MS` | optional | Cache for `GET /api/settings`, default 10000 ms; `0` disables. Every page of the site asks that endpoint, and it used to cost five KV reads each time |
 
@@ -289,7 +290,7 @@ should see **Owner sign-in**.
 | `https://amateurbae.com/` | the site (catalogue, or the neutral page when direct mode is on) — the Pages sub-path copy at `https://nior122.github.io/Afterdark/` still exists, see `docs/domain-migration.md` §11 |
 | `https://amateurbae.com/v/<id>/` | one video, shareable and indexable — **this** is the link to paste for a chat preview |
 | `https://amateurbae.com/admin/` | your dashboard |
-| `https://afterdark-bot.<you>.workers.dev/health` | Worker alive check **+ which build is running** (the stamp) **+ which site it links to** (`SITE_URL`, the only way to read that variable from outside) |
+| `https://afterdark-bot.<you>.workers.dev/health` | Worker alive check **+ which build is running** (the stamp) **+ which site it links to and where that came from** — `site https://… (variable)` or `(stored)`, or `site unset` with the fix spelled out. It is the only way to read that variable from outside, and `X-Edge-Cache`/`X-Feed-Cache` on `/api/videos` are how you read the caches |
 | `https://afterdark-bot.<you>.workers.dev/api/settings` | what mode is currently on |
 
 **Bought a domain for this site?** The order of the clicks matters more than the
@@ -409,12 +410,18 @@ plan gives (see the table above). Two switches control it, and the Worker answer
 | `COUNT_VIEWS=on` | Worker environment → Settings → Variables (re-deploy not needed, but it wins if both are set) | a hard on/off you can set once and forget |
 | **Turn view counting on** | dashboard, on the *Views today* card (`cfg:views` in KV) | flipping it on for a week to see whether traffic is real |
 
-Nothing else on the site changes when counting is off. Every card still shows a
-view count — the placeholder the pages have always derived per clip
-(`deriveViews` in `src/lib/telegramFeed.ts`, used whenever the feed's `views` is 0)
-— and the dashboard says *counting is off* instead of showing a zero that looks
-like a bad day. Settings responses carry `count_views`, so the browser stops
-sending the POST at all rather than sending one that is refused for free.
+Nothing else on the site changes when counting is off, and since the count is no
+longer faked, "off" is now visibly off: a card, a short, a row and a watch page show
+**no number at all** for a clip nobody counted, and Trending/Explore turn into a
+newest-first list that says so in its own subtitle. Until `2026-12-11.2` the gap was filled
+by `deriveViews()` in `src/lib/stats.ts` — a hash of the video id turned into an audience
+size between 100 and ~100K, ramped up over two days, which is why a catalogue of 256 clips
+with counting off still looked like a site with traffic. It was never a measurement, it was
+the only thing standing between "0 views" and an empty chip, and a number a visitor cannot
+distinguish from a real one is the kind of claim that costs a site its index. The dashboard
+still says *counting is off* rather than showing a zero that looks like a bad day. Settings
+responses carry `count_views`, so the browser stops sending the POST at all rather than
+sending one that is refused for free.
 
 If you do switch counting on, the maths that mattered before still do:
 [the cap](https://developers.cloudflare.com/kv/platform/limits/) is *1,000 writes
@@ -426,6 +433,15 @@ new viewer-sessions/day**. A viral minute can also push two writes to one counte
 key inside a second, which Cloudflare rejects — that is why every counter write in
 the Worker is wrapped in a best-effort `try`: the number stops, the video never
 does.
+
+What the site does **not** show any more: a number for an unmeasured clip. Until `2026-12-11.2`
+`src/lib/stats.ts` hashed each video id into an audience size and every card printed it. That file is
+deleted, the feed sends `views: ''` when nothing was counted, and each surface drops the chip instead
+of the digit. One generated audience number is left on purpose: `fakeAudience()` in `src/data/seed.ts`
+spreads follower counts across the *invented* channel roster, which is set dressing rather than a claim
+about a real clip — deleting it would take the verified ticks and the channel pages with it. That is a
+design call for you, not a quota fix, so it is recorded here and pinned in `npm run verify` so that it cannot
+creep from personas onto clips, even though the pin itself is only a check on this repository.
 
 ### KV *reads*: the catalogue is one key, not one-per-clip
 
@@ -464,8 +480,8 @@ holding the ids and the records the list endpoints were already building:
 - a rename, a category change or a publish **patches** the snapshot (2 operations)
   instead of dropping it, because the dashboard is the screen those edits happen on;
 - the self-heal ("posted but nowhere", an oversized note left by an older deploy)
-  runs as a diff against the snapshot DASH one `list` plus one read per record the snapshot
-  has never seen, 2 operations on a stable catalogue instead of 900 DASH and since
+  runs as a diff against the snapshot — one `list` plus one read per record the snapshot
+  has never seen, 2 operations on a stable catalogue instead of 900 — and since
   `2026-12-11.1` it is **throttled** rather than run on every dashboard open: once per
   `HEAL_MINUTES` (30), at once if the index disagrees with the snapshot, and at once when
   you press **Refresh** (`?heal=1`). See
@@ -528,7 +544,7 @@ Builds up to `2026-12-10.5` ran it on **every dashboard open**. From `2026-12-11
    **Refresh** button now sends.
 
 Measured over five dashboard opens in a row on a warm snapshot, 5,000 clips: **25 namespace
-listings and 20 reads before DASH 5 listings and 17 reads now** (one heal, then the window holds). At 256
+listings and 20 reads before — 5 listings and 17 reads now** (one heal, then the window holds). At 256
 clips it is 5 listings before, 1 after, and one extra KV write for the stamp.
 
 So: a normal open is cheap, a broken index is still fixed on the spot, and if you published from
@@ -549,7 +565,7 @@ and they are not interchangeable:
 | layer | what it is | where it works | what it costs | turned off by |
 | --- | --- | --- | --- | --- |
 | **L1 in-isolate memo** | the assembled JSON kept in the Worker's memory for 60 s | everywhere, including `*.workers.dev` and the dashboard editor | nothing (no KV, no subrequest) | `FEED_MEMO_MS=0` |
-| **L2 `caches.default`** | Cloudflare's edge cache, written with `cache.put()` | **custom hostnames / routes only** — it is a documented no-op on `*.workers.dev`, in the dashboard editor and in Playground previews | 1 `match` + 1 `put` per miss, out of the 50 subrequests a free-plan request may make | `FEED_EDGE_CACHE=off` |
+| **L2 `caches.default`** | Cloudflare's edge cache, written with `cache.put()` | a deployed Worker on any hostname — the docs promise nothing only for the **dashboard editor and Playground previews**; whether an entry holds on `*.workers.dev` is a measurement, and `X-Edge-Cache` below is how you take it | 1 `match` + 1 `put` per miss, out of the 50 subrequests a free-plan request may make | `FEED_EDGE_CACHE=off` |
 | **L3 the zone cache** | the CDN cache in front of Pages, used by the site's middleware (`cf.cacheTtl`, 60 s) | only for requests the Pages Function makes | nothing at the Worker | the Pages build, not code |
 
 Why L2 is written the way it is, from the Cloudflare documentation (checked 2026-12-11):
@@ -558,26 +574,75 @@ Why L2 is written the way it is, from the Cloudflare documentation (checked 2026
   parameters; keying on them would let a crawler mint an unlimited number of entries, each paying
   for a cold catalogue read of its own. Every request to the origin therefore shares exactly one
   entry: `https://<worker-origin>/api/videos`.
-* **It is per data centre, and `cache.delete()` only purges the data centre that runs the Worker.**
-  So a publish/rename/delete purges the entry it wrote *and* the TTL (60 s, `FEED_EDGE_TTL_SEC`) is
-  what bounds staleness everywhere else. Anyone who tells you a Cache API delete is a global purge
-  is thinking of the zone purge API, which needs a zone and an API token — that is Agent 2's
-  territory, not this file's.
-* **`stale-while-revalidate` is not supported**, so a hit is either fresh or absent: no serve-stale
-  trick here, unlike L1 (which is why L1 stays).
+* **It is per data centre, and `cache.delete()` only purges the data centre that runs the Worker.** The
+  words on the page are "the contents of the cache do not replicate outside of the originating data center"
+  and, for deletes, "Assets purged in this way are only purged locally to the data center the Worker runtime
+  was executed"; the Cache API also "does not interact with Tiered Cache". So a publish/rename/delete purges
+  the entry this instance wrote *and* the TTL (60 s, `FEED_EDGE_TTL_SEC`) is what bounds staleness everywhere
+  else. Global purging is a different API (zone purge: Purge Everything, purge by tag or prefix) and it needs
+  a zone you own — that is Agent 2's territory, not this file's. One caveat from the same page: a URL with
+  *a custom cache key set by a Worker* cannot be purged at all, which is why this Worker stores under the
+  plain `https://<origin>/api/videos` and strips its own query string instead.
+* **There is no serve-stale knob.** `cache.match()` returns `undefined` when the entry is missing *or* expired
+  (the resulting `504` is real but only visible in Cloudflare logs, as `RequestSource: edgeWorkerCacheAPI`), so a
+  miss costs a catalogue read. That is the whole argument for a short TTL, and for keeping L1, which can answer
+  from memory while the edge entry is cold.
 * **The write happens after the response**, through `ctx.waitUntil`, because `put()` counts against
   the same 50-subrequest budget as everything else and must never delay a visitor.
-* **Never cached:** `/api/admin/*` (it carries the token), `/api/settings` (`no-store`), media
-  `/stream` (a `206` cannot be stored at all), the webhook, and any request carrying
-  `Authorization` — Cloudflare bypasses the cache for those by itself.
+* **Never cached, because the Worker says so.** The default behaviour page lists what Cloudflare refuses to store:
+  `Cache-Control: private|no-store|no-cache|max-age=0`, any `Set-Cookie`, and *any method that is not GET*. So
+  `/api/admin/*`, `/api/settings`, the webhook and every mutation answer `no-store` on the response *and* on the
+  preflight; a `POST /api/videos/:id/view` is non-cacheable by method alone and is labelled anyway, because the
+  invariant is cheaper to keep than to audit. Media `/stream` is `private, max-age=31536000` and a `206` cannot be
+  stored by `cache.put()` at all. Nothing here relies on a request header such as `Authorization` doing anything:
+  that is not on the list, and an admin answer without a `Cache-Control` would be given heuristic freshness
+  (200 → 120 minutes) by exactly the page quoted above.
 
-To see it working, from a browser or curl against the Worker's own hostname:
+To see it working, from a browser or curl against the Worker's own hostname. Every response
+carries both markers, so the answer is never a guess:
 
 ```bash
-curl -si https://<your-worker>/api/videos | grep -i x-feed-cache    # miss, then a 60 s of hits
-curl -si 'https://<your-worker>/api/videos?utm_source=x' | grep -i x-edge-cache   # same entry, HIT
-curl -si 'https://<your-worker>/api/videos?fresh=1' | grep -i x-feed-cache        # bypass: L1 and L2
+UA='afterdark-cache-check/1 (owner diagnostics; +https://amateurbae.com)'
+
+# L1 (memory): miss, then hits for 60 s inside one container
+curl -si -A "$UA" https://<your-worker>/api/videos | grep -i x-feed-cache
+# L2 (edge): miss means the write went in, hit means a *different* container read it back
+curl -si -A "$UA" 'https://<your-worker>/api/videos?utm_source=x' | grep -i x-edge-cache
+# bypass both, to see the Worker do the work
+curl -si -A "$UA" 'https://<your-worker>/api/videos?fresh=1' | grep -iE 'x-(feed|edge)-cache'
+# a private answer must refuse caching, whatever the platform default is
+curl -si -A "$UA" https://<your-worker>/health | grep -i cache-control
 ```
+
+| `X-Edge-Cache` | meaning |
+| --- | --- |
+| `hit` | served from Cloudflare's edge cache: zero KV operations, zero catalogue work |
+| `miss` | read the catalogue and wrote the entry (the write is off the response path) |
+| `bypass` | this request asked for `?fresh=1`, so the cache was not even read |
+| `off` | `FEED_EDGE_CACHE=off` |
+| `unavailable` | no Cache API in this runtime, or `match()` threw |
+
+The same measurement is a button: sign in to `/admin/` and press **Check the cache** on the *Feed cache*
+card. It runs exactly these two requests in the browser and prints what came back (— including the
+`unavailable` and `bypass` cases a curl tends to skip), which is the shortest path between "the code is
+deployed" and "the cache is doing anything here".
+
+Two traps to know before you conclude anything from a `hit` or its absence:
+
+* **Send a `User-Agent`.** A `*.workers.dev` hostname runs Browser Integrity Check on every
+  request, including preview and version URLs, and default library agents (Python `urllib`,
+  plain `curl` on some builds) get error `1010` *before the Worker runs*. A loop of 1010s looks
+  exactly like a cache that never fills.
+* **Do not read `cf-cache-status` as the signal.** The page that documents it ties `HIT` to a
+  response that filled the cache through `fetch()`; a Worker-generated entry written with
+  `cache.put()` and returned by the script is a different path. `X-Edge-Cache` is set by this
+  code, so it means what it says. `cf-cache-status` is still worth noting if the Worker is ever
+  put on a route in your own zone, where the zone cache (L3) starts to matter too.
+
+`miss` forever on the `*.workers.dev` hostname would mean the edge layer is not holding there. It
+costs nothing when it does not — that is why L1 exists — but it is the one number that cannot be
+settled from the repository, so it belongs to whoever can run the curls above against the live
+Worker (Agent 2), not to a comment in this file.
 
 `?fresh=1` skips both caches and rebuilds, but still refreshes the stored copy. It is the switch
 that answers "is it the cache or is it the code?" without waiting a minute.
@@ -864,7 +929,7 @@ requests still count.
 | `/health` shows `Hello World` | The code paste didn't replace everything. Part 2, steps 5–7 |
 | `/health` shows `ok` but the bot never answers | Webhook not set or wrong secret → redo Part 5, then check `getWebhookInfo` |
 | `/health` says `ok` with no `build …` after it, or an old date | You are still running the previous code: the paste did not deploy. Re-paste the file, then press **Deploy** (the editor saves a draft silently) |
-| `/health` names the old hostname (or `site unset`) after a domain move | The Worker kept its own `SITE_URL`: Workers → your worker → Settings → Variables → edit it, then **Deploy** — a variable change is inert until you deploy, and the bot's `/admin` link still points at the host in that variable. `node scripts/check-domain.mjs https://yourdomain.com --worker https://your.workers.dev` checks it for you |
+| `/health` names the old hostname (or `site unset`) after a domain move | Two fixes, pick one. **From the dashboard:** sign in at the new `/admin/` and press **Link this domain** — it stores the origin in KV (`cfg:site`) and the bot links there on the next message, no deploy. **From Cloudflare:** Workers → your worker → Settings → Variables → edit `SITE_URL`, then **Deploy** (a variable change is inert until you deploy). The variable wins over what is stored, so if both are set and they disagree, the variable is what the bot uses. `node scripts/check-domain.mjs https://yourdomain.com --worker https://your.workers.dev` checks it for you |
 | Bot answers `/start` with "not the owner" | Someone else already claimed it. Send `/start` from that account, or delete the `cfg:owner` key in KV (Storage → KV → `afterdark-videos` → `cfg:owner` → Delete) and send `/start` again |
 | `/mode` says the switch is unavailable | The Worker is running old code. Re-paste the latest `worker/worker.js` and Deploy |
 | I switched view counting off and the dashboard still shows numbers | Expected — `VITE_VIEWS=off` stops the site *reporting* new views; counts already in KV stay visible and the pages keep publishing them as `UserPlays` |

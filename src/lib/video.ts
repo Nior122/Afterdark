@@ -182,6 +182,30 @@ export function formatViews(views: number): string {
   return `${formatCount(views)} views`
 }
 
+/**
+ * Read a DISPLAY count back as a number for ranking: "443K views", "1.2M", "".
+ *
+ * An empty string means "this Worker is not counting views". Nothing in the app
+ * invents a number any more — there used to be a `deriveViews` hash here, which put a
+ * plausible fake audience size on every card and every prerendered page. A card with no
+ * real count shows no count, and a ranking falls back to recency (see TrendingPage).
+ * Only values that came from the Worker's counters or from the seeded metadata can
+ * reach this function.
+ */
+export function viewsRank(views?: string): number {
+  if (!views) return 0
+  const value = parseFloat(views.replace(/[^\d.]/g, '')) || 0
+  if (/M/.test(views)) return value * 1_000_000
+  if (/K/.test(views)) return value * 1_000
+  return value
+}
+
+/** Newest first, so a ranking without real counts still has a defined order. */
+export function recencyKey(video: { addedAt?: string; publishedAt?: string }): number {
+  const at = video.addedAt ? Date.parse(video.addedAt) : Number.NaN
+  return Number.isFinite(at) ? at : 0
+}
+
 export function timeAgo(timestamp: number): string {
   const seconds = Math.max(1, Math.floor((Date.now() - timestamp) / 1000))
   const steps: [number, string][] = [

@@ -41,6 +41,9 @@ let dailyViewsMissing = false
 // Flip to true to answer like the shipped Worker: view counting off. The card must
 // explain the zero instead of showing one, and stop polling a meter that cannot move.
 let countingOff = false
+// Where the Worker thinks the site lives. `unset` is the state that leaves the bot's
+// /admin command without a link, so the dashboard has to be able to fix it.
+let siteState = { site: '', source: 'unset' }
 const requests = []
 // The same calls, but with the verb: a GET and a POST to one settings URL look
 // identical in `requests`, and the counting switch is only proven to work if the
@@ -81,7 +84,36 @@ function mockFetch() {
     requests.push(url)
     requestLog.push({ url, method, body: String((init && init.body) || '') })
     if (url.endsWith('/api/settings')) return new Response(JSON.stringify({ mode }), { status: 200 })
-    if (url.endsWith('/api/videos')) return new Response(JSON.stringify({ videos: feedVideos }), { status: 200 })
+    // The cache gauge reads headers, so the feed fixture has to answer with the markers the
+    // Worker sets. `?fresh=1` is the bypass that fills the entry; the plain request after it
+    // is the hit that proves the entry came back.
+    if (url.includes('/api/videos') && /[?&]fresh=1/.test(url)) {
+      return new Response(JSON.stringify({ videos: feedVideos }), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json', 'cache-control': 'public, max-age=60',
+          'access-control-expose-headers': 'Cache-Control, Content-Type, X-Feed-Cache, X-Edge-Cache',
+          'x-feed-cache': 'miss', 'x-edge-cache': 'bypass',
+        },
+      })
+    }
+    if (url.endsWith('/api/videos')) {
+      return new Response(JSON.stringify({ videos: feedVideos }), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json', 'cache-control': 'public, max-age=60',
+          'access-control-expose-headers': 'Cache-Control, Content-Type, X-Feed-Cache, X-Edge-Cache',
+          'x-feed-cache': 'hit', 'x-edge-cache': 'hit',
+        },
+      })
+    }
+    if (url.endsWith('/api/admin/site')) {
+      if (method === 'POST') {
+        try { siteState = { site: new URL(JSON.parse(String((init && init.body) || '{}')).url).origin, source: 'stored' } } catch { /* not an origin */ }
+        return new Response(JSON.stringify({ ok: true, ...siteState }), { status: 200 })
+      }
+      return new Response(JSON.stringify(siteState), { status: 200 })
+    }
     if (url.endsWith('/api/admin/settings')) {
       // A real Worker persists what the dashboard posts. The counting fixture is
       // deliberately writable, so the toggle can be followed all the way to the
@@ -463,6 +495,53 @@ async function run() {
       String(flipped && flipped.getAttribute('data-view-counting')) + ' :: ' + flippedText.slice(0, 160))
     countingOff = false
   }
+
+  // — the two gauges that answer questions the repository cannot.
+  // Whether Cloudflare's edge cache holds on a `*.workers.dev` hostname, and whether the
+  // Worker knows where the site is, are both only knowable from a live request. The
+  // dashboard asks them; these scenarios prove the asking is wired to the answer.
+  {
+    const feedCard = dom.window.document.querySelector('[data-feed-cache]')
+    check('dashboard: the feed cache gauge starts unmeasured',
+      Boolean(feedCard) && feedCard.getAttribute('data-edge-cache') === 'unchecked',
+      feedCard ? String(feedCard.getAttribute('data-edge-cache')) : 'no card')
+    const siteCard = dom.window.document.querySelector('[data-site-link]')
+    check('dashboard: an origin the bot cannot link to is called out, not shrugged at',
+      Boolean(siteCard) && siteCard.getAttribute('data-site-source') === 'unset' &&
+        /cannot link to your site/i.test(siteCard.textContent || ''),
+      siteCard ? (siteCard.textContent || '').replace(/\s+/g, ' ').slice(0, 120) : 'no card')
+
+    const before = requestLog.length
+    feedCard.querySelector('[data-feed-cache-probe]').click()
+    await wait(600)
+    const probed = requestLog.slice(before).map((call) => call.url)
+    check('dashboard: the probe bypasses the caches first, then looks for the entry',
+      /[?&]fresh=1/.test(probed[0] || '') && /\/api\/videos$/.test(probed[1] || ''),
+      JSON.stringify(probed))
+    const afterProbe = dom.window.document.querySelector('[data-feed-cache]')
+    const verdict = (afterProbe.querySelector('[data-feed-cache-verdict]')?.textContent || '').replace(/\s+/g, ' ')
+    check('and it reports what the Worker answered',
+      afterProbe.getAttribute('data-edge-cache') === 'hit' && /edge cache is holding/i.test(verdict),
+      afterProbe.getAttribute('data-edge-cache') + ' :: ' + verdict.slice(0, 140))
+    check('naming both markers, so the reading is checkable',
+      /instance hit . edge hit . public, max-age=60/.test(
+        (afterProbe.querySelector('[data-feed-cache-markers]')?.textContent || '').replace(/\s+/g, ' ')),
+      (afterProbe.querySelector('[data-feed-cache-markers]')?.textContent || '').trim())
+
+    const linkButton = dom.window.document.querySelector('[data-site-link-button]')
+    check('dashboard: the fix for the missing origin is one button', Boolean(linkButton),
+      linkButton ? linkButton.textContent : 'no button')
+    linkButton?.click()
+    await wait(700)
+    const sitePosts = requestLog.filter((call) => call.method === 'POST' && /\/api\/admin\/site$/.test(call.url))
+    check('it posts the origin the dashboard is actually served from',
+      sitePosts.length === 1 && /https:\/\/afterdark\.test/.test(sitePosts[0].body),
+      JSON.stringify(sitePosts.map((call) => call.body)))
+    check('and the nag goes away once the Worker knows where the site is',
+      !dom.window.document.querySelector('[data-site-link]'),
+      dom.window.document.querySelector('[data-site-link]')?.textContent?.slice(0, 120) || 'gone')
+  }
+
   const thumbImg = (el) => (el.getAttribute('src') || '').includes('portrait.jpg')
   let imgs = Array.from(dom.window.document.querySelectorAll('img')).filter(thumbImg)
   check(
@@ -564,7 +643,7 @@ async function run() {
       !/title it before publishing/.test((dom.window.document.body.textContent || '').replace(/\s+/g, ' ')), '')
   }
 
-  // — the edit DASH in-place invariant. This is the fix for the account that spent half a
+  // — the edit — in-place invariant. This is the fix for the account that spent half a
   //   day's KV read budget renaming fifteen titles: every save used to end with a request
   //   for the WHOLE catalogue (one KV read per clip when the snapshot is cold). Renaming a
   //   row must now touch one endpoint, update the row from the Worker's echo, keep the view
