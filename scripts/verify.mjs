@@ -1861,10 +1861,21 @@ console.log('— ads: the route the site reads them from is readable by the site
     JSON.stringify({ responses, uses: built.split('SETTINGS_HEADERS').length - 1 }))
   check('no settings response builds its headers by hand again',
     !/new Response\([^)]*'Content-Type': 'application\/json[^']*'Cache-Control'/.test(built), built.slice(0, 120))
-  check('the dashboard tests the same read a visitor makes',
+  check('the dashboard tests the same read a visitor makes, and says which state it found',
     client.includes('export async function probePublicSettings') &&
+      client.includes("state: 'ok' | 'cors' | 'stale' | 'unreachable' | 'unset'") &&
       admin.includes('probePublicSettings(') && admin.includes('publicRead'),
     'without this the failure is invisible from the owner side')
+  check('the probe can tell "no CORS header" from "the Worker never answered"',
+    client.includes("mode: 'no-cors'"),
+    'a rejected fetch and a dead host both surface as Failed to fetch; the advice differs')
+  check('both settings routes name the running build, so "did my paste take?" has an answer',
+    (source.match(/build: WORKER_BUILD/g) || []).length >= 3 &&
+      built.includes('build: WORKER_BUILD') &&
+      /async function settingsSnapshot[\s\S]*?build: WORKER_BUILD/.test(source))
+  check('the Ads tab verifies a redeploy without making the owner sign out first',
+    admin.includes('Re-check now') && admin.includes('recheckSettings'),
+    'the fix is a dashboard paste; the confirmation should not be a reload-and-hope')
 }
 
 console.log('— summary')

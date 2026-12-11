@@ -191,32 +191,90 @@ export async function fetchSiteMode(): Promise<SiteMode | null> {
   return (await fetchSiteSettings())?.mode ?? null
 }
 
+/** What the browser-side read of the Worker's public settings route concluded. */
+export interface SettingsProbe {
+  /**
+   * `ok`          — the page can read it (Worker build 2026-12-11.4 or newer)
+   * `cors`        — the Worker ANSWERED, but the browser may not read the body: the route
+   *                 has no Access-Control-Allow-Origin. This is what "ads are on in the
+   *                 dashboard, empty on the site" actually means.
+   * `stale`       — readable, but the reply carries no `ads`: a Worker predating the slots
+   * `unreachable` — nothing answered this browser (wrong host, asleep, or blocked here)
+   * `unset`       — this site build has no Worker URL baked in, so pages read no settings
+   */
+  state: 'ok' | 'cors' | 'stale' | 'unreachable' | 'unset'
+  /** What the Worker called itself, when the body could be read. */
+  build: string
+  message: string
+}
+
 /**
  * Can a browser read this Worker's PUBLIC settings route?
  *
  * The site fetches `/api/settings` from another origin, so the answer only exists if the
  * Worker sends `Access-Control-Allow-Origin` — and until build 2026-12-11.4 it did not.
- * The dashboard could not tell: it reads `/api/admin/settings`, which always carried CORS,
- * so the owner saw "Ads on · code saved" while every visitor's page rendered no slot at
- * all. The dashboard is the one place with both halves of the comparison, so it asks here.
+ * The dashboard could not tell, because it reads `/api/admin/settings`, which always had
+ * CORS: the owner saw "Ads on · code saved" while every visitor's page rendered no slot.
+ * This runs the exact request a visitor's page makes.
  *
- * Resolves when the public read works. Throws with the reason when it does not — a rejected
- * fetch here means either the route has no CORS header or the Worker is an older build.
+ * A cross-origin fetch the browser rejects and one that never reached a server look
+ * identical inside `catch` (both are a plain "Failed to fetch"), so the probe asks a second
+ * time with `mode: 'no-cors'`. An opaque response still proves the Worker ANSWERED, which
+ * is the difference between "redeploy the Worker" and "check the URL". Never throws — the
+ * caller renders the state.
  */
-export async function probePublicSettings(fetchImpl: typeof fetch = fetch): Promise<void> {
+export async function probePublicSettings(fetchImpl: typeof fetch = fetch): Promise<SettingsProbe> {
   const base = FEED_BASE
   if (!base) {
-    throw new Error('this build has no Worker URL, so the site reads no settings at all')
+    return {
+      state: 'unset',
+      build: '',
+      message: 'this site build has no Worker URL (VITE_TELEGRAM_FEED_URL), so pages read no settings at all',
+    }
   }
-  const response = await fetchImpl(`${base}/api/settings`, {
-    headers: { accept: 'application/json' },
-    cache: 'no-store',
-  })
-  if (!response.ok) throw new Error(`the Worker answered ${response.status} for /api/settings`)
-  const body = (await response.json()) as { mode?: unknown; ads?: unknown }
-  if (typeof body?.mode !== 'string') throw new Error('the settings answer carried no mode')
-  if (!body.ads || typeof body.ads !== 'object') {
-    throw new Error('the settings answer carried no ads — this Worker predates the ad slots')
+  const url = `${base}/api/settings`
+  try {
+    const response = await fetchImpl(url, {
+      headers: { accept: 'application/json' },
+      cache: 'no-store',
+    })
+    if (!response.ok) {
+      return { state: 'unreachable', build: '', message: `the Worker answered ${response.status} for /api/settings` }
+    }
+    const body = (await response.json()) as { mode?: unknown; ads?: unknown; build?: unknown }
+    if (typeof body?.mode !== 'string') {
+      return { state: 'unreachable', build: '', message: 'the settings answer carried no mode' }
+    }
+    const build = typeof body.build === 'string' ? body.build : ''
+    if (!body.ads || typeof body.ads !== 'object') {
+      return {
+        state: 'stale',
+        build,
+        message: 'the Worker answers /api/settings, but its reply carries no ad slots',
+      }
+    }
+    return {
+      state: 'ok',
+      build: build || 'unknown (this Worker predates the build stamp on the settings route)',
+      message: '',
+    }
+  } catch {
+    // Nothing readable — but did a Worker answer at all?
+    try {
+      await fetchImpl(url, { mode: 'no-cors', cache: 'no-store' })
+      return {
+        state: 'cors',
+        build: '',
+        message: 'the Worker answered, but this browser is not allowed to read the body: '
+          + 'that route is missing Access-Control-Allow-Origin',
+      }
+    } catch {
+      return {
+        state: 'unreachable',
+        build: '',
+        message: `nothing at ${base} answered this browser for /api/settings`,
+      }
+    }
   }
 }
 
