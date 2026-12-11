@@ -1845,6 +1845,28 @@ console.log('— the bot holds uploads for review (nothing goes public without a
     'the worker grew the fields; the UI has to reach them')
 }
 
+console.log('— ads: the route the site reads them from is readable by the site')
+{
+  const source = await readFile(join(root, 'worker/worker.js'), 'utf8')
+  const fn = /async function handleSettings[\s\S]*?\n}/.exec(source)
+  const client = await readFile(join(root, 'src/lib/settings.tsx'), 'utf8')
+  const admin = await readFile(join(root, 'src/pages/AdminPage.tsx'), 'utf8')
+  const built = fn ? fn[0] : ''
+  const responses = built.split('new Response(').length - 1
+  check('SETTINGS_HEADERS carries Access-Control-Allow-Origin',
+    /const SETTINGS_HEADERS = \{[\s\S]{0,300}?'Access-Control-Allow-Origin': '\*'/.test(source),
+    'the public settings route is fetched cross-origin by the site')
+  check('every /api/settings answer goes through it — cold and memoised alike',
+    responses >= 2 && built.split('SETTINGS_HEADERS').length - 1 === responses,
+    JSON.stringify({ responses, uses: built.split('SETTINGS_HEADERS').length - 1 }))
+  check('no settings response builds its headers by hand again',
+    !/new Response\([^)]*'Content-Type': 'application\/json[^']*'Cache-Control'/.test(built), built.slice(0, 120))
+  check('the dashboard tests the same read a visitor makes',
+    client.includes('export async function probePublicSettings') &&
+      admin.includes('probePublicSettings(') && admin.includes('publicRead'),
+    'without this the failure is invisible from the owner side')
+}
+
 console.log('— summary')
 check(`all ${videos.length} video pages prerendered`, pages === videos.length, `${pages} page(s)`)
 console.log(failures ? `\n${failures} check(s) failed` : `\nall checks passed (${pages} video page(s))`)

@@ -43,6 +43,7 @@ import { adminPath, deployBase, videoPath, videoUrl } from '../lib/site'
 import {
   AD_SLOT_NAMES,
   EMPTY_ADS,
+  probePublicSettings,
   useSiteSettings,
   type AdConfig,
   type AdSlotName,
@@ -126,11 +127,38 @@ export default function AdminPage() {
   // The answer to "is the feed cache actually holding?" lives in two response headers, and
   // the only place they can be read is a request from a browser that reached the Worker.
   const [feedCache, setFeedCache] = useState<FeedCacheProbe | null>(null)
+  // The site reads its settings (ads, mode, the counting switch) from the Worker's PUBLIC
+  // route, cross-origin. That route is the one place a missing Access-Control-Allow-Origin
+  // turns "everything says on" into "nothing renders" — and only this page can see both
+  // halves, because the dashboard itself talks to the admin route, which has always had CORS.
+  const [publicRead, setPublicRead] = useState<{ ok: boolean; message: string } | null>(null)
 
   useEffect(() => {
     applyNeutralMeta()
     document.title = 'AfterDark — dashboard'
   }, [])
+
+  /** Ask, from this browser, whether a visitor's page can read the same settings. */
+  useEffect(() => {
+    if (!signedIn) {
+      setPublicRead(null)
+      return
+    }
+    let alive = true
+    void (async () => {
+      try {
+        await probePublicSettings()
+        if (alive) setPublicRead({ ok: true, message: '' })
+      } catch (cause) {
+        if (alive) {
+          setPublicRead({ ok: false, message: cause instanceof Error ? cause.message : String(cause) })
+        }
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [signedIn])
 
   /** The one place that asks for the whole catalogue. Returns what it got. */
   const refreshVideos = useCallback(async () => {
@@ -812,6 +840,17 @@ export default function AdminPage() {
               </div>
             </div>
           </div>
+          {publicRead && !publicRead.ok && (
+            <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] leading-relaxed text-red-700">
+              <strong>Pages on your site cannot read these settings.</strong> The dashboard reached
+              the Worker (you are looking at its answer), but the same browser fetch of the public{' '}
+              <code>/api/settings</code> that a visitor&rsquo;s page makes failed
+              {publicRead.message ? <> &mdash; {publicRead.message}</> : null}. Every ad slot therefore
+              renders empty and <code>/mode</code> has no visible effect, however this tab is switched.
+              Fix: paste the current <code>worker/worker.js</code> into the Worker and Deploy &mdash;
+              build 2026-12-11.4 sends <code>Access-Control-Allow-Origin</code> on that route.
+            </p>
+          )}
           {settings?.ads.preview && (
             <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-[12px] leading-relaxed text-amber-700">
               <strong>Preview outlines are on.</strong> Open pages draw a dashed box wherever each slot
