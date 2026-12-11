@@ -57,7 +57,7 @@ Then check it worked:
 
 | Open | Old code | Updated code |
 | --- | --- | --- |
-| `/health` | `ok` | `ok · build 2026-12-10.1 · site https://amateurbae.com` — a date at least as new as the code you pasted, plus the site origin the bot links to |
+| `/health` | `ok` | `ok · build 2026-12-11.1 · site https://amateurbae.com` — a date at least as new as the code you pasted, plus the site origin the bot links to |
 | `/api/settings` | `Not found` (404) | `{"mode":"public","modes":["public","direct"],"updatedAt":…}` |
 
 | Keep exactly as it is | Why |
@@ -163,6 +163,11 @@ Nothing else is required, and there is one variable you may add later. It is typ
 | Name | Value | What it does |
 | --- | --- | --- |
 | `COUNT_VIEWS` | `on` (or leave the variable off) | Turns real view counting on, overriding the dashboard switch. Off is the default and the right answer on the free plan: a counted view is a KV write, and writes are capped at 1,000/day. A visitor costs nothing while this is off |
+| `FEED_MEMO_MS` | optional | The Worker's own per-instance cache of the assembled feed, in ms. Default 60000; `0` turns it off. It is the only layer that works on `*.workers.dev` |
+| `FEED_EDGE_CACHE` | optional | `off` stops `GET /api/videos` being written to Cloudflare's edge cache. On by default, and a no-op on `*.workers.dev` — it needs a custom hostname or route |
+| `FEED_EDGE_TTL_SEC` | optional | Freshness of that edge entry: 5—3600, default 60. Short deliberately, because a Cache API delete only reaches the data centre that ran the Worker |
+| `HEAL_MINUTES` | optional | How often the index self-heal may run on a dashboard open, default 30. `0` restores the old heal-on-every-open behaviour |
+| `SETTINGS_MEMO_MS` | optional | Cache for `GET /api/settings`, default 10000 ms; `0` disables. Every page of the site asks that endpoint, and it used to cost five KV reads each time |
 
 Two beginner-proof rules:
 
@@ -434,6 +439,7 @@ writes. Measured on a 300-clip catalogue, against the Worker as it was:
 | rename one clip (the save itself) | 3 reads + 5 writes |
 | rename a clip **and let the dashboard refresh** | **≈913 operations** |
 | a counted view from a new session | 4 reads + 3 writes |
+| the feed **with view counting switched on** (one request) | **601 reads at 300 clips, 5,002 at 5,000** — now 2, and it can no longer be turned back on by a setting |
 
 The list endpoints were reading `idx`, then one `v:<id>` record **and** one
 `views:<id>` counter per clip, and the self-heal pass read every record a second
@@ -444,7 +450,10 @@ the dashboard spent the rest.
 holding the ids and the records the list endpoints were already building:
 
 - **warm read = 2–6 operations** for the whole catalogue, at 300 clips or 3,000 (measured:
-  a dashboard open 6, a public feed 2);
+  a dashboard open 6, a public feed 2). That is *with view counting off*, which is the shipped
+  default: switch it on and `/api/admin/videos` goes back to one read per clip, because showing
+  you real numbers in the dashboard is the only place that fan-out still exists (the public feed
+  never reads counters at all now, counting or not);
 - **cold read** — the first request after a deploy, or after a change the Worker could not
   attribute to one record — reads each record once (~302 operations at 300 clips) and writes
   the snapshot. Before this build that same first request cost 601 for the feed and 905 for the
@@ -455,9 +464,12 @@ holding the ids and the records the list endpoints were already building:
 - a rename, a category change or a publish **patches** the snapshot (2 operations)
   instead of dropping it, because the dashboard is the screen those edits happen on;
 - the self-heal ("posted but nowhere", an oversized note left by an older deploy)
-  still runs when the dashboard opens, but as a diff against the snapshot: one
-  `list` plus one read per record the snapshot has never seen — 2 operations on a
-  stable catalogue instead of 900;
+  runs as a diff against the snapshot DASH one `list` plus one read per record the snapshot
+  has never seen, 2 operations on a stable catalogue instead of 900 DASH and since
+  `2026-12-11.1` it is **throttled** rather than run on every dashboard open: once per
+  `HEAL_MINUTES` (30), at once if the index disagrees with the snapshot, and at once when
+  you press **Refresh** (`?heal=1`). See
+  [How often the self-heal runs](#how-often-the-self-heal-runs);
 - the snapshot expires after 24 h (`SNAP_TTL_SEC`) as a backstop for a record
   changed outside this Worker.
 
@@ -497,11 +509,90 @@ in one open, while keeping a repair under a tenth of the daily read ceiling. Whe
 it finds by `createdAt` **newest first**, so a rebuilt catalogue comes back as the
 clips you posted last, in the order the site has always served them.
 
+### How often the self-heal runs
+
+`reconcileIndex` is the pass that finds a record that never made it into `idx`, drops one that was
+deleted elsewhere and rebuilds a shortened index. It is a **repair**, not a refresh, and it is the
+one remaining read that scales with the size of the namespace: it lists every `v:` key (a page is
+1,000 keys, so a big catalogue is several listings) and reads every record the snapshot does not
+already hold.
+
+Builds up to `2026-12-10.5` ran it on **every dashboard open**. From `2026-12-11.1` it runs:
+
+1. on the first open after `HEAL_MINUTES` (default 30; the stamp lives in the KV key `idx:healed`,
+   so it is shared across instances, and one write per heal is the whole extra cost);
+2. **immediately, whenever the index disagrees with the snapshot** — an empty or short `idx`
+   while records are cached is the "my videos are gone" signature, and that case must never wait;
+3. **immediately on the cold path** (no snapshot at all: it is reading every record anyway);
+4. **immediately when you ask**: `GET /api/admin/videos?heal=1`, which is what the dashboard's
+   **Refresh** button now sends.
+
+Measured over five dashboard opens in a row on a warm snapshot, 5,000 clips: **25 namespace
+listings and 20 reads before DASH 5 listings and 17 reads now** (one heal, then the window holds). At 256
+clips it is 5 listings before, 1 after, and one extra KV write for the stamp.
+
+So: a normal open is cheap, a broken index is still fixed on the spot, and if you published from
+Telegram and the row is missing, Refresh heals it in the same click.
+
 **If clips ever vanish from the site**, the records are almost certainly still there.
 Open `https://<your-worker>/api/videos`: if it answers a shorter list than you expect,
 re-paste the Worker (build `2026-12-10.3` or newer) and open `/admin/` once — that
 rebuilds `idx` from the `v:` records. Do **not** use bulk delete in the dashboard while
 diagnosing: that is the one action which removes the records themselves.
+
+### The public feed: three caches, and why each one exists
+
+`GET /api/videos` is the only endpoint every page of the site needs, so it is also the one that
+used to convert traffic into KV reads. There are now three layers in front of the catalogue read,
+and they are not interchangeable:
+
+| layer | what it is | where it works | what it costs | turned off by |
+| --- | --- | --- | --- | --- |
+| **L1 in-isolate memo** | the assembled JSON kept in the Worker's memory for 60 s | everywhere, including `*.workers.dev` and the dashboard editor | nothing (no KV, no subrequest) | `FEED_MEMO_MS=0` |
+| **L2 `caches.default`** | Cloudflare's edge cache, written with `cache.put()` | **custom hostnames / routes only** — it is a documented no-op on `*.workers.dev`, in the dashboard editor and in Playground previews | 1 `match` + 1 `put` per miss, out of the 50 subrequests a free-plan request may make | `FEED_EDGE_CACHE=off` |
+| **L3 the zone cache** | the CDN cache in front of Pages, used by the site's middleware (`cf.cacheTtl`, 60 s) | only for requests the Pages Function makes | nothing at the Worker | the Pages build, not code |
+
+Why L2 is written the way it is, from the Cloudflare documentation (checked 2026-12-11):
+
+* **The key is the URL, so the query string is stripped on purpose.** `handleFeed` ignores its
+  parameters; keying on them would let a crawler mint an unlimited number of entries, each paying
+  for a cold catalogue read of its own. Every request to the origin therefore shares exactly one
+  entry: `https://<worker-origin>/api/videos`.
+* **It is per data centre, and `cache.delete()` only purges the data centre that runs the Worker.**
+  So a publish/rename/delete purges the entry it wrote *and* the TTL (60 s, `FEED_EDGE_TTL_SEC`) is
+  what bounds staleness everywhere else. Anyone who tells you a Cache API delete is a global purge
+  is thinking of the zone purge API, which needs a zone and an API token — that is Agent 2's
+  territory, not this file's.
+* **`stale-while-revalidate` is not supported**, so a hit is either fresh or absent: no serve-stale
+  trick here, unlike L1 (which is why L1 stays).
+* **The write happens after the response**, through `ctx.waitUntil`, because `put()` counts against
+  the same 50-subrequest budget as everything else and must never delay a visitor.
+* **Never cached:** `/api/admin/*` (it carries the token), `/api/settings` (`no-store`), media
+  `/stream` (a `206` cannot be stored at all), the webhook, and any request carrying
+  `Authorization` — Cloudflare bypasses the cache for those by itself.
+
+To see it working, from a browser or curl against the Worker's own hostname:
+
+```bash
+curl -si https://<your-worker>/api/videos | grep -i x-feed-cache    # miss, then a 60 s of hits
+curl -si 'https://<your-worker>/api/videos?utm_source=x' | grep -i x-edge-cache   # same entry, HIT
+curl -si 'https://<your-worker>/api/videos?fresh=1' | grep -i x-feed-cache        # bypass: L1 and L2
+```
+
+`?fresh=1` skips both caches and rebuilds, but still refreshes the stored copy. It is the switch
+that answers "is it the cache or is it the code?" without waiting a minute.
+
+**Public view counts are gone from this endpoint, and that was the expensive part.** Until
+`2026-12-11.1` the feed read one `views:<id>` key per published clip whenever view counting was on.
+Measured with a mock namespace, counting **on**: a feed request was **258 reads at 256 clips and
+5,002 reads at 5,000 clips — now 2 reads at both sizes**. Two hundred feed requests used to be
+half a day's budget. What did *not* change: `POST /api/videos/:id/view` still records views when
+counting is enabled, the `views:*` keys are untouched (nothing is deleted, no migration), and
+`/api/admin/videos` still shows you the real numbers. The public payload simply answers `views: 0`,
+which the site already treats as "no real count": the cards fall back to the derived placeholder
+(`src/lib/telegramFeed.ts`) and the JSON-LD omits `interactionStatistic` rather than inventing one
+(`src/lib/meta.ts`). If you ever want the real number back on screen, switching counting on puts it
+in the dashboard, not in the feed.
 
 ### The window: `MAX_INDEX = 5000`
 

@@ -1173,9 +1173,26 @@ async function main() {
   const preflight = await call(adminEnv, `https://worker.test/api/videos/${watched.id}/view`, { method: 'OPTIONS' })
   check('view endpoint answers CORS preflight', preflight.status === 204 && (preflight.headers.get('access-control-allow-methods') || '').includes('POST'))
   check('the view response is CORS-enabled', (await call(adminEnv, `https://worker.test/api/videos/${watched.id}/view`, { method: 'POST', body: '{}' })).headers.get('access-control-allow-origin') === '*')
-  const feedWithViews = await feedOf(adminEnv)
-  check('feed exposes views per video', feedWithViews.find((x) => x.id === watched.id)?.views === 3, JSON.stringify(feedWithViews.find((x) => x.id === watched.id)))
-  check('feed leaves unseen videos at zero', feedWithViews[feedWithViews.length - 1].views === 0)
+  // The public feed used to answer a REAL count per clip, which meant one KV read
+  // per published video per un-memoized request. The owner does not want that
+  // number shown, so the fan-out is gone: `views` is a constant 0 in this payload
+  // and NOT ONE `views:*` key is read. Counting itself is untouched DASH the admin
+  // list two lines below still reports 3, and the keys are still in KV.
+  const fkv = adminEnv.VIDEOS
+  const fget = fkv.get.bind(fkv)
+  let counterReads = 0
+  fkv.get = async (k, o) => { if (String(k).startsWith('views:')) counterReads += 1; return fget(k, o) }
+  const feedWithViews = await (await (await call(adminEnv, 'https://worker.test/api/videos?fresh=1')).json()).videos
+  const counterReadsWithCountingOn = counterReads
+  fkv.get = fget
+  check('the feed answers the counted clip with views: 0',
+    feedWithViews.find((x) => x.id === watched.id)?.views === 0,
+    JSON.stringify(feedWithViews.find((x) => x.id === watched.id)?.views))
+  check('and a feed build reads not one counter key, even with counting on',
+    counterReadsWithCountingOn === 0, JSON.stringify({ counterReads: counterReadsWithCountingOn }))
+  check('the feed keeps every other field the site renders',
+    feedWithViews.every((x) => x.id && x.title && x.category && x.thumbUrl !== undefined && x.createdAt),
+    JSON.stringify(Object.keys(feedWithViews[0] || {})))
   const adminViewList = await (await admin('videos', { headers: auth })).json()
   check('admin list exposes views + total', adminViewList.videos.find((x) => x.id === watched.id)?.views === 3 && adminViewList.viewsTotal === 4, JSON.stringify({ total: adminViewList.viewsTotal }))
 
@@ -1561,8 +1578,17 @@ async function main() {
     'v:w-orphaned',
     JSON.stringify({ id: 'w-orphaned', kind: 'link', sourceKind: 'embed', sourceUrl: 'https://videopress.com/embed/orphan1', title: 'Orphaned Clip', category: 'POV', tags: [], durationSec: 0, createdAt: Date.now(), updatedAt: null }),
   )
-  const orphanVideos = await (await admin('videos', { headers: auth })).json()
-  check("dashboard load re-indexes an orphaned record", orphanVideos.videos.some((v) => v.id === 'w-orphaned'))
+  // A heal is a REPAIR, not a refresh. It walks the namespace (several KV listings on
+  // a big catalogue, one read per record the snapshot lacks), so it does not run on
+  // every dashboard open any more DASH once per HEAL_MINUTES, immediately when the index
+  // disagrees with the snapshot, and on demand with ?heal=1 (the Refresh button).
+  await env.VIDEOS.put('idx:healed', String(Date.now()))
+  const quietVideos = await (await admin('videos', { headers: auth })).json()
+  check('inside the heal window an open does not re-scan the namespace',
+    !quietVideos.videos.some((v) => v.id === 'w-orphaned'))
+  const orphanVideos = await (await admin('videos?heal=1', { headers: auth })).json()
+  check('the Refresh path (?heal=1) re-indexes an orphaned record',
+    orphanVideos.videos.some((v) => v.id === 'w-orphaned'))
   check('re-indexed record appears in the public feed too', (await feedOf(env)).some((v) => v.id === 'w-orphaned'))
   await env.VIDEOS.delete('v:w-orphaned')
   {
@@ -2188,6 +2214,111 @@ async function main() {
         newestWindow().every((id) => pass1.includes(id))
           && !pass1.includes(clip(PAST_PAGE)),
         JSON.stringify({ after: pass1.length, oldest: pass1[pass1.length - 1] }))
+    }
+  }
+
+  console.log('\u2014 edge cache: /api/videos at the edge, keyed without the query string')
+  {
+    // caches.default does not exist in Node, and the Worker must treat that as "no
+    // edge cache" rather than an error (it is also a no-op on *.workers.dev). So the
+    // whole suite runs against a stand-in that records every call.
+    const store = new Map()
+    const puts = []
+    const dels = []
+    let matches = 0
+    const fakeCache = {
+      match: async (key) => {
+        matches += 1
+        const url = typeof key === 'string' ? key : key.url
+        const hit = store.get(url)
+        if (!hit) return undefined // the real API resolves undefined on a miss
+        return new Response(hit.body, { status: 200, headers: hit.headers })
+      },
+      put: async (key, response) => {
+        const url = typeof key === 'string' ? key : key.url
+        puts.push({ url, cacheControl: response.headers.get('cache-control') })
+        store.set(url, { body: await response.text(), headers: [...response.headers] })
+      },
+      delete: async (key) => {
+        const url = typeof key === 'string' ? key : key.url
+        dels.push(url)
+        return store.delete(url)
+      },
+    }
+    globalThis.caches = { default: fakeCache }
+    try {
+      const kv = new MockKV()
+      // L1 (the per-instance memo) is OFF here so the edge cache is the only thing
+      // standing between a request and the catalogue read.
+      const env2 = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: kv, ADMIN_TOKEN: 'admin-secret', FEED_MEMO_MS: '0' }
+      let reads = 0
+      const o = { get: kv.get.bind(kv), put: kv.put.bind(kv), del: kv.delete.bind(kv), list: kv.list.bind(kv) }
+      kv.get = async (...a) => { reads += 1; return o.get(...a) }
+      kv.put = async (...a) => { writesPush(a); return o.put(...a) }
+      kv.delete = async (...a) => o.del(...a)
+      kv.list = async (...a) => { reads += 1; return o.list(...a) }
+      const writes = []
+      function writesPush(a) { writes.push(a[0]) }
+
+      await webhook(env2, textMsg(321, '/start'))
+      await webhook(env2, videoMsg(321, 'edge1'))
+      const admin2 = (path, method = 'GET', body) =>
+        call(env2, `https://worker.test/api/admin/${path}`, {
+          method, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin-secret' },
+          ...(body === undefined ? {} : { body }),
+        })
+
+      reads = 0
+      const first = await call(env2, 'https://worker.test/api/videos')
+      const firstBody = await first.json()
+      check('the first feed request is an edge miss and fills the cache',
+        puts.length === 1 && first.headers.get('X-Edge-Cache') === null && firstBody.videos.length === 1,
+        JSON.stringify({ puts, n: firstBody.videos.length }))
+      check('the edge key is the bare feed URL, with no query string',
+        puts[0].url === 'https://worker.test/api/videos', puts[0].url)
+      check('and it is stored with the freshness the header promises',
+        /max-age=60/.test(puts[0].cacheControl || ''), JSON.stringify(puts[0]))
+      {
+        puts.length = 0
+        const envTtl = { ...env2, FEED_EDGE_TTL_SEC: '300' }
+        await call(envTtl, 'https://worker.test/api/videos?fresh=1')
+        check('FEED_EDGE_TTL_SEC sets the freshness that gets stored',
+          puts.length === 1 && /max-age=300/.test(puts[0].cacheControl || ''), JSON.stringify(puts))
+      }
+
+      reads = 0
+      const second = await call(env2, 'https://worker.test/api/videos?utm_source=telegram&fbclid=abc#frag')
+      const secondBody = await second.json()
+      const secondReads = reads
+      check('a crawler URL with tracking params hits the SAME entry',
+        second.headers.get('X-Edge-Cache') === 'hit' && secondBody.videos.length === 1,
+        JSON.stringify({ mark: second.headers.get('X-Edge-Cache'), n: secondBody.videos.length }))
+      check('and an edge hit costs zero KV operations', secondReads === 0, JSON.stringify({ reads: secondReads }))
+      check('the cache was consulted exactly once more', matches === 2, JSON.stringify({ matches }))
+
+      // An edit must not leave a minute of stale feed behind in this data centre.
+      dels.length = 0
+      const edgeId = firstBody.videos[0].id
+      await admin2(`videos/${edgeId}`, 'PATCH', JSON.stringify({ title: 'Renamed At The Edge' }))
+      check('a rename purges the edge entry this instance wrote',
+        dels.includes('https://worker.test/api/videos'), JSON.stringify({ dels }))
+      reads = 0
+      const third = await (await call(env2, 'https://worker.test/api/videos')).json()
+      const thirdReads = reads
+      check('so the next request rebuilds rather than serving the old list',
+        third.videos[0].title === 'Renamed At The Edge' && thirdReads > 0,
+        JSON.stringify({ title: third.videos[0].title, reads: thirdReads }))
+      check('and the rebuild fills the edge entry again', puts.length === 2, JSON.stringify({ puts: puts.length }))
+
+      // Opt-out, for when a cache is the thing you need to rule out.
+      const envOff = { ...env2, FEED_EDGE_CACHE: 'off' }
+      puts.length = 0
+      await call(envOff, 'https://worker.test/api/videos?fresh=1')
+      check('FEED_EDGE_CACHE=off writes nothing to the edge cache', puts.length === 0, JSON.stringify({ puts }))
+      const badOrigin = await call({ ...env2, FEED_EDGE_CACHE: 'on' }, 'https://worker.test/api/videos?fresh=1')
+      check('and a request still answers when the cache is bypassed', (await badOrigin.json()).videos.length === 1)
+    } finally {
+      delete globalThis.caches
     }
   }
 

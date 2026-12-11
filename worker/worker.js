@@ -128,7 +128,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-10.5'
+const WORKER_BUILD = '2026-12-11.1'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -301,7 +301,7 @@ async function routeRequest(request, env, ctx, url, pathname) {
     }
 
     if (pathname === '/api/videos' && method === 'GET') {
-      return handleFeed(env, url.origin)
+      return handleFeed(env, url.origin, request, ctx)
     }
 
     // CORS preflight for the public /api/ endpoints (the site POSTs a JSON
@@ -374,6 +374,7 @@ function feedMemo(env) {
       recs: new Map(), recsAt: 0, recsGen: -1,
       countFlag: null, countFlagAt: 0,
       setBody: '', setAt: 0, setGen: -1,
+      healAt: 0, edgeKeys: new Set(),
     }
     try {
       Object.defineProperty(env, '__memo', { value: m, writable: true, configurable: true })
@@ -557,16 +558,78 @@ async function writeSnapshot(env, ids, byId) {
  * note left behind by an older deploy. The public feed never heals: visitors
  * should not be paying for the owner's hygiene.
  */
-async function loadCatalogue(env, { heal = false } = {}) {
+/**
+ * How long a completed self-heal stays "recent enough to skip".
+ *
+ * `reconcileIndex` is a repair, not a refresh: it lists every `v:` key in the
+ * namespace (a page is 1,000 keys, so a big catalogue is several listings) and reads
+ * every record the snapshot does not already hold. Running it on EVERY dashboard
+ * open is what the owner meant by "opening the dashboard reads hundreds of records",
+ * and it is the one remaining cost in this Worker that scales with catalogue size
+ * on a *read*. The dashboard still heals: on the first open after
+ * `HEAL_MINUTES`, whenever the index looks wrong, and immediately when
+ * `GET /api/admin/videos?heal=1` is asked (the Refresh button does exactly that).
+ */
+const HEAL_KEY = 'idx:healed'
+const HEAL_MINUTES = 30
+
+function healWindowMs(env) {
+  const n = Number(env.HEAL_MINUTES)
+  if (!Number.isFinite(n)) return HEAL_MINUTES * 60_000
+  return Math.max(0, Math.min(n, 24 * 60)) * 60_000 // 0 heals on every open, as before
+}
+
+/** True when a heal is allowed to be skipped. One KV read, then free for the instance. */
+async function healDue(env) {
+  const windowMs = healWindowMs(env)
+  if (windowMs <= 0) return true
+  const m = feedMemo(env)
+  if (m.healAt && Date.now() - m.healAt < windowMs) return false
+  let at = 0
+  try {
+    at = Number(await env.VIDEOS.get(HEAL_KEY)) || 0
+  } catch {
+    return true // an unreadable stamp means "we do not know": heal rather than drift
+  }
+  if (at && Date.now() - at < windowMs) {
+    m.healAt = at
+    return false
+  }
+  return true
+}
+
+async function markHealed(env) {
+  const m = feedMemo(env)
+  m.healAt = Date.now()
+  // A day, so an idle namespace does not accumulate heals and a busy one pays at
+  // most one write per window. This is the only KV write the throttle adds.
+  try {
+    await env.VIDEOS.put(HEAL_KEY, String(Date.now()), { expirationTtl: 86_400 })
+  } catch { /* not healing because the stamp would not write is fine; next open retries */ }
+}
+
+async function loadCatalogue(env, { heal = false, forceHeal = false } = {}) {
   const snap = await readSnapshot(env)
   if (snap) {
-    if (heal) await reconcileIndex(env, snap)
+    // Asked to heal: look at the index we need anyway, and heal when it disagrees
+    // with the snapshot (that is the "my videos are gone" signature) or when the
+    // throttle window has elapsed. Both checks reuse the read instead of adding one.
+    let ids = null
+    if (heal) {
+      ids = await readIndex(env)
+      const broken = ids.length === 0 ? snap.ids.length > 0 : ids.length < snap.ids.length
+      if (broken || forceHeal || (await healDue(env))) {
+        await reconcileIndex(env, snap, ids)
+        await markHealed(env)
+        ids = null // the repair may have rewritten it
+      }
+    }
     // ONE small read — `idx` is a list of ids, not the records — and it is what
     // keeps the snapshot honest: the order the catalogue is served in is the
     // index's, an id that appeared by another route gets adopted (one read, then
     // cached), and an id that left the index stops showing up even if the
     // snapshot still holds its record.
-    const ids = await readIndex(env)
+    ids = ids || (await readIndex(env))
     const unseen = ids.filter((id) => !snap.byId[id])
     if (unseen.length) {
       const fetched = await Promise.all(unseen.map((id) => readVideo(env, id)))
@@ -689,9 +752,16 @@ async function writeCountViews(env, on) {
   return on
 }
 
-async function handleFeed(env, origin) {
+async function handleFeed(env, origin, request, ctx) {
   const m = feedMemo(env)
-  if (m.ttl > 0 && m.feedBody && m.feedGen === m.gen && m.feedOrigin === origin && Date.now() - m.feedAt < m.ttl) {
+  // `?fresh=1` skips every cache. It exists because the honest question after a
+  // publish is "is it the cache or is it the code", and right now only a re-paste
+  // answers it. No admin token involved: the feed is public anyway.
+  let fresh = false
+  try {
+    fresh = new URL(request.url).searchParams.get('fresh') === '1'
+  } catch { /* a request without a parseable URL just uses the caches */ }
+  if (!fresh && m.ttl > 0 && m.feedBody && m.feedGen === m.gen && m.feedOrigin === origin && Date.now() - m.feedAt < m.ttl) {
     return new Response(m.feedBody, {
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
@@ -701,10 +771,37 @@ async function handleFeed(env, origin) {
       },
     })
   }
-  const { ids, records } = await loadCatalogue(env)
-  // One read per video counter, and only when counting is switched on at all.
-  const counts = await viewsCountingEnabled(env) ? await Promise.all(ids.map((id) => readViewCount(env, id))) : []
-  const viewsById = new Map(ids.map((id, index) => [id, counts[index] || 0]))
+  // Second layer: Cloudflare's edge cache, so a cold Worker instance does not have
+  // to read the catalogue just because it is a different container than the last one.
+  // Three properties of `caches.default` decide the design (checked against
+  // developers.cloudflare.com/workers/runtime-apis/cache on 2026-12-11):
+  //   * it is PER DATA CENTRE, and `delete()` only purges the data centre running the
+  //     Worker, so the TTL is the real freshness bound and the delete is a bonus;
+  //   * it is a NO-OP on `*.workers.dev` and in the dashboard editor/Playground: it
+  //     only works when the Worker is reached through a custom hostname/route (which
+  //     api.<your-domain> is). So this can never be the only cache 'L1' is here for;
+  //   * `put` counts against the 50 subrequests/request limit on the free plan, so it
+  //     happens once, through ctx.waitUntil, never in the response's critical path.
+  const edgeKey = feedEdgeKey(env, origin)
+  let edge = null
+  if (edgeKey && !fresh) {
+    // ?fresh=1 skips the READ (and still refreshes the entry below): the point of the
+    // flag is to see the Worker do the work, not to serve it a different answer.
+    try {
+      edge = await caches.default.match(edgeKey)
+    } catch { edge = null } // a cache that will not answer is a miss, not an error
+  }
+  if (edge) return edgePreflight(edge, 'hit')
+
+  // `ids` is deliberately not taken: the public feed no longer needs a per-clip
+  // read, which is exactly the operation this line used to imply.
+  const { records } = await loadCatalogue(env)
+  // NO per-video counter read here, and that is deliberate rather than an
+  // oversight: this fan-out was one KV GET per published clip on every un-memoized
+  // feed request, so traffic (crawlers included) spent the read budget for a number
+  // the owner does not want shown. The counter keys are still written by
+  // POST /api/videos/:id/view when counting is on, `/api/admin/videos` still reads
+  // them, and nothing is deleted: `views` in this payload is simply always 0.
   const videos = records
     .filter((v) => v && !v.tooLarge)
     .map((v) => {
@@ -728,10 +825,10 @@ async function handleFeed(env, origin) {
         // and tags above are always the values the site should render.
         captionSource: v.captionAgent?.source || 'legacy',
         hashtagSource: v.hashtagAgent?.source || 'legacy',
-        // Real views counted through POST /api/videos/:id/view. The site shows
-        // its derived placeholder while this is 0, so freshly published
-        // videos never look dead.
-        views: viewsById.get(v.id) || 0,
+        // Always 0 since public counting was dropped (see above). The site treats
+        // 0 as "no real count" and shows its derived placeholder (src/lib/telegramFeed.ts),
+        // and src/lib/meta.ts omits interactionStatistic rather than inventing one.
+        views: 0,
         // Raw file links are never published to visitors: `.mp4`-kind records
         // play through the Worker proxy below (the site needs no origin URL at
         // all), so the public feed carries nothing a scraper could take to the
@@ -759,13 +856,69 @@ async function handleFeed(env, origin) {
     m.feedGen = m.gen
     m.feedOrigin = origin
   }
-  return new Response(feedBody, {
+  const out = new Response(feedBody, {
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'public, max-age=60',
+      'Cache-Control': `public, max-age=${feedEdgeTtl(env)}`,
+      'X-Feed-Cache': m.ttl > 0 && !fresh ? 'miss' : 'off',
     },
   })
+  if (edgeKey) {
+    // The stored copy must be its own Response: the one returned to the visitor has
+    // a body that can only be read once. Same bytes, same headers.
+    const storable = new Response(feedBody, { headers: out.headers })
+    const store = caches.default
+      .put(edgeKey, storable)
+      .then(() => {
+        if (m.edgeKeys.size < 8) m.edgeKeys.add(edgeKey.url)
+      })
+      .catch(() => {}) // 413/too-large/plan limits only ever cost us the cache
+    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(store)
+    else await store
+  }
+  return out
+}
+
+/**
+ * One edge-cache key per origin, deliberately WITHOUT the query string: this handler
+ * ignores its parameters, so keying on them would let a crawler mint an unbounded
+ * number of entries, each costing a cold catalogue read of its own.
+ */
+function feedEdgeKey(env, origin) {
+  if (typeof caches === 'undefined' || !caches.default) return null
+  if (String(env.FEED_EDGE_CACHE || '').toLowerCase() === 'off') return null
+  if (!/^https?:\/\//.test(String(origin || ''))) return null
+  try {
+    return new Request(`${origin}/api/videos`, { method: 'GET', headers: { accept: 'application/json' } })
+  } catch {
+    return null
+  }
+}
+
+function feedEdgeTtl(env) {
+  const n = Number(env.FEED_EDGE_TTL_SEC)
+  return Number.isFinite(n) && n >= 5 && n <= 3600 ? Math.round(n) : 60
+}
+
+function edgePreflight(response, mark) {
+  const headers = new Headers(response.headers)
+  headers.set('X-Feed-Cache', mark)
+  headers.set('X-Edge-Cache', 'hit')
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+}
+
+/** Purge the entries this instance wrote. Same data centre only; the TTL does the rest. */
+async function purgeFeedEdgeCache(env) {
+  const m = env.__memo
+  if (!m || !m.edgeKeys || !m.edgeKeys.size) return 0
+  if (typeof caches === 'undefined' || !caches.default) { m.edgeKeys.clear(); return 0 }
+  const urls = [...m.edgeKeys]
+  m.edgeKeys.clear()
+  const results = await Promise.allSettled(
+    urls.map((url) => caches.default.delete(new Request(url, { method: 'GET' }))),
+  )
+  return results.filter((r) => r.status === 'fulfilled' && r.value).length
 }
 
 /* --------------------------------- views ---------------------------------- */
@@ -1277,6 +1430,15 @@ async function scheduleRebuild(env) {
  */
 async function markCatalogChanged(env, change) {
   bumpFeedMemo(env)
+  // Publish/rename/delete must not be able to leave a stale copy at the edge for a
+  // minute: L1 (this instance) and L2 (this data centre) both move now. Other data
+  // centres expire on their own within `FEED_EDGE_TTL_SEC` — that is the documented
+  // limit of caches.default, and the reason the TTL is short rather than long.
+  try {
+    await purgeFeedEdgeCache(env)
+  } catch {
+    /* as above: a cache that will not move must not fail an edit that already stuck */
+  }
   try {
     if (change) await noteCatalogueChange(env, change)
     else await invalidateSnapshot(env)
@@ -1412,7 +1574,11 @@ async function handleAdmin(request, env, url) {
     // record, EVERY dashboard open) now belongs to the cold snapshot path —
     // `loadCatalogue` reconciles only when it has to read the records anyway.
     await drainQueuedRebuild(env)
-    const { ids, records } = await loadCatalogue(env, { heal: true })
+    // ?heal=1 is the dashboard's Refresh button: heal now, whatever the window says.
+    const { ids, records } = await loadCatalogue(env, {
+      heal: true,
+      forceHeal: url.searchParams.get('heal') === '1',
+    })
     const counts = await viewsCountingEnabled(env) ? await Promise.all(ids.map((id) => readViewCount(env, id))) : []
     const viewsById = new Map(ids.map((id, index) => [id, counts[index] || 0]))
     const list = records.filter(Boolean)
@@ -4772,7 +4938,7 @@ function indexShrinkAllowed(before, after) {
   return removed <= Math.max(25, Math.ceil(before.length * 0.1))
 }
 
-async function reconcileIndex(env, snap = null) {
+async function reconcileIndex(env, snap = null, presetIds = null) {
   if (typeof env.VIDEOS.list !== 'function') return 0
   let added = 0
   try {
@@ -4782,7 +4948,9 @@ async function reconcileIndex(env, snap = null) {
     const keys = new Set(stored)
 
     if (snap) {
-      const ids = await readIndex(env)
+      // `presetIds` is the index the caller just read to decide whether to
+      // heal at all; asking KV twice for it would make the throttle cost more than it saves.
+      const ids = presetIds || (await readIndex(env))
       const byId = snap.byId
       const indexed = new Set(ids)
       // Records the snapshot holds that are no longer in storage. Only from a

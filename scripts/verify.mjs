@@ -1407,9 +1407,9 @@ console.log('\u2014 KV budget: the catalogue is one read, and views are not coun
       && /async function writeSnapshot/.test(worker) && /async function loadCatalogue/.test(worker),
     'snap:v1 + its three helpers must stay together')
   check('both list endpoints read it instead of fanning out per clip',
-    /const \{ ids, records \} = await loadCatalogue\(env\)/.test(worker)
-      && /loadCatalogue\(env, \{ heal: true \}\)/.test(worker),
-    'the feed and /api/admin/videos must not go back to one get per record')
+    /const \{ records \} = await loadCatalogue\(env\)/.test(worker)
+      && /loadCatalogue\(env, \{[\s\S]{0,160}heal: true/.test(worker),
+    'the feed (which no longer even takes the ids) and /api/admin/videos must not go back to one get per record')
   check('a rename patches that cache rather than dropping it',
     /async function noteCatalogueChange/.test(worker)
       && /markCatalogChanged\(env, \{ upsert: \[existing\] \}\)/.test(worker),
@@ -1429,10 +1429,42 @@ console.log('\u2014 KV budget: the catalogue is one read, and views are not coun
   check('the snapshot is bounded in size and in age',
     /SNAP_MAX_BYTES = 20_000_000/.test(worker) && /SNAP_TTL_SEC = 86_400/.test(worker),
     'a cache that can neither exceed a KV value nor outlive a day')
-  check('self-heal still runs when the dashboard opens — as a diff, not a fan-out',
-    /async function reconcileIndex\(env, snap = null\)/.test(worker)
-      && /if \(heal\) await reconcileIndex\(env, snap\)/.test(worker),
-    'the "posted but nowhere" repair must survive the cache')
+  check('self-heal still runs — as a diff, and only when it is due',
+    /async function reconcileIndex\(env, snap = null, presetIds = null\)/.test(worker)
+      && /if \(broken \|\| forceHeal \|\| \(await healDue\(env\)\)\)/.test(worker)
+      && /await markHealed\(env\)/.test(worker),
+    'the posted-but-nowhere repair must survive the throttle, and a broken index must heal at once')
+  check('the heal is stamped, not remembered per instance only',
+    /const HEAL_KEY = 'idx:healed'/.test(worker) && /function healWindowMs\(env\)/.test(worker)
+      && /expirationTtl: 86_400/.test(worker),
+    'a per-isolate memory would heal once per container; the stamp is one KV write per window')
+  // The feed used to read one `views:<id>` key per published clip whenever counting was
+  // on: 5,002 reads for one page at a full window. Comment-blind, because the function
+  // explains at length why the read is gone.
+  const feedBodySrc = (/async function handleFeed\([\s\S]*?\n\}/.exec(worker) || [''])[0]
+    .split('\n')
+    .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+    .join('\n')
+  check('the public feed reads no view counter, at any catalogue size',
+    /async function handleFeed/.test(worker) && !/readViewCount/.test(feedBodySrc)
+      && /views: 0,/.test(feedBodySrc),
+    'the per-clip counter fan-out is what made traffic spend KV; the admin API still reads them')
+  check('the feed is cached at the edge under one key without a query string',
+    /function feedEdgeKey\(env, origin\)/.test(worker)
+      && /`\$\{origin\}\/api\/videos`/.test(worker)
+      && /env\.FEED_EDGE_CACHE/.test(worker) && /env\.FEED_EDGE_TTL_SEC/.test(worker)
+      && /ctx\.waitUntil\(store\)/.test(worker),
+    'keying on the query string would let a crawler mint unlimited cold entries, and put() must not delay the visitor')
+  check('an edit purges the edge entry it wrote',
+    /await purgeFeedEdgeCache\(env\)/.test(worker) && /async function purgeFeedEdgeCache/.test(worker),
+    'one data centre at a time — which is also why the TTL is 60 s and not a day')
+  check('and a stale answer can be bypassed without waiting',
+    /searchParams\.get\('fresh'\) === '1'/.test(worker),
+    'is it the cache or the code: there has to be a way to ask')
+  check('the dashboard asks for a heal only when the owner presses Refresh',
+    /videos\$\{opts\?\.heal \? '\?heal=1' : ''\}/.test(adminApi)
+      && /admin\.videos\(\{ heal: true \}\)/.test(adminPage),
+    'an automatic heal on every open is the read that scales with the namespace')
   check('view counting is a switch, and off is the shipped default',
     /const COUNT_FLAG_KEY = 'cfg:views'/.test(worker)
       && /function envCountFlag\(env\)/.test(worker)
@@ -1472,6 +1504,12 @@ console.log('\u2014 KV budget: the catalogue is one read, and views are not coun
     /903 reads/.test(walkthrough) && /snap:v1/.test(walkthrough) && /`COUNT_VIEWS`/.test(walkthrough)
       && /snap:v1/.test(readme) && /View counting \(off by default\)/.test(readme),
     'the walkthrough answer has to name the cost, the cache and both switches')
+  check('the docs cover the three cache layers and the counters that went',
+    /three caches/.test(walkthrough) && /caches\.default/.test(walkthrough)
+      && /HEAL_MINUTES/.test(walkthrough) && /5,002 reads/.test(walkthrough)
+      && /FEED_EDGE_CACHE/.test(readme),
+    'every layer has a plan it does not work on; the docs have to say which')
+
   // The row that answers the e-mail "you've used N% of your KV operations" has to
   // send the owner to the re-paste — that account state is what started this work.
   const botDocs = await readFile(join(root, 'docs', 'telegram-bot-setup.md'), 'utf8')
