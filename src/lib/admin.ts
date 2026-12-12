@@ -1,4 +1,13 @@
-import { AD_SLOT_NAMES, EMPTY_ADS, FEED_ORIGIN, normaliseAds, type AdConfig, type SiteMode } from './settings'
+import {
+  AD_SLOT_NAMES,
+  DEFAULT_FUNNEL_URL,
+  EMPTY_ADS,
+  FEED_ORIGIN,
+  normaliseAds,
+  normaliseFunnel,
+  type AdConfig,
+  type SiteMode,
+} from './settings'
 
 /**
  * Client for the Worker's admin API (worker/worker.js).
@@ -86,10 +95,15 @@ export interface AdminSettings {
   mode: SiteMode
   modes: SiteMode[]
   redirectUrl: string
+  /** The outbound funnel: '' = the owner hid it. See src/lib/settings.tsx. */
+  funnelUrl: string
   ads: AdConfig
   slots: string[]
   updatedAt: number | null
   adsUpdatedAt: number | null
+  funnelUpdatedAt: number | null
+  /** What the Worker falls back to when nothing is stored — shown so the field can be reset. */
+  funnelDefault: string
   github: boolean
   feedUrl: string
   /** Whether the Worker is writing view counters (see AdminDailyViews.counting). */
@@ -219,7 +233,7 @@ function chunk<T>(items: T[], size = 200): T[][] {
  * version; the owner just sees defaults until they redeploy the Worker.
  */
 /** Settings fields added after the Worker API first shipped, oldest last. */
-const SETTINGS_VERSION_FIELDS = ['redirectUrl', 'ads', 'slots', 'adsUpdatedAt', 'count_views'] as const
+const SETTINGS_VERSION_FIELDS = ['redirectUrl', 'ads', 'slots', 'adsUpdatedAt', 'count_views', 'funnelUrl'] as const
 
 /**
  * Which of those fields the most recent settings reply was missing. A non-empty
@@ -233,6 +247,12 @@ export function workerMissingFields(): readonly string[] {
   return missingWorkerFields
 }
 
+/** Compare two funnel answers ignoring the trailing slash a URL parser may add. */
+function sameFunnel(a: string, b: string): boolean {
+  const cut = (value: string) => String(value || '').trim().replace(/\/+$/, '').toLowerCase()
+  return cut(a) === cut(b)
+}
+
 function normaliseSettings(raw: unknown): AdminSettings {
   const source = (raw && typeof raw === 'object' ? raw : {}) as Partial<AdminSettings>
   missingWorkerFields = SETTINGS_VERSION_FIELDS.filter((field) => !(field in source))
@@ -240,10 +260,15 @@ function normaliseSettings(raw: unknown): AdminSettings {
     mode: source.mode === 'direct' ? 'direct' : 'public',
     modes: Array.isArray(source.modes) && source.modes.length ? source.modes : ['public', 'direct'],
     redirectUrl: typeof source.redirectUrl === 'string' ? source.redirectUrl : '',
+    // An absent field is an older Worker (the banner below says so), not a hidden funnel:
+    // normaliseFunnel keeps the shipped default for exactly that case.
+    funnelUrl: normaliseFunnel(source.funnelUrl),
     ads: normaliseAds(source.ads),
     slots: Array.isArray(source.slots) && source.slots.length ? source.slots : [...AD_SLOT_NAMES],
     updatedAt: Number(source.updatedAt) || null,
     adsUpdatedAt: Number(source.adsUpdatedAt) || null,
+    funnelUpdatedAt: Number(source.funnelUpdatedAt) || null,
+    funnelDefault: typeof source.funnelDefault === 'string' && source.funnelDefault ? source.funnelDefault : DEFAULT_FUNNEL_URL,
     github: Boolean(source.github),
     feedUrl: typeof source.feedUrl === 'string' ? source.feedUrl : '',
     // Absent means an older Worker — and an older Worker really does count, so
@@ -294,6 +319,25 @@ export const admin = {
   /** Empty string turns the home-page redirect off. */
   setRedirect: (redirectUrl: string) =>
     saveSettings({ redirectUrl }, (s) => s.redirectUrl === redirectUrl.trim(), 'home-page redirect'),
+  /**
+   * The funnel the WhatsApp button and the play gate open. Send a URL, `'off'` to hide both,
+   * or `'default'` to go back to the built-in link. Verified against what the Worker echoes
+   * back, resolved the same way a reader resolves it — a Worker stores the sentinels and
+   * answers the meaning, so comparing the raw POST body would report a successful save as a
+   * failed one every time the owner hides their own funnel.
+   */
+  setFunnel: (funnelUrl: string) => {
+    const wanted = String(funnelUrl || '').trim()
+    const lower = wanted.toLowerCase()
+    return saveSettings({ funnelUrl: wanted || 'off' }, (s) => {
+      const expected = lower === '' || lower === 'off' || lower === 'none'
+        ? ''
+        : lower === 'default'
+          ? s.funnelDefault
+          : wanted
+      return sameFunnel(s.funnelUrl, expected)
+    }, 'funnel link')
+  },
   /**
    * Switch real view counting on/off (Stats tab). Off is the default: a counted
    * view is a KV write, and the free plan's 1,000 writes a day are the reason the

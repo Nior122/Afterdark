@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { Play } from 'lucide-react'
-import { WHATSAPP_CTA_URL } from './WhatsAppCta'
+import { useSiteSettings } from '../lib/settings'
 
 /**
  * The play gate laid over every playable video (watch page + standalone
@@ -10,7 +10,9 @@ import { WHATSAPP_CTA_URL } from './WhatsAppCta'
  * 1. Nothing plays until it is pressed — the gate covers the player, and
  *    'file' videos lost their autoPlay attribute to match.
  * 2. First press opens the owner's funnel link in a new tab (the same URL
- *    as the Text WhatsApp button) and arms the button.
+ *    as the Text WhatsApp button, and the same setting: `/funnel` in the bot,
+ *    the Ads tab in the dashboard) and arms the button. When the funnel is
+ *    hidden this step is skipped entirely — the first press plays.
  * 3. Second press dissolves the gate and starts the player itself: it
  *    presses the underlying play facade (Telegram/embed posts) or calls
  *    play() on a bare <video>. Embeds without a facade (YouTube/Vimeo)
@@ -31,6 +33,7 @@ interface PlayGateProps {
 }
 
 export default function PlayGate({ boxRef, videoId }: PlayGateProps) {
+  const { funnelUrl } = useSiteSettings()
   const [open, setOpen] = useState(true)
   const [armed, setArmed] = useState(false)
   const armedRef = useRef(false)
@@ -44,11 +47,14 @@ export default function PlayGate({ boxRef, videoId }: PlayGateProps) {
   if (!open) return null
 
   function press() {
-    if (!armedRef.current) {
+    // With no funnel to open there is nothing to spend the first press on, and making
+    // someone press twice for the same video would be a gate with no purpose. The owner
+    // hid the link, so the first press plays.
+    if (!armedRef.current && funnelUrl) {
       armedRef.current = true
       setArmed(true)
       try {
-        window.open(WHATSAPP_CTA_URL, '_blank', 'noopener,noreferrer')
+        window.open(funnelUrl, '_blank', 'noopener,noreferrer')
       } catch {
         /* a popup-blocked browser still arms the gate — the second press plays */
       }

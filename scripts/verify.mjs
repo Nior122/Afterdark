@@ -1781,10 +1781,13 @@ console.log('\u2014 KV budget: the catalogue is one read, and views are not coun
   check('both settings payloads admit whether counting is on',
     (worker.match(/count_views: await viewsCountingEnabled\(env\)/g) || []).length === 2,
     'public /api/settings (so the site can stop asking) and the admin snapshot')
+  // The array is matched with room on both sides of the field: it used to require
+  // 'count_views' to sit last, which made adding any new versioned field look like
+  // removing this one.
   check('and the dashboard can save the switch, verifying it stuck',
     /setCountViews: \(on: boolean\) =>/.test(adminApi)
       && /saveSettings\(\{ count_views: on \}/.test(adminApi)
-      && /SETTINGS_VERSION_FIELDS = \[[^\]]*'count_views'\]/.test(adminApi),
+      && /SETTINGS_VERSION_FIELDS = \[[^\]]*'count_views'[^\]]*\]/.test(adminApi),
     'an old Worker that ignores the field must report that, not flip the toggle back silently')
   const siteViews = await readFile(join(root, 'src', 'lib', 'views.ts'), 'utf8')
   const siteSettings = await readFile(join(root, 'src', 'lib', 'settings.tsx'), 'utf8')
@@ -2345,7 +2348,10 @@ console.log('— no advert ships that the owner did not paste')
     'www.w3.org': 'SVG namespace (never fetched)',
     'example.com': 'placeholder text in the Create dialog',
     'nior122.github.io': 'the build-origin fallback when VITE_SITE_URL is unset',
-    'asiaso.org': 'the owner\'s WhatsApp funnel link (src/components/WhatsAppCta.tsx) — ONE hardcoded constant, not panel-editable; move it into settings if it should be changeable without a rebuild',
+    // Named rather than quietly allowed: this is the site's outbound funnel. It lives in
+    // settings now (DEFAULT_FUNNEL_URL, mirrored in worker/worker.js) and the Ads tab can
+    // change or hide it, so the constant below is a fallback, not the only door.
+    'asiaso.org': 'the built-in default for the funnel link the WhatsApp button and play gate open — panel-editable (Ads tab → Funnel link, or /funnel in the bot)',
   }
   const appCode = appFiles.filter((file) => !/[\\/]data[\\/]/.test(file.slice(root.length)))
   const foundOrigins = new Map()
@@ -2388,6 +2394,166 @@ console.log('— no advert ships that the owner did not paste')
   }
   const foreign = [...hosts].filter((host) => host !== new URL(origin).hostname && !/^(www\.)?(schema\.org|w3\.org|react\.dev|reactrouter\.com|tailwindcss\.com|github\.com|bing\.com)$/.test(host))
   console.log(`  · third-party hosts referenced by the build: ${foreign.slice(0, 8).join(', ')}${foreign.length > 8 ? ` +${foreign.length - 8} more` : ''} (video sources and embed providers — none of them ad code)`)
+}
+
+// ---------------------------------------------------------------------------
+// The funnel link and the ads.txt file. Both came out of one question: "is every ad served
+// from what I pasted?" The answer was yes — and it exposed two things that WEREN'T: a slot
+// full of newlines reported as "code saved", and an outbound funnel URL that only a code
+// edit could change. These gates keep both fixed rather than merely noticed.
+// ---------------------------------------------------------------------------
+console.log('— the funnel link is a setting, and ads.txt is parseable')
+{
+  const workerSource = await readFile(join(root, 'worker/worker.js'), 'utf8')
+  const settings = await readFile(join(root, 'src/lib/settings.tsx'), 'utf8')
+  const cta = await readFile(join(root, 'src/components/WhatsAppCta.tsx'), 'utf8')
+  const gate = await readFile(join(root, 'src/components/PlayGate.tsx'), 'utf8')
+  const adminClient = await readFile(join(root, 'src/lib/admin.ts'), 'utf8')
+  const adminPage = await readFile(join(root, 'src/pages/AdminPage.tsx'), 'utf8')
+
+  const workerDefault = /const DEFAULT_FUNNEL_URL = '([^']+)'/.exec(workerSource)?.[1] || ''
+  const clientDefault = /export const DEFAULT_FUNNEL_URL = '([^']+)'/.exec(settings)?.[1] || ''
+  check('the Worker and the site agree on the built-in funnel link',
+    /^https:\/\/[^\s]+$/.test(workerDefault) && workerDefault === clientDefault,
+    JSON.stringify({ worker: workerDefault.slice(0, 32), client: clientDefault.slice(0, 32) }))
+  check('the funnel is stored, validated and readable — with three states, not two',
+    /const FUNNEL_KEY = 'cfg:funnel'/.test(workerSource) &&
+      /async function readFunnel\(env\)/.test(workerSource) &&
+      /async function writeFunnel\(env, value\)/.test(workerSource) &&
+      /function validateFunnel\(value\)/.test(workerSource) &&
+      workerSource.includes("return validateRedirect(raw)") &&
+      /raw === null \|\| raw === undefined\) return DEFAULT_FUNNEL_URL/.test(workerSource),
+    'absent = default, off = hidden, url = url; and the URL rules are the redirect ones')
+  const settingsRoutes = [
+    /async function handleSettings[\s\S]*?funnelUrl,/.test(workerSource),
+    /async function settingsSnapshot[\s\S]*?funnelUrl,/.test(workerSource),
+  ]
+  check('both settings routes answer with it — the visitor route AND the dashboard one',
+    settingsRoutes.every(Boolean), JSON.stringify(settingsRoutes))
+  check('the admin route accepts it, or the save would be silently ignored',
+    /if \(body\.funnelUrl !== undefined\)/.test(workerSource) &&
+      /if \(funnelUrl !== undefined\) await writeFunnel\(env, funnelUrl\)/.test(workerSource),
+    'POST /api/admin/settings is a partial patch: an unlisted field vanishes without an error')
+  check('/funnel exists in the bot and is owner-gated',
+    /command === '\/funnel'/.test(workerSource) &&
+      /if \(command === '\/funnel'\) \{\n      if \(!owner\.isOwner\) return deny\(env, chatId, userId\)/.test(workerSource) &&
+      /\/funnel <url>/.test(workerSource) &&
+      /\{ command: 'funnel', description:/.test(workerSource) &&
+      /^ \*   \/funnel <url>/m.test(workerSource),
+    'the dashboard is not the only place the owner is standing, and /help is where they look')
+
+  check('the button reads the setting and disappears when it is hidden',
+    cta.includes('useSiteSettings()') && /const url = String\(funnelUrl \|\| ''\)/.test(cta) &&
+      cta.includes('if (!url) return null') && !cta.includes('asiaso.org'),
+    'a hidden funnel must leave no dead button behind')
+  check('and so does the play gate — no wasted first press on a tab that does not exist',
+    gate.includes('funnelUrl') && gate.includes('if (!armedRef.current && funnelUrl)') &&
+      !gate.includes('WHATSAPP_CTA_URL'),
+    'the gate and the button must open the same thing, or one of them is wrong')
+  check('no component hard-codes the funnel any more',
+    !/asiaso\.org/.test(cta + gate + adminPage) &&
+      (await Promise.all(['src/pages/WatchPage.tsx', 'src/pages/DirectVideoPage.tsx']
+        .map((f) => readFile(join(root, f), 'utf8')))).join('').includes('WhatsAppCta'),
+    'one source of truth, read from settings')
+  check('the client falls back to the built-in link ONLY when the Worker said nothing',
+    /value === undefined \|\| value === null\) return DEFAULT_FUNNEL_URL/.test(settings) &&
+      /if \(raw\.toLowerCase\(\) === 'off' \|\| raw\.toLowerCase\(\) === 'none'\) return ''/.test(settings),
+    'an older Worker must not blank the owner\'s button; an explicit "" must hide it')
+  check('the dashboard treats a Worker that predates the field as a missing control',
+    adminClient.includes("'funnelUrl'") && /setFunnel: \(funnelUrl: string\)/.test(adminClient) &&
+      adminClient.includes('sameFunnel('),
+    'the POST would otherwise answer 200 and change nothing')
+  check('the Ads tab edits it and says what is live',
+    adminPage.includes('saveFunnel(') && adminPage.includes('funnelUpdatedAt') &&
+      adminPage.includes('data-funnel-state'),
+    'saving a link you cannot see the state of is how a stale funnel survives')
+
+  // ads.txt: a file that fails to parse is a file that authorises nobody, quietly.
+  const adsTxt = await read('ads.txt').catch(() => null)
+  check('dist publishes ads.txt at the site root', adsTxt !== null, 'public/ads.txt never reached the build')
+  const adsRowIsBad = (line) => {
+    const fields = line.split(',').map((f) => f.trim())
+    return fields.length < 3 || fields.length > 4 ||
+      !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(fields[0]) || !fields[1] ||
+      !/^(DIRECT|RESELLER)$/i.test(fields[2]) ||
+      (fields[3] !== undefined && !/^[a-z0-9]+$/i.test(fields[3]))
+  }
+  // The shipped file has no active rows on purpose, which would make "every line parses"
+  // true by having nothing to say. So the parser is demonstrated on rows of its own first:
+  // a typo in a live row means the site is authorising a seller the owner never picked.
+  check('the ads.txt parser accepts real rows and refuses the shapes that mean nothing',
+    !adsRowIsBad('google.com, pub-0000000000000000, DIRECT, f08c47fec0942fa0') &&
+      !adsRowIsBad('example-network.com, 12345, RESELLER') &&
+      adsRowIsBad('google.com pub-1 DIRECT') &&            // tabs/spaces instead of commas
+      adsRowIsBad('google.com, pub-1, SELLER') &&          // a relationship type that does not exist
+      adsRowIsBad('google.com, pub-1, DIRECT, not a hex id') && // a cert id with a space in it
+      adsRowIsBad('google.com, pub-1') &&                  // the seller type missing entirely
+      adsRowIsBad('https://google.com, pub-1, DIRECT'),    // a URL where a domain belongs
+    'ads.txt v1.1: domain, publisher-id, DIRECT|RESELLER[, certification-authority-id]')
+  const placeholderRow = (line) => line.split(',').slice(0, 3)
+    .some((f) => /^(example\b|changeme|dummy|your[-_]|publisher[-_]?id|pubid|0+$|x{4,}$|[<>])/i.test(f.trim()))
+  check('and the placeholder detector fires on the rows people ship by accident',
+    placeholderRow('example.com, your-publisher-id-here, DIRECT') &&
+      placeholderRow('google.com, 0000000, DIRECT') &&
+      !placeholderRow('google.com, pub-0000000000000000, DIRECT, f08c47fec0942fa0') &&
+      !placeholderRow('adnetwork.com, 4011c50150722f0a7b3a8b3bb5152b33, RESELLER'),
+    'a commented sample is fine; a live one sells inventory to someone the owner did not name')
+  if (adsTxt !== null) {
+    const lines = adsTxt.split('\n')
+      .map((line) => line.split('#')[0].trim())
+      .filter(Boolean)
+    const bad = lines.filter(adsRowIsBad)
+    check('every active ads.txt line parses (domain, id, DIRECT|RESELLER[, cert])',
+      bad.length === 0, bad.slice(0, 2).join(' · ') || `${lines.length} active line(s)`)
+    check('and no template placeholder was left live in it',
+      lines.every((line) => !placeholderRow(line)),
+      lines.filter(placeholderRow).slice(0, 1).join(' · ') || `${lines.length} active line(s)`)
+    check('ads.txt is a static file, not something a function has to answer',
+      (JSON.parse(await read('_routes.json')).exclude || []).includes('/*.txt'),
+      'a route that runs the app for /.txt would serve the SPA instead of the file')
+  }
+
+  // The ad-code reader, run for real on both sides. A mirrored function that is only
+  // compared as text is a mirror nobody trusts.
+  const clientBody = /export function describeAdCode\(code: string\): AdCodeVerdict \{([\s\S]*?)\n\}/
+    .exec(await readFile(join(root, 'src/lib/adcode.ts'), 'utf8'))?.[1] || ''
+  const workerBody = /function describeAdCode\(code\) \{([\s\S]*?)\n\}/.exec(workerSource)?.[1] || ''
+  const runClient = clientBody ? new Function('code', clientBody) : null
+  const runWorker = workerBody ? new Function('code', workerBody) : null
+  const VECTORS = [
+    '', '   \n\n  ', '\n\n\n',
+    "atOptions = { 'key' : 'abc123', 'format' : 'iframe', 'height' : 60 };",
+    '<script src="//network.example/a.js"></script>',
+    '<script>var x = 1;</script>',
+    '<script></script>',
+    '<iframe src="//network.example/ad" width="300" height="250"></iframe>',
+    '<div class="ad-box"></div>',
+    '<img src="//network.example/banner.gif" width="468" height="60">',
+    '<a href="//network.example/offer">Visit</a>',
+    '//network.example/a.js',
+    '<ins class="wrapper"></ins><script src="//network.example/i.js"></script>',
+  ]
+  const shape = (v) => JSON.stringify([v.filled, v.runs, v.kind, v.scripts, v.iframes, v.links])
+  const agree = runClient && runWorker
+    ? VECTORS.filter((code) => shape(runClient(code)) !== shape(runWorker(code)))
+    : VECTORS
+  check('the bot and the dashboard read pasted ad code identically (13 vectors)',
+    agree.length === 0,
+    runClient && runWorker
+      ? agree.map((c) => `${c.slice(0, 24)}: ${shape(runClient(c))} vs ${shape(runWorker(c))}`).slice(0, 2).join(' · ')
+      : 'one of the two functions could not be extracted — this is not a silent pass')
+  check('a slot of newlines is EMPTY, not "code saved" — the report that misled here',
+    runClient && runClient('\n\n\n\n').filled === false && runClient('\n\n\n\n').kind === 'empty',
+    JSON.stringify(runClient ? runClient('\n\n\n\n') : null))
+  check('the network config object pasted without its <script> is named as that mistake',
+    runClient && runClient("atOptions = { 'key' : 'abc' };").runs === false &&
+      runClient("atOptions = { 'key' : 'abc' };").kind === 'raw-js' &&
+      /loader/.test(runClient("atOptions = { 'key' : 'abc' };").note),
+    JSON.stringify(runClient ? runClient("atOptions = { 'key' : 'abc' };") : null))
+  check('the dashboard shows the verdict per slot and one summary line',
+    adminPage.includes('describeAdCode(') && adminPage.includes('data-ad-verdict') &&
+      adminPage.includes('data-ads-summary'),
+    'the owner has to see "nothing will serve" before a network does it for them')
 }
 
 console.log('— the URL carries the title, and all three writers agree on it')

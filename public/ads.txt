@@ -1,0 +1,30 @@
+# ads.txt — ads.txt 1.1 (IAB Tech Lab)
+#
+# WHO IS ALLOWED TO SELL AD SPACE ON THIS HOST. That is all this file does. It changes
+# nothing about how this site shows advertising, and nothing in it runs, loads or renders:
+# the units themselves are the scripts, HTML and direct links you paste into the
+# dashboard's Ads tab (or toggle with /ads in the bot), and those never need an entry here.
+#
+# Why it is published anyway, on a site that sells nothing programmatically: buyers of
+# programmatic inventory (and some networks' fill engines) decline to bid on a host that has
+# no ads.txt at all. So a slot can be switched on, hold the correct tag, and still return
+# nothing — with no error anywhere to say why. If a network ever reports "ads.txt not found"
+# or "seller not authorised", the fix is one line below. No rebuild: the build copies this
+# file to the site root as-is, and the host serves it as a static file (never a function).
+#
+# FORMAT
+#   <seller-domain>, <seller-account-id>, <relationship>[, <subseller-cert-id>]
+#     DIRECT    you hold the account with that network yourself
+#     RESELLER  someone else is permitted to sell your inventory on it
+#   The optional fourth field is the network's own certification ID, when it has one.
+#
+# Copy the line from your network's dashboard — the account ID and the certification ID are
+# theirs, and guessing either one makes the file useless (a wrong ID reads as an
+# unauthorised seller, which is the failure this file is meant to prevent). A template:
+#
+# example-network.com, 0000000, DIRECT
+#
+# Lines that begin with # are comments, and so is everything after a # on a line. Blank
+# lines are ignored. Keep at most one entry per seller account.
+#
+# Nothing below this point is active until you add a line.

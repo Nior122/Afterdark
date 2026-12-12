@@ -42,6 +42,17 @@ const basePath = (/<base\s+href="([^"]*)"/i.exec(shell)?.[1] || '/').replace(/^\
 const origin = 'https://site.test'
 const urlFor = (path) => `${origin}${basePath}${path.replace(/^\/+/, '')}`
 
+// The funnel default is read out of the source it is meant to test, never restated here: a
+// harness that hard-codes the owner's link passes happily the day that link changes. If the
+// constant moves, this harness has to be told, loudly.
+const FUNNEL_DEFAULT = (/export const DEFAULT_FUNNEL_URL = '([^']+)'/.exec(
+  readFileSync(join(root, 'src', 'lib', 'settings.tsx'), 'utf8'),
+) || [])[1]
+if (!FUNNEL_DEFAULT) {
+  console.error('✗ verify-bundle: DEFAULT_FUNNEL_URL was not found in src/lib/settings.tsx')
+  process.exit(1)
+}
+
 /**
  * The path the app actually wrote, relative to the deploy root.
  *
@@ -550,7 +561,7 @@ const scenarios = [
     accepted: true,
     expect: (text) => /Gate Clip/.test(text) && /Text WhatsApp/.test(text),
     probes: (w) => {
-      const FUNNEL = 'https://asiaso.org/4/65f2307646f602430f34834500ac67c9'
+      const FUNNEL = FUNNEL_DEFAULT
       const ctas = [...w.document.querySelectorAll('a[data-cta]')]
       const video = w.document.querySelector('[data-capture-guard] video')
       const opened = []
@@ -585,6 +596,88 @@ const scenarios = [
           return prompts.length === 1 &&
             /^https:\/\/site\.test\/(Afterdark\/)?watch\/tg-gate-1\/gate-clip\/$/.test(prompts[0])
         })()],
+      ]
+    },
+  },
+  // The funnel link stopped being a constant in the bundle, so the two things that consume it
+  // (the CTA anchor and the play gate's first press) have to follow a SAVE. These scenarios are
+  // the difference between "the panel wrote a field" and "a visitor's page changed".
+  {
+    name: 'the funnel link is read from settings: a saved URL moves the button and the gate',
+    path: '/watch/tg-funnel-1/',
+    fetch: onlyWorker((url) => {
+      if (url.endsWith('/api/settings')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          mode: 'public', redirectUrl: '', ads: { ...adsFixture_ },
+          funnelUrl: 'https://owner-new.example/deep/funnel',
+        }), { status: 200 }))
+      }
+      if (url.endsWith('/api/videos')) {
+        return Promise.resolve(new Response(JSON.stringify({ videos: [{
+          id: 'tg-funnel-1', title: 'Funnel Clip', category: 'Homemade', durationSec: 250, width: 1280, height: 720,
+          createdAt: Date.parse('2026-10-05T00:00:00Z'), streamUrl: 'https://worker.test/api/videos/tg-funnel-1/stream.mp4',
+        }] }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    }),
+    accepted: true,
+    expect: (text) => /Funnel Clip/.test(text),
+    probes: (w) => {
+      const moved = []
+      w.open = (url) => { moved.push(url); return null }
+      const video = w.document.querySelector('[data-capture-guard] video')
+      const plays = []
+      w.HTMLMediaElement.prototype.play = function play() { plays.push(this); return Promise.resolve() }
+      const cta = w.document.querySelector('a[data-cta="whatsapp"]')
+      w.document.querySelector('[data-play-gate]')?.click()
+      w.document.querySelector('[data-play-gate]')?.click()
+      return [
+        ['cta: the button points at the saved link, not the shipped default',
+          cta?.getAttribute('href') === 'https://owner-new.example/deep/funnel',
+          String(cta?.getAttribute('href'))],
+        ['gate: the first press opens the saved link too',
+          moved.length === 1 && moved[0] === 'https://owner-new.example/deep/funnel',
+          JSON.stringify(moved)],
+        ['gate: the second press still plays the clip', plays.length === 1 && plays[0] === video],
+      ]
+    },
+  },
+  {
+    name: 'funnel hidden: no button left behind, and the first press plays instead',
+    path: '/watch/tg-funnel-2/',
+    fetch: onlyWorker((url) => {
+      if (url.endsWith('/api/settings')) {
+        // '' is the owner's decision, and it must survive the fetch — the client keeps the
+        // built-in link only when the field is ABSENT (an older Worker).
+        return Promise.resolve(new Response(JSON.stringify({
+          mode: 'public', redirectUrl: '', ads: { ...adsFixture_ }, funnelUrl: '',
+        }), { status: 200 }))
+      }
+      if (url.endsWith('/api/videos')) {
+        return Promise.resolve(new Response(JSON.stringify({ videos: [{
+          id: 'tg-funnel-2', title: 'No Funnel Clip', category: 'Homemade', durationSec: 250, width: 1280, height: 720,
+          createdAt: Date.parse('2026-10-05T00:00:00Z'), streamUrl: 'https://worker.test/api/videos/tg-funnel-2/stream.mp4',
+        }] }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    }),
+    accepted: true,
+    expect: (text) => /No Funnel Clip/.test(text) && !/Text WhatsApp/.test(text),
+    probes: (w) => {
+      const opened = []
+      const plays = []
+      w.open = (url) => { opened.push(url); return null }
+      w.HTMLMediaElement.prototype.play = function play() { plays.push(this); return Promise.resolve() }
+      const video = w.document.querySelector('[data-capture-guard] video')
+      const telegram = w.document.querySelector('a[data-cta="telegram"]')
+      w.document.querySelector('[data-play-gate]')?.click()
+      return [
+        ['cta: no WhatsApp anchor is rendered at all',
+          !w.document.querySelector('a[data-cta="whatsapp"]')],
+        ['cta: the Telegram button is untouched', Boolean(telegram)],
+        ['gate: one press plays — no tab was opened to waste it on',
+          opened.length === 0 && plays.length === 1 && plays[0] === video,
+          JSON.stringify({ opened, plays: plays.length })],
       ]
     },
   },

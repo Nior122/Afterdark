@@ -119,6 +119,7 @@
  *   /add <url>        scrape a page and create drafts (a bare URL also works)
  *   /link <id>        copy the clip's page link (the address a chat app previews)
  *   /indexnow       search-engine ping: status, on/off, now, all, test <id>
+ *   /funnel <url>   the outbound link the WhatsApp button and play gate open (off|default)
  *   /rename <id> <t>  rename a published video
  *   /remove <id>      unpublish a video
  *   /cancel           abort a pending edit
@@ -147,7 +148,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-12.1'
+const WORKER_BUILD = '2026-12-12.2'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -1300,12 +1301,18 @@ async function handleSettings(env) {
   } catch {
     updatedAt = null
   }
-  const [redirectUrl, ads] = await Promise.all([readRedirect(env), readAds(env)])
+  const [redirectUrl, ads, funnelUrl] = await Promise.all([
+    readRedirect(env), readAds(env), readFunnel(env),
+  ])
   const body = JSON.stringify({
     mode,
     modes: MODES,
     updatedAt,
     redirectUrl,
+    // The button and the play gate read this, so a visitor's page needs it: '' means the
+    // owner hid the funnel, which is a different thing from an older Worker that never
+    // sent the field (the client keeps the shipped default for that case).
+    funnelUrl,
     ads,
     // The site skips its view POSTs when this is false, which is the whole
     // point of exposing it: no request fired, no KV operation behind it.
@@ -1375,6 +1382,60 @@ async function writeRedirect(env, url) {
   await env.VIDEOS.put('cfg:redirect:at', String(Date.now()))
 }
 
+/**
+ * The owner's outbound funnel: the URL the "Text WhatsApp" button opens, and the one the
+ * play gate opens on a viewer's first press of any video. It used to be a constant in
+ * `src/components/WhatsAppCta.tsx`, which made "change the funnel" a code edit and a
+ * rebuild — while every other outbound decision (the ads themselves, the home redirect)
+ * already lives in the panel. Same KV shape as the others, so it now takes one save.
+ *
+ * Three states, because hiding it is a real request:
+ *   absent  → DEFAULT_FUNNEL_URL (a fresh or restored namespace behaves as it always did)
+ *   'off'   → '' — no button, and the play gate plays on the FIRST press instead of
+ *              spending that press on a tab nobody asked for
+ *   a URL   → that URL
+ */
+const DEFAULT_FUNNEL_URL = 'https://asiaso.org/4/65f2307646f602430f34834500ac67c9'
+const FUNNEL_KEY = 'cfg:funnel'
+
+async function readFunnel(env) {
+  let raw
+  try {
+    raw = await env.VIDEOS.get(FUNNEL_KEY)
+  } catch {
+    // A KV that will not answer must not blank the owner's funnel, and must not invent a
+    // hidden state either: the shipped default is the behaviour the site had before this
+    // setting existed.
+    return DEFAULT_FUNNEL_URL
+  }
+  if (raw === null || raw === undefined) return DEFAULT_FUNNEL_URL
+  const value = String(raw).trim()
+  const lower = value.toLowerCase()
+  if (lower === 'off' || lower === 'none' || value === '') return ''
+  if (lower === 'default') return DEFAULT_FUNNEL_URL
+  return value
+}
+
+async function writeFunnel(env, value) {
+  bumpSettingsMemo(env)
+  await env.VIDEOS.put(FUNNEL_KEY, value)
+  await env.VIDEOS.put(`${FUNNEL_KEY}:at`, String(Date.now()))
+}
+
+/**
+ * Accept a URL, or the words that mean "hide it" / "ship the default". The URL rules are
+ * `validateRedirect`'s, on purpose: one function decides what a clickable outbound address
+ * is on this site (http(s) only, capped, parseable), so `javascript:` cannot reach a
+ * button through a second, weaker validator.
+ */
+function validateFunnel(value) {
+  const raw = String(value ?? '').trim()
+  const lower = raw.toLowerCase()
+  if (raw === '' || lower === 'off' || lower === 'none') return { url: 'off' }
+  if (lower === 'default') return { url: 'default' }
+  return validateRedirect(raw)
+}
+
 /* -------------------------------- ad slots ------------------------------- */
 
 /**
@@ -1441,6 +1502,67 @@ async function readAds(env) {
   } catch {
     return ads
   }
+}
+
+/**
+ * What a pasted ad snippet will actually DO once it is in the page — the difference
+ * between "I saved it" and "it serves", which is the question the whole Ads tab exists to
+ * answer. The component injects whatever is pasted, so a value that holds no executable
+ * element renders a reserved empty box forever, and the owner hears "no fill" from the
+ * network while every switch reads ON. Mirrored in src/lib/adcode.ts (pinned by verify).
+ *
+ *   empty    nothing pasted (or only whitespace — which IS nothing: a slot of newlines used
+ *            to be reported as "code present", the exact trap in this file's own history)
+ *   raw-js   script text with no <script> wrapper: innerHTML shows it as text
+ *   inert    markup, but no script/iframe/img/anchor — an empty container
+ *   live     at least one thing the browser will fetch, run or click
+ */
+function describeAdCode(code) {
+  const text = String(code || '')
+  const trimmed = text.trim()
+  if (!trimmed) {
+    return { filled: false, runs: false, kind: 'empty', chars: text.length, scripts: 0, iframes: 0, links: 0, note: 'no code saved' }
+  }
+  const scripts = (trimmed.match(/<\s*script\b/gi) || []).length
+  const scriptSrc = (trimmed.match(/<\s*script\b[^>]*?\bsrc\s*=/gi) || []).length
+  const inlineBodies = [...trimmed.matchAll(/<\s*script\b[^>]*?>([\s\S]*?)<\s*\/\s*script\s*>/gi)]
+    .filter((match) => match[1].trim()).length
+  const iframes = (trimmed.match(/<\s*iframe\b/gi) || []).length
+  const imgs = (trimmed.match(/<\s*img\b/gi) || []).length
+  const links = (trimmed.match(/<\s*a\b/gi) || []).length
+  const embeds = (trimmed.match(/<\s*embed\b/gi) || []).length
+  const runs = scriptSrc > 0 || inlineBodies > 0 || iframes > 0 || imgs > 0 || embeds > 0 || links > 0
+  const parts = { scripts, iframes, links }
+  if (!/<[a-z!\/]/i.test(trimmed)) {
+    // No angle bracket at all: not markup. Either a URL on its own (which the injection
+    // path shows as text) or the JavaScript half of a network tag without its wrapper.
+    const looksLikeJs = /[;={}]|\bvar\b|\bfunction\b|atOptions/i.test(trimmed)
+    return {
+      filled: true, runs: false, kind: looksLikeJs ? 'raw-js' : 'text', chars: trimmed.length, ...parts,
+      note: looksLikeJs
+        ? 'plain JavaScript with no <script> wrapper — the page will show it as text, not run it. Paste the network\u2019s WHOLE snippet, including its <script src="…"> loader line.'
+        : 'no HTML tag in here — nothing to render',
+    }
+  }
+  if (!runs) {
+    return { filled: true, runs: false, kind: 'inert', chars: trimmed.length, ...parts, note: 'markup only, no script/iframe/img/link — an empty box, no request' }
+  }
+  const what = [
+    scriptSrc ? `${scriptSrc} script${inlineBodies ? ` (+${inlineBodies} inline)` : ''}` : inlineBodies ? `${inlineBodies} inline script${inlineBodies > 1 ? 's' : ''}` : '',
+    iframes ? `${iframes} iframe${iframes > 1 ? 's' : ''}` : '',
+    imgs ? `${imgs} image${imgs > 1 ? 's' : ''}` : '',
+    links ? `${links} link${links > 1 ? 's' : ''}` : '',
+  ].filter(Boolean)
+  return { filled: true, runs: true, kind: 'live', chars: trimmed.length, ...parts, note: what.join(', ') }
+}
+
+/** Slots that hold something, and slots whose something actually runs. */
+function adSlotState(ads) {
+  const verdicts = {}
+  for (const slot of AD_SLOTS) verdicts[slot] = describeAdCode(ads[slot])
+  const filled = AD_SLOTS.filter((slot) => verdicts[slot].filled)
+  const live = AD_SLOTS.filter((slot) => verdicts[slot].filled && verdicts[slot].runs && ads.slotsOn[slot])
+  return { verdicts, filled, live }
 }
 
 /** Merge a patch into the stored ad config. Returns `{ ads }` or `{ error }`. */
@@ -2143,7 +2265,7 @@ async function handleAdmin(request, env, url) {
     return json(await settingsSnapshot(env, request), 200, cors)
   }
   if (path === 'settings' && method === 'POST') {
-    // Partial update: send only what changed (mode, redirectUrl, ads).
+    // Partial update: send only what changed (mode, redirectUrl, funnelUrl, ads).
     if (body.mode !== undefined && !MODES.includes(body.mode)) {
       return json({ error: 'bad-mode', message: `mode must be one of ${MODES.join(', ')}` }, 400, cors)
     }
@@ -2156,11 +2278,18 @@ async function handleAdmin(request, env, url) {
     if (body.ads !== undefined && (typeof body.ads !== 'object' || body.ads === null)) {
       return json({ error: 'bad-ads', message: 'ads must be an object of slots.' }, 400, cors)
     }
+    let funnelUrl
+    if (body.funnelUrl !== undefined) {
+      const parsed = validateFunnel(body.funnelUrl)
+      if (parsed.error) return json({ error: 'bad-funnel', message: parsed.error }, 400, cors)
+      funnelUrl = parsed.url
+    }
 
     if (body.mode !== undefined && !(await writeMode(env, body.mode))) {
       return json({ error: 'bad-mode', message: `mode must be one of ${MODES.join(', ')}` }, 400, cors)
     }
     if (redirectUrl !== undefined) await writeRedirect(env, redirectUrl)
+    if (funnelUrl !== undefined) await writeFunnel(env, funnelUrl)
     if (body.count_views !== undefined) await writeCountViews(env, Boolean(body.count_views))
     if (body.ads !== undefined) {
       const result = await writeAds(env, body.ads)
@@ -2484,7 +2613,9 @@ async function handleAdmin(request, env, url) {
 
 /** Everything the dashboard needs about site configuration, in one call. */
 async function settingsSnapshot(env, request) {
-  const [mode, redirectUrl, ads] = await Promise.all([readMode(env), readRedirect(env), readAds(env)])
+  const [mode, redirectUrl, ads, funnelUrl] = await Promise.all([
+    readMode(env), readRedirect(env), readAds(env), readFunnel(env),
+  ])
   return {
     mode,
     modes: MODES,
@@ -2494,10 +2625,13 @@ async function settingsSnapshot(env, request) {
     // What the Drafts tab needs to explain itself: held uploads are a policy, not a bug.
     upload_review: uploadReviewOn(env),
     redirectUrl,
+    funnelUrl,
     ads,
     slots: AD_SLOTS,
     updatedAt: Number(await env.VIDEOS.get('cfg:mode:at')) || null,
     adsUpdatedAt: Number(await env.VIDEOS.get('cfg:ads:at')) || null,
+    funnelUpdatedAt: Number(await env.VIDEOS.get(`${FUNNEL_KEY}:at`)) || null,
+    funnelDefault: DEFAULT_FUNNEL_URL,
     github: Boolean(env.GITHUB_TOKEN && env.GITHUB_REPO),
     autoRebuild: rebuildEnabled(env),
     // So the site can skip the view POST entirely instead of firing requests
@@ -2834,6 +2968,27 @@ async function processMessage(msg, env) {
       if (!owner.isOwner) return deny(env, chatId, userId)
       return sendIndexNow(env, chatId, arg)
     }
+    if (command === '/funnel') {
+      if (!owner.isOwner) return deny(env, chatId, userId)
+      const current = await readFunnel(env)
+      if (!arg) {
+        return send(env, chatId, current
+          ? `🔗 The funnel link is:\n${current}\n\n` +
+            'It is what the "Text WhatsApp" button opens, and what the play gate opens on a ' +
+            "viewer's first press of any video.\n\n" +
+            'Change it with /funnel <url> · hide it with /funnel off · /funnel default restores the built-in one.'
+          : '🔗 No funnel link. The "Text WhatsApp" button is hidden and the play gate plays the ' +
+            'video on the first press instead of opening a tab.\n\n' +
+            'Set one with /funnel https://… , or /funnel default for the built-in link.')
+      }
+      const parsed = validateFunnel(arg)
+      if (parsed.error) return send(env, chatId, `⚠️ ${parsed.error}`)
+      await writeFunnel(env, parsed.url)
+      const now = await readFunnel(env)
+      return send(env, chatId, now
+        ? `✅ Funnel link set to:\n${now}\n\nNo rebuild needed — pages pick it up on their next settings read (about 10 minutes, instantly on refresh).`
+        : '✅ Funnel link hidden. The button is gone and the first play-gate press now plays the video.\n\nBring it back with /funnel <url> or /funnel default.')
+    }
     if (command === '/redirect') {
       if (!owner.isOwner) return deny(env, chatId, userId)
       if (!arg) {
@@ -2858,16 +3013,27 @@ async function processMessage(msg, env) {
     if (command === '/ads') {
       if (!owner.isOwner) return deny(env, chatId, userId)
       const ads = await readAds(env)
-      const filled = AD_SLOTS.filter((slot) => ads[slot])
-      const showing = AD_SLOTS.filter((slot) => ads[slot] && ads.slotsOn[slot])
-      const hidden = AD_SLOTS.filter((slot) => ads[slot] && !ads.slotsOn[slot])
+      const state = adSlotState(ads)
+      // Trimmed, and asked separately from "is anything saved": a slot holding four
+      // newlines is switched on, reported as filled, and serves nothing. That gap between
+      // the switches reading ON and the page staying empty is the difference between an ad
+      // that is capped and an ad that was never in the page, and the owner cannot tell
+      // them apart from the network's dashboard.
+      const filled = state.filled
+      const dead = filled.filter((slot) => !state.verdicts[slot].runs)
+      const showing = state.live
+      const hidden = filled.filter((slot) => !ads.slotsOn[slot])
+      const deadLine = dead.length
+        ? `\u26a0\ufe0f Saved but cannot serve:\n${dead.map((slot) => `   ${slot} — ${state.verdicts[slot].note}`).join('\n')}\n`
+        : ''
       const wanted = arg.toLowerCase()
       if (!wanted) {
         return send(env, chatId,
           `📢 Ads are ${ads.enabled ? 'ON' : 'OFF'}.${ads.preview ? ' (preview outlines ON — no code runs)' : ''}\n` +
           (filled.length
-            ? `Slots with code: ${filled.join(', ')}\n`
+            ? `Slots with code: ${filled.join(', ')}\nSlots that will serve: ${showing.length ? showing.join(', ') : 'none'}\n`
             : 'No ad code yet — paste it in the dashboard under the Ads tab.\n') +
+          deadLine +
           (hidden.length ? `Hidden by their per-slot switch: ${hidden.join(', ')}\n` : '') +
           `The popunder script arms per ${ads.popArm}.\n` +
           '\n/ads on · /ads off · /ads arm <visit|clip|page> — code and per-slot switches are edited in the dashboard (/admin).')
@@ -2901,7 +3067,8 @@ async function processMessage(msg, env) {
               ? `Showing: ${showing.join(', ')}.${hidden.length ? `\n${hidden.join(', ')} stay hidden (per-slot switch off).` : ''}`
               : filled.length
                 ? 'Every filled slot is switched off individually — enable them in /admin → Ads.'
-                : 'No ad code saved yet — add it in /admin → Ads.')
+                : 'No ad code saved yet — add it in /admin → Ads.') +
+            (deadLine ? `\n${deadLine}` : '')
           : '✅ Ads are OFF. The saved code is kept; switch them back on any time with /ads on.')
     }
     if (command === '/pending') {
@@ -6123,6 +6290,7 @@ const BOT_MENU = [
   { command: 'indexnow', description: 'Tell Bing/Yandex about changes as they happen' },
   { command: 'mode', description: 'Switch public / direct-link mode' },
   { command: 'redirect', description: '/redirect <url> or /redirect off' },
+  { command: 'funnel', description: 'The outbound funnel link: /funnel <url> or off' },
   { command: 'ads', description: '/ads on or /ads off' },
   { command: 'caption', description: 'AI caption agent status' },
   { command: 'id', description: 'Your Telegram user id' },

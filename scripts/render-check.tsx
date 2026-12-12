@@ -12,7 +12,7 @@ import { StrictMode } from 'react'
 import DirectVideoPage from '../src/pages/DirectVideoPage'
 import BrowsePage from '../src/pages/BrowsePage'
 import { StoreProvider } from '../src/lib/store'
-import { SettingsProvider } from '../src/lib/settings'
+import { DEFAULT_FUNNEL_URL, SettingsProvider } from '../src/lib/settings'
 import { ThemeProvider } from '../src/lib/theme'
 import { SEED_VIDEOS } from '../src/data/seed'
 
@@ -58,11 +58,19 @@ for (const video of SEED_VIDEOS) {
     `${video.id}: Telegram CTA present`,
     /<a\s[^>]*data-cta="telegram"/.test(html) && /<a\s[^>]*href="https:\/\/t\.me\/instagrammake"/.test(html),
   )
+  // The funnel link is a setting, so what the server render can promise is the fail-open
+  // half: a page built with nobody logged in and no Worker answer still ships the owner's
+  // built-in link, in the right place, with the outbound attributes. Read the anchor out
+  // rather than pattern-matching the whole page — the page legitimately contains other hrefs.
+  const ctaTags = html.match(/<a\s[^>]*data-cta="whatsapp"[^>]*>/g) || []
   check(
-    `${video.id}: WhatsApp CTA present under the Telegram one`,
-    /<a\s[^>]*data-cta="whatsapp"/.test(html) &&
+    `${video.id}: WhatsApp CTA present under the Telegram one, pointing at the default funnel`,
+    ctaTags.length === 1 &&
       html.indexOf('data-cta="telegram"') < html.indexOf('data-cta="whatsapp"') &&
-      /<a\s[^>]*href="https:\/\/asiaso\.org\/4\/65f2307646f602430f34834500ac67c9"/.test(html),
+      ctaTags[0].includes(`href="${DEFAULT_FUNNEL_URL}"`) &&
+      /target="_blank"/.test(ctaTags[0]) &&
+      /rel="noopener noreferrer"/.test(ctaTags[0]),
+    ctaTags.join(' ').slice(0, 140),
   )
   check(
     `${video.id}: play gate covers every playable video`,

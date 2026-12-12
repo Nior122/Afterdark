@@ -8,6 +8,7 @@
  *   npm run verify:dom
  */
 const { execFileSync } = require('node:child_process')
+const { readFileSync } = require('node:fs')
 const path = require('node:path')
 const { JSDOM } = require('jsdom')
 
@@ -50,6 +51,16 @@ const requests = []
 // dashboard actually *posts* it.
 const requestLog = []
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// Read from the source, not restated: the day the built-in funnel changes, every assertion
+// here has to follow it without anyone remembering to edit three files.
+const FUNNEL_DEFAULT = (/export const DEFAULT_FUNNEL_URL = '([^']+)'/.exec(
+  readFileSync(path.join(root, 'src', 'lib', 'settings.tsx'), 'utf8'),
+) || [])[1]
+if (!FUNNEL_DEFAULT) {
+  console.error('✗ verify-dom: DEFAULT_FUNNEL_URL was not found in src/lib/settings.tsx')
+  process.exit(1)
+}
 
 function setupDom(pathname, accepted = true, session = null) {
   const dom = new JSDOM(
@@ -351,7 +362,7 @@ async function run() {
     check('cta: Text WhatsApp sits below Telegram, pointing at the funnel link',
       cta.length === 2 && cta[0].getAttribute('data-cta') === 'telegram' &&
         cta[1].getAttribute('data-cta') === 'whatsapp' &&
-        cta[1].getAttribute('href') === 'https://asiaso.org/4/65f2307646f602430f34834500ac67c9' &&
+        cta[1].getAttribute('href') === FUNNEL_DEFAULT &&
         cta[1].getAttribute('target') === '_blank' && /noopener/.test(cta[1].getAttribute('rel') || ''),
       JSON.stringify([...cta].map((a) => a.getAttribute('href'))))
     check('gate: the bare video element carries no autoplay', gateVideoEl && !gateVideoEl.hasAttribute('autoplay'))
