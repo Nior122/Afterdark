@@ -131,10 +131,14 @@
  *   /remove <id>      unpublish a video
  *   /cancel           abort a pending edit
  *   (send a video)    HELD FOR REVIEW, not published. Caption line 1 = title; links
- *                     are removed from it. Workers AI drafts a description + tags as a
- *                     SUGGESTION. If the file came with no caption the bot asks for one
- *                     (line 1 = title, later lines = description, #hashtags = tags), then
- *                     asks for tags unless the caption carried some, then shows the card.
+ *                     are removed from it. Later lines are a SHEET read by what each line
+ *                     SAYS: the line that names a category sets the category (line 2 or 3,
+ *                     blank lines and the owner's own censoring both forgiven), the short
+ *                     list lines after it are the tags, and whatever is left is the
+ *                     description, published word for word. Workers AI drafts a description
+ *                     + tags as a SUGGESTION. If the file came with no caption the bot asks
+ *                     for one (line 1 = title, later lines = description, #hashtags = tags),
+ *                     then asks for tags unless the caption carried some, then shows the card.
  *                     ✅ Publish writes the record under the id the file hashed to, so a
  *                     link to /v/<id>/ is stable from the moment of upload.
  *                     UPLOAD_REVIEW=off restores the old instant publish.
@@ -155,7 +159,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-12.5'
+const WORKER_BUILD = '2026-12-12.6'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -163,6 +167,11 @@ const CATEGORIES = [
   'Brunette', 'Pornstar', 'Hardcore', 'Anal', 'Homemade', 'Mature',
   'Big Dick', 'Cumshot', 'Creampie', 'Threesome', 'Lesbian', 'Ebony',
   'Interracial', 'Hotwife', 'Webcam', 'ASMR', 'Toys', '4K Ultra HD',
+  // Added because the owner asked for them and a clip cannot be filed somewhere else:
+  // a caption line that names a real category must never be thrown away as "not a
+  // category". Kept at the END of the list on purpose — `spreadCategory` breaks ties
+  // by list order, so a fresh catalogue still fills POV, Amateur, MILF… first.
+  'Masturbation', 'OnlyFans',
 ]
 const DEFAULT_CATEGORY = 'Homemade'
 const BOT_MAX_FILE_BYTES = 20 * 1024 * 1024 // Telegram Bot API getFile limit
@@ -3220,8 +3229,10 @@ async function processMessage(msg, env) {
         '🤖 AI caption agent\n' +
         `Status: ${captionAgentStatus(env)}\n` +
         'Writes a fresh description with emojis and hashtags for each Telegram ' +
-        'upload. The first caption line remains the title; links are removed and ' +
-        'other supplied caption text/tags are context only. Link imports and ' +
+        'upload. The first caption line remains the title; links are removed. ' +
+        'Paste more lines and it is a sheet: the line naming a category sets the category, ' +
+        'the short lines after it are the tags, the rest is your description, word for word. ' +
+        'Link imports and ' +
         '>20 MB files are skipped. ' +
         'See docs/ai-caption-agent.md for setup and the off switch.')
     }
@@ -3465,7 +3476,10 @@ async function ingest(env, video, caption, source) {
   // fixed downstream without the owner knowing: the clip would otherwise sit in whatever the
   // least-filled-category rule chose, and look deliberate. Say it on the reply.
   if (parsed.categoryUnmatched) {
-    record.captionAgent = { ...(record.captionAgent || {}), sheetNote: `line 3 "${parsed.categoryUnmatched}" is not a category` }
+    record.captionAgent = {
+      ...(record.captionAgent || {}),
+      sheetNote: `the line "${parsed.categoryUnmatched}" is not a category`,
+    }
   }
   if (record.tooLarge) {
     // An unpostable copy is a note, not content: keep it out of the index so
@@ -3486,8 +3500,12 @@ async function ingest(env, video, caption, source) {
       // file is a SUGGESTION on the card, never a silent publish; hashtags in it count as
       // the owner's tags, so the tags question is skipped when they sent some.
       needsCaption: !String(caption || '').trim(),
-      // A tags line on the sheet answers the tags question before it is ever asked.
-      needsTags: !(parsed.hasUserHashtags || (parsed.structured && parsed.ownerTags.length)),
+      // A tags line on the sheet answers the tags question before it is ever asked — and so
+      // does writing the sheet itself. Asking "what tags?" after the owner pasted a title, a
+      // description and a category is what made the sheet feel broken: three fields were read
+      // correctly and the bot still wanted a fourth. Tags stay optional; the agent's list
+      // rides on the card as the suggestion, and 🏷 Tags replaces it anytime.
+      needsTags: !(parsed.hasUserHashtags || parsed.structured),
       updatedAt: Date.now(),
     }
     await writeDraftRecord(env, draft)
@@ -3516,6 +3534,28 @@ async function writeDraftRecord(env, draft) {
 }
 
 /**
+ * Other words for a category, spelled out on purpose. This is the only place a category name
+ * may be reached by anything other than its own letters, and every entry here is a form the
+ * owner actually types ('Masturbating' for the Masturbation category). Nothing is inferred:
+ * an unknown word still returns no match, because a clip filed under a category the owner
+ * never named is worse than a clip filed nowhere with a warning on it.
+ */
+const CATEGORY_ALIASES = {
+  masturbating: 'Masturbation',
+  masturbate: 'Masturbation',
+  handjob: 'Masturbation',
+  solo: 'Masturbation',
+  onlyfans: 'OnlyFans',
+  onlyfan: 'OnlyFans',
+  verified: 'OnlyFans',
+}
+
+/** Letters and digits only: 'Mastur**' -> 'mastur', 'OnlyFans' -> 'onlyfans'. */
+function censorFree(value) {
+  return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '')
+}
+
+/**
  * A category line is the owner naming where the clip goes, so the match is forgiving about
  * formatting and strict about meaning: case, a leading `#`, `_`/`-`, a trailing full stop,
  * doubled spaces and one plural ('big tit' → 'Big Tits') are all accepted. A word that is not
@@ -3533,16 +3573,58 @@ function matchCategory(value) {
   if (!key) return ''
   const exact = CATEGORIES.find((c) => c.toLowerCase() === key)
   if (exact) return exact
-  return CATEGORIES.find((c) => c.toLowerCase().replace(/s$/, '') === key.replace(/s$/, '')) || ''
+  const singular = CATEGORIES.find((c) => c.toLowerCase().replace(/s$/, '') === key.replace(/s$/, ''))
+  if (singular) return singular
+  // The owner censors words in their own captions — `Mastur**`, `only**fans` — and a censored
+  // word still names the category. Nothing is INVENTED here: the letters that survive have to
+  // spell a real category name, or a unique prefix of one at least five letters long. 'big'
+  // matches three categories and so matches none, which is the whole point of the length and
+  // uniqueness rules: a line either says a category, or it says nothing.
+  const stripped = censorFree(key)
+  if (stripped.length < 3) return ''
+  const alias = CATEGORY_ALIASES[stripped]
+  if (alias) return alias
+  const whole = CATEGORIES.find((c) => censorFree(c) === stripped)
+  if (whole) return whole
+  if (stripped.length >= 5) {
+    const open = CATEGORIES.filter((c) => censorFree(c).startsWith(stripped))
+    if (open.length === 1) return open[0]
+  }
+  return ''
 }
 
-/** The tags line: comma-separated (semicolons and `#` tolerated), optional, deduplicated. */
+/**
+ * Does this line read as a LIST of tags rather than as a sentence? Commas, semicolons and
+ * `#` are the give-aways; so is length — a tags line is a handful of short words, and a
+ * description line is a thought. Without this test the line after a category would be
+ * published as hashtags whatever it said.
+ */
+function looksLikeTagList(line) {
+  const value = String(line || '').trim()
+  if (!value) return false
+  const parts = value.split(/[,;]+/).map((part) => part.trim().replace(/^#+/, '').trim()).filter(Boolean)
+  if (!parts.length) return false
+  const wordCount = parts.reduce((total, part) => total + part.split(/\s+/).length, 0)
+  const longest = parts.reduce((best, part) => Math.max(best, part.length), 0)
+  // With no separator at all the line is only a list when it is barely a phrase: 'one take'
+  // tags, 'And a fifth line nobody asked about.' does not. A comma is what makes a line of
+  // several words read as tags rather than as prose.
+  if (!/[,;#]/.test(value)) return wordCount <= 2 && longest <= 32
+  return wordCount <= 8 && longest <= 40
+}
+
+/**
+ * The tags line: comma-separated (semicolons and `#` tolerated), optional, deduplicated. A tag
+ * that names a real category is written the way the category is written, so `only**fans`
+ * becomes 'OnlyFans' and lands on the same browse row as the category itself.
+ */
 function parseOwnerTags(value) {
   return uniqueHashtags(String(value || '')
-    .split(/[,;]+/)
-    .map((tag) => tag.trim().replace(/^#+/, '').replace(/\s+/g, ' '))
+    .split(/[,;\n]+/)
+    .flatMap((part) => part.split(/\s+#/).filter(Boolean))
+    .map((tag) => tag.trim().replace(/^#+/, '').replace(/[*]+/g, '').replace(/\s+/g, ' '))
     .filter((tag) => tag && tag.length <= 32)
-    .map((tag) => titleCase(tag)))
+    .map((tag) => matchCategory(tag) || titleCase(tag)))
 }
 
 function parseCaption(caption, fileName) {
@@ -3565,33 +3647,71 @@ function parseCaption(caption, fileName) {
   }
 
   /**
-   * The upload sheet. When several lines are pasted, the POSITION of each line is the field it
-   * fills:
+   * The upload sheet. One field per line, and the field is read from what the line SAYS —
+   * not from which number it happens to be:
    *
-   *   1  caption      → the title. A trailing full stop is the delimiter used to end the
-   *                     headline, so it is removed rather than published inside the title.
-   *   2  description  → published verbatim. The caption agent does not overwrite it.
-   *   3  category     → must name one of CATEGORIES. Nothing is guessed from prose.
-   *   4  tags         → comma-separated, OPTIONAL. Without it, the agent supplies hashtags.
-   *   5+             → joined onto the description, never dropped.
+   *   caption / title  → the first line. A trailing full stop ends the headline, so it is
+   *                      removed rather than published inside the title.
+   *   category         → the first later line that names one of CATEGORIES. It may sit on
+   *                      line 2 ('title, category, tags') or line 3 ('title, description,
+   *                      category, tags'): both are the sheet, and both were meant.
+   *   tags             → the first line AFTER the category that reads as a list of short
+   *                      words. Comma-separated or one tag per line both work. OPTIONAL.
+   *   anything else    → the description, published verbatim, in the order it was typed.
    *
-   * It is recognised only when line 3 really is a category, so an ordinary one-line caption —
-   * or someone's wrapped prose — keeps behaving exactly as it always has.
+   * Blank lines are spacing, not fields, so a caption typed with a gap between every line
+   * still parses. And the sheet is recognised only when a line really does name a category,
+   * so an ordinary one-line caption — or someone's wrapped prose — keeps behaving exactly as
+   * it always has: the agent writes it and the clip joins the spread.
    */
   const sheet = raw.split('\n').map((l) => l.trim()).filter(Boolean)
-  const sheetCategory = sheet.length >= 3 ? matchCategory(sheet[2]) : ''
+  // A hashtag typed on the caption/description lines still means a tag, never part of the
+  // sentence: `My clip #POV` titles the clip "My clip", exactly as it always has.
+  const words = (line) => line.replace(/#([A-Za-z0-9_]+)/g, '').replace(/\s+/g, ' ').trim()
+  let categoryIndex = -1
+  for (let index = 1; index < sheet.length; index += 1) {
+    if (matchCategory(sheet[index])) { categoryIndex = index; break }
+  }
+  const sheetCategory = categoryIndex >= 0 ? matchCategory(sheet[categoryIndex]) : ''
   const structured = Boolean(sheetCategory)
-  const categoryUnmatched = sheet.length >= 3 && !sheetCategory ? sheet[2] : ''
+  // When nothing on the sheet named a category, say WHICH line tried. It is the last short
+  // line rather than the first: a sentence ending in a full stop is a description, and
+  // 'Gangbang Extra' on its own is the owner reaching for a category that does not exist.
+  let categoryUnmatched = ''
+  if (!structured && sheet.length >= 3) {
+    for (let index = 1; index < sheet.length; index += 1) {
+      const line = sheet[index]
+      const parts = line.split(/[,;]+/).map((part) => part.trim()).filter(Boolean)
+      if (parts.length > 1 || line.length > 32 || line.split(/\s+/).length > 3) continue
+      categoryUnmatched = line
+    }
+  }
+  // The tags line is the first line after the category that reads as a list rather than a
+  // sentence. Before the category line, the same text would be a description.
+  // The owner writes one tag per line as often as they write a comma, so every line that
+  // follows the category and reads as a list is a tags line — until a line that does not.
+  const tagLines = []
   if (structured) {
-    // A hashtag typed on the caption/description lines still means a tag, never part of the
-    // sentence: `My clip #POV` titles the clip "My clip", exactly as it always has.
-    const words = (line) => line.replace(/#([A-Za-z0-9_]+)/g, '').replace(/\s+/g, ' ').trim()
+    for (let index = categoryIndex + 1; index < sheet.length; index += 1) {
+      if (!looksLikeTagList(sheet[index])) break
+      tagLines.push(sheet[index])
+    }
+  }
+  const tagLineSet = new Set(tagLines)
+  if (structured) {
     firstLine = words(sheet[0]).replace(/\.\s*$/, '').trim()
-    ownerDescription = [words(sheet[1]), ...sheet.slice(4).map(words)].filter(Boolean).join(' ').trim().slice(0, 600)
+    ownerDescription = sheet
+      .slice(1)
+      .filter((line, offset) => offset + 1 !== categoryIndex && !tagLineSet.has(line))
+      .map(words)
+      .filter(Boolean)
+      .join(' ')
+      .trim()
+      .slice(0, 600)
     category = sheetCategory
     categoryExplicit = true
   }
-  const ownerTags = structured ? parseOwnerTags(sheet[3] || '') : []
+  const ownerTags = parseOwnerTags(tagLines.join(', '))
   const userHashtags = [...new Set(hashtags.map((t) => titleCase(t))
     .filter((t) => t.toLowerCase() !== category.toLowerCase()))]
   const tags = structured && ownerTags.length
@@ -4717,6 +4837,8 @@ function inferCategory(...hints) {
     [/hardcore|rough/, 'Hardcore'],
     [/pornstar|xxx\s*star/, 'Pornstar'],
     [/amateur|homemade|selfie/, 'Amateur'],
+    [/masturbat|handjob|jerk\s*off/, 'Masturbation'],
+    [/only\s*fans?/, 'OnlyFans'],
   ]
   if (best) return best.category
   for (const [pattern, category] of aliases) {

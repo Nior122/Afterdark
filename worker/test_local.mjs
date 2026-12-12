@@ -820,6 +820,61 @@ async function main() {
       (await feedOf(denv)).length === 0, JSON.stringify((await feedOf(denv)).length))
   }
 
+  {
+    // The owner's real paste, end to end, through the webhook, into the draft record. Typed as
+    // title / blank / censored category / blank / comma-separated tags: blank lines are spacing
+    // and a tag line is not a category line. Position-based parsing read this as a two-line
+    // caption, put the TAGS on the category slot, rejected the sheet, filed the clip under the
+    // least-filled category (Anal) and asked for tags a second time.
+    const penv = { BOT_TOKEN: TOKEN, UPLOAD_REVIEW: 'on', WEBHOOK_SECRET: SECRET, FEED_MEMO_MS: '0', VIDEOS: new MockKV() }
+    await penv.VIDEOS.put('cfg:owner', await env.VIDEOS.get('cfg:owner'))
+    sentMessages = []
+    await webhook(penv, msg(111, {
+      caption: 'Cute lady showing of her riding skill.\n\nMastur**.\n\nHomemade, only**fans',
+      video: {
+        file_id: 'vid-ownerPaste', file_unique_id: 'ownerPaste', file_name: 'clip.mp4',
+        duration: 44, width: 720, height: 1280, file_size: 4 * 1048576,
+        thumbnail: { file_id: 'thumb-ownerPaste' },
+      },
+    }))
+    const ownerKey = [...penv.VIDEOS.map.keys()].find((k) => k.startsWith('draft:'))
+    const ownerDraft = ownerKey ? JSON.parse(await penv.VIDEOS.get(ownerKey)) : null
+    check("the owner's own paste files the clip where they said, on the draft that will publish",
+      ownerDraft && ownerDraft.category === 'Masturbation' &&
+        ownerDraft.title === 'Cute lady showing of her riding skill' &&
+        JSON.stringify(ownerDraft.tags) === JSON.stringify(['Masturbation', 'Homemade', 'OnlyFans', 'Telegram']),
+      JSON.stringify({ c: ownerDraft?.category, t: ownerDraft?.title, tg: ownerDraft?.tags }))
+    check('and it does not ask for tags a second time',
+      ownerDraft && ownerDraft.needsTags === false && !/What tags should/.test(sentMessages.join('\n')),
+      JSON.stringify({ nt: ownerDraft?.needsTags, sent: sentMessages.join(' | ').slice(0, 140) }))
+    check('nothing on the card is marked as an AI overwrite: the sheet was the record',
+      ownerDraft && !ownerDraft.captionAgent?.used && !ownerDraft.captionAgent?.fallback &&
+        !ownerDraft.captionAgent?.sheetNote,
+      JSON.stringify(ownerDraft?.captionAgent))
+    // Tags are optional on a sheet the owner wrote themselves; asking anyway is what made the
+    // sheet feel like it "keeps asking". The agent's hashtags ride on the card as a suggestion.
+    const tenv = { BOT_TOKEN: TOKEN, UPLOAD_REVIEW: 'on', WEBHOOK_SECRET: SECRET, FEED_MEMO_MS: '0', VIDEOS: new MockKV() }
+    await tenv.VIDEOS.put('cfg:owner', await env.VIDEOS.get('cfg:owner'))
+    sentMessages = []
+    await webhook(tenv, msg(111, {
+      caption: ['Only her bed, only her phone.', 'She sent it to nobody but the camera.', 'Masturbation'].join('\n'),
+      video: {
+        file_id: 'vid-noTagsLine', file_unique_id: 'noTagsLine', file_name: 'clip.mp4',
+        duration: 39, width: 720, height: 1280, file_size: 4 * 1048576,
+        thumbnail: { file_id: 'thumb-noTagsLine' },
+      },
+    }))
+    const noTagsKey = [...tenv.VIDEOS.map.keys()].find((k) => k.startsWith('draft:'))
+    const noTagsDraft = noTagsKey ? JSON.parse(await tenv.VIDEOS.get(noTagsKey)) : null
+    check('a sheet with no tags line is complete: no second question',
+      noTagsDraft && noTagsDraft.needsTags === false && !/What tags should/.test(sentMessages.join('\n')),
+      JSON.stringify({ nt: noTagsDraft?.needsTags, c: noTagsDraft?.category }))
+    check('and it still landed in the category the sheet named',
+      noTagsDraft && noTagsDraft.category === 'Masturbation' &&
+        noTagsDraft.title === 'Only her bed, only her phone',
+      JSON.stringify({ c: noTagsDraft?.category, t: noTagsDraft?.title }))
+  }
+
 
   {
     const sheetMsg = (uniq, caption) => msg(111, {
@@ -934,6 +989,61 @@ async function main() {
     check('the hashtag format still behaves as it always did (no sheet recognised)',
       hash.clip.title.includes('Old style clip') && hash.clip.tags.length >= 2,
       JSON.stringify({ t: hash.clip.title, tags: hash.clip.tags }))
+
+    // The paste that started this: three lines with a blank between each, and the owner's own
+    // censoring on two of them. Position is not the signal — the words are. Every one of these
+    // fields used to be thrown away, the clip landed in whichever category was emptiest, and the
+    // bot asked for tags the owner had already written.
+    const owner = await publish('sheetOwner', [
+      'Cute lady showing of her riding skill.',
+      '',
+      'Mastur**.',
+      '',
+      'Homemade, only**fans',
+    ].join('\n'))
+    check('a sheet with blank lines between the fields is still a sheet',
+      owner.clip.title === 'Cute lady showing of her riding skill',
+      JSON.stringify(owner.clip.title))
+    check('a censored category line names the category, and it is not the emptiest one',
+      owner.clip.category === 'Masturbation', JSON.stringify(owner.clip.category))
+    check('the tags line is read even when the owner censored a word in it',
+      owner.clip.tags.includes('Homemade') && owner.clip.tags.includes('OnlyFans'),
+      JSON.stringify(owner.clip.tags))
+    check('and the reply says so, instead of asking for tags again',
+      /Kept your/.test(owner.reply) && !/not a category/.test(owner.reply),
+      owner.reply.replace(/\n/g, ' | ').slice(-140))
+
+    // One tag per line is how the same owner writes it when they are not typing commas.
+    const stacked = await publish('sheetStack', [
+      'Pool side, midday.',
+      'Blowjob',
+      'pool',
+      'midday, soft',
+    ].join('\n'))
+    check('tags stacked one per line are all read',
+      stacked.clip.category === 'Blowjob' && stacked.clip.tags.includes('Pool') &&
+        stacked.clip.tags.includes('Midday') && stacked.clip.tags.includes('Soft'),
+      JSON.stringify({ c: stacked.clip.category, t: stacked.clip.tags }))
+    check('and a tag line is not published as description text',
+      !stacked.clip.tags.includes('Blowjob Midday') &&
+        !/midday, soft/.test(stacked.clip.description || ''),
+      JSON.stringify(stacked.clip.description))
+
+    // The two categories that were missing are categories now, in every list that has to agree.
+    const withWords = await publish('sheetWords', ['Late night.', 'Masturbating', 'solo'].join('\n'))
+    check('the whole word works as well as the censored one',
+      withWords.clip.category === 'Masturbation', JSON.stringify(withWords.clip.category))
+    const fans = await publish('sheetFans', ['Door cam.', 'Only Fans', 'verif'].join('\n'))
+    check('"Only Fans" is the category, not a phrase that matched nothing',
+      fans.clip.category === 'OnlyFans',
+      JSON.stringify({ c: fans.clip.category, t: fans.clip.title, tg: fans.clip.tags, d: fans.clip.description }))
+
+    // Ambiguity is refused, not resolved by guessing: 'big' opens three categories.
+    const vague = await publish('sheetVague', ['Vague line.', 'Description here.', 'big', 'x, y'].join('\n'))
+    check('a stem that fits several categories matches none of them',
+      !['Big Tits', 'Big Ass', 'Big Dick'].includes(vague.clip.category) &&
+        /is not a category/.test(vague.reply) && /big/.test(vague.reply),
+      JSON.stringify({ c: vague.clip.category, r: vague.reply.replace(/\n/g, ' | ').slice(-120) }))
   }
 
   // ---------------------------------------------------------------------------
