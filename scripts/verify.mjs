@@ -119,6 +119,13 @@ console.log('— shared SEO module (functions/_middleware.ts imports the same)')
   const { buildHead, sitemapXml, feedToSeoVideo } = await import('./seo.mjs')
   const head = buildHead('https://x.test', { id: 'a', title: 'T', thumbnail: '', videoUrl: 'https://x.test/a.mp4' }, { verification: 'TOKEN123' })
   check('verification meta lands when configured', head.includes('<meta name="google-site-verification" content="TOKEN123" />'))
+  // The Bing token lives in index.html alone (see the block below). It must NOT
+  // also come from buildHead(), because functions/_middleware.ts runs buildHead()
+  // over the built shell for a clip published after the deploy: two owners' tags
+  // in one document is a page Bing cannot attribute, and the shell is exactly the
+  // document that gets crawled before the next build exists.
+  check('the per-video head adds no ownership token of its own',
+    !/msvalidate/.test(head), head.slice(0, 60))
   check('verification meta stays out when unset', !buildHead('https://x.test', { id: 'a', title: 'T', videoUrl: '' }).includes('google-site-verification'))
   const sm = sitemapXml('https://x.test', [{ id: 'a', title: 'T', thumbnail: 't.jpg', addedAt: '2026-01-02', updatedAt: '2026-05-05T10:00:00Z' }])
   check('lastmod prefers the update date', sm.includes('<lastmod>2026-05-05</lastmod>'), sm)
@@ -132,15 +139,52 @@ console.log('— shared SEO module (functions/_middleware.ts imports the same)')
 // prerender, never left beside the page's own.
 {
   const docs = ['index.html', '404.html', 'admin/index.html', 'v/_shell.html',
-    ...videos.map((video) => [canonicalFile(video), legacyFile(video)]).flat()]
+    ...videos.map((video) => [canonicalFile(video), legacyFile(video)]).flat(),
+    ...categoryLocs.map((loc) => `browse/${decodeURIComponent(loc.replace(/^.*\/browse\//, '').replace(/\/$/, ''))}/index.html`)]
   const counts = []
   for (const name of docs) {
     const html = await read(name)
-    counts.push([name, (html.match(/name="robots"/g) || []).length, (html.match(/rel="canonical"/g) || []).length])
+    counts.push([
+      name,
+      (html.match(/name="robots"/g) || []).length,
+      (html.match(/rel="canonical"/g) || []).length,
+      // Search-engine ownership tokens: exactly one, or a crawler reads a
+      // verification page that names somebody else's property (see below).
+      (html.match(/name="msvalidate\.01"/g) || []).length,
+    ])
   }
   check('every document carries exactly one robots tag', counts.every(([, robots]) => robots === 1), JSON.stringify(counts.filter(([, n]) => n !== 1)))
   check('and at most one canonical', counts.every(([, , canonical]) => canonical <= 1),
     JSON.stringify(counts.filter(([, , canonical]) => canonical > 1)))
+  check('every document declares the Bing ownership token exactly once',
+    counts.every(([, , , owned]) => owned === 1), JSON.stringify(counts.filter(([, , , owned]) => owned !== 1)))
+}
+
+// Bing (and every other webmaster tool) verifies a hostname from a meta tag, and
+// this site publishes ~30 documents, so the placement has to be structural: one
+// tag in index.html, which applyHead() carries into every page it writes. Listing
+// it in scripts/seo.mjs per page-builder instead means a page added later is
+// silently unverified — and "silently" is the problem: verification then works on
+// the home page and fails wherever the crawler actually goes.
+{
+  const template = await readFile(join(root, 'index.html'), 'utf8')
+  const token = (/name="msvalidate\.01" content="([0-9A-F]*)"/.exec(template) || [])[1] || ''
+  // 32 hex digits, in the case Bing printed it. The value is compared as a string,
+  // so a lower-casing "cleanup" here is a silent verification failure — and it fails
+  // in the one place nothing checks: Bing says "verification failed", the site looks
+  // identical, and the sitemap you submitted is ignored.
+  check('the template declares a well-formed ownership token, in the case it was given',
+    /^[0-9A-F]{32}$/.test(token), token || 'none in index.html')
+  check('and only one line carries it', (template.match(/msvalidate\.01/g) || []).length === 1)
+  // The hazard that made this check: applyHead() removes the title and robots tags
+  // with plain regexes over the whole document, and a regex does not know that a
+  // tag inside an HTML comment is not a tag. A literal inside a comment here once
+  // swallowed everything up to the real title — including the token below it.
+  const commented = [...template.matchAll(/<!--[\s\S]*?-->/g)].map((m) => m[0])
+  const tagged = commented.filter((c) => /<\/?(?:title|meta|link|head|body|script)\b/i.test(c))
+  check('no comment in the template contains literal markup',
+    tagged.length === 0,
+    `applyHead()'s title/robots regexes eat this: ${tagged[0]?.replace(/\s+/g, ' ').slice(0, 90) || ''}`)
 }
 
 console.log('— admin and unknown paths')

@@ -453,6 +453,17 @@ export function buildHead(siteUrl, video, { verification = '', cover = null } = 
 /**
  * Swap the shell's neutral metadata for a page's own, and add a <base> tag so
  * the relative ./assets URLs keep resolving from nested paths.
+ *
+ * Everything else the shell holds survives, which is why the site-ownership tokens
+ * live in index.html rather than in the builders above: one line there, and every
+ * page this function writes inherits it exactly once.
+ *
+ * Both removals are regexes over the whole document and they do not know that a tag
+ * written inside an HTML comment is not a tag. So: **no literal markup inside a
+ * comment in index.html.** A `<title>` in prose there matched the title regex and
+ * ate everything up to the real title — silently deleting the lines in between,
+ * which happened to be where the verification token sat. `verify.mjs` now fails on
+ * markup in a template comment instead of trusting the next editor to know this.
  */
 export function applyHead(shell, head, { basePath = '/', preconnect = '' } = {}) {
   let html = shell

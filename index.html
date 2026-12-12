@@ -8,6 +8,25 @@
     <meta name="rating" content="adult" />
     <meta name="RATING" content="RTA-5042-1996-1400-1577-RTA" />
     <!--
+      Bing Webmaster Tools site-ownership token, set here in the one template
+      rather than in the per-page head builders in scripts/. Reason: scripts/seo.mjs's
+      applyHead() copies this file's head into every page it writes, and removes only
+      the title tag and the robots tag, so the token lands on the home page, on every
+      /watch/<id>/<slug>/ page, on every /browse/<slug>/ page, on the 404 shell, and on
+      the live heads functions/_middleware.ts builds for clips published after a build —
+      exactly once per document, whichever URL a crawler opens. That matters because
+      Bing is happy to verify from any page it can fetch, and the pages its crawler
+      actually spends its time on are the ones the sitemap lists, not the home page.
+
+      HTML comments in this file must not contain a literal tag — applyHead()'s
+      title and robots removals are plain regexes and do not know about comments, so
+      one here once swallowed the line below it. Say "the title tag", not the markup.
+
+      Verify at https://www.bing.com/webmasters — or import the Google property there,
+      which skips this token entirely.
+    -->
+    <meta name="msvalidate.01" content="8CA660DBDA27C88065825E81A6935ECD" />
+    <!--
       Dev/fail-safe shell. scripts/prerender.mjs replaces this metadata per
       page: /v/<id>/ gets its own title, description, social tags and
       VideoObject, "/" becomes an indexable catalogue page with crawl links, and

@@ -49,6 +49,33 @@ subdomain and protocol forever, and needs nothing from the site.
 3. **Google Analytics / Tag Manager** — only if you use one (this site ships
    without them by design).
 
+**Bing Webmaster Tools** verifies the same way, and its token is already in this
+repo — deliberately **not** as a build variable, because a token that lives in a
+dashboard setting is silently missing from every deploy where nobody remembered to set
+it, and the failure is invisible: Bing just says *verification failed*.
+
+```html
+<meta name="msvalidate.01" content="8CA660DBDA27C88065825E81A6935ECD" />
+```
+
+That single line sits in `index.html`'s `<head>`. `applyHead()` copies the template's
+head into every page it writes and removes only the title and the robots tag, so the
+token lands **exactly once** on the home page, on every `/watch/<id>/<slug>/` page, on
+every `/browse/<slug>/` page, on `404.html`, on `/admin/`, and on the fallback shell
+whose head `functions/_middleware.ts` fills in live for a clip published after the last
+build. That coverage is the point: Bing is glad to verify from any page it can fetch,
+and the pages its crawler actually spends its requests on are the ones the sitemap
+lists, not the home page. `npm run verify` counts occurrences per document and fails on
+zero or two.
+
+To finish it: <https://www.bing.com/webmasters> → **Add a domain** → your hostname.
+Bing offers **Import from Google Search Console** first — take it when the GSC property
+is already verified, since it brings the sitemap submission with it. Otherwise pick the
+meta-tag option, press **Verify** (it fetches a page and looks for the line above), then
+**Sitemaps → Submit sitemap** → `https://<your-host>/sitemap.xml`. Bing, DuckDuckGo and
+Startpage filter adult-labelled pages far less aggressively than Google (§9), so this is
+usually the second traffic source, at none of the extra work now.
+
 ## 3 · Submit the sitemap
 
 Once verified: **Sitemaps → Add a new sitemap → `sitemap.xml`**.
