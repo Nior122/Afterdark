@@ -97,6 +97,18 @@ function formatDuration(totalSec: number): string {
     : `${m}:${String(sec).padStart(2, '0')}`
 }
 
+/** The slot's own name as the panel spells it in its heading, so a sentence about a slot reads
+ * like the box it describes rather than like the API field behind it. */
+const AD_SLOT_TITLES: Record<string, string> = {
+  header: 'Header',
+  native: 'Native',
+  sidebar: 'Sidebar',
+  footer: 'Footer',
+  video: 'Video page',
+  popunder: 'Popunder',
+}
+const adSlotTitle = (slot: string) => AD_SLOT_TITLES[slot] || slot
+
 function relative(timestamp: number | null): string {
   if (!timestamp) return '—'
   const days = Math.round((Date.now() - timestamp) / 86400000)
@@ -426,6 +438,26 @@ export default function AdminPage() {
         result.ads.enabled
           ? 'Ad code saved and switched on. Reload the site to see it.'
           : 'Ad code saved. Switch ads on when you are ready for them to show.',
+      )
+    })
+
+  /**
+   * Show the Worker's answer in the boxes instead of the owner's typing. `loadAll` deliberately
+   * leaves a dirty draft alone — unsaved work must not vanish on a refresh — so this is the one
+   * button that says "throw away what is typed and show me what is stored". It exists because a
+   * full-looking panel and an empty site are both true at once when a save never arrived, and it
+   * cost the owner an hour of pasting to find that out.
+   */
+  const rereadAds = () =>
+    run('ads-reread', async () => {
+      setAdsDirty(false)
+      const nextSettings = await admin.settings()
+      setSettings(nextSettings)
+      setAdDraft({ ...EMPTY_ADS, ...nextSettings.ads })
+      setNotice(
+        nextSettings.adsUpdatedAt
+          ? `Boxes replaced with what your Worker holds. It last recorded an ad save ${relative(nextSettings.adsUpdatedAt)}.`
+          : 'Boxes replaced with what your Worker holds — and it has never recorded an ad save. Nothing typed in those boxes has reached the site.',
       )
     })
 
@@ -1137,8 +1169,20 @@ export default function AdminPage() {
             >
               <Trash2 size={13} /> Clear all slots
             </button>
+            <button
+              type="button"
+              onClick={() => void rereadAds()}
+              disabled={busy === 'ads-reread'}
+              title="Discard what is typed in these boxes and load the code your Worker actually holds"
+              className="flex h-10 items-center gap-1.5 rounded-lg border border-line px-3 text-[12.5px] font-semibold text-muted disabled:opacity-40"
+            >
+              {busy === 'ads-reread' ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+              Show what is stored
+            </button>
             {adsDirty && (
-              <span className="text-[11.5px] font-semibold text-brand-700">Unsaved changes</span>
+              <span className="text-[11.5px] font-semibold text-brand-700" data-ads-dirty>
+                Unsaved changes in these boxes
+              </span>
             )}
             <span className="ml-auto text-[11.5px] text-muted">
               {settings?.slots?.length ?? AD_SLOT_NAMES.length} slots · 20 KB per slot
@@ -1166,7 +1210,9 @@ export default function AdminPage() {
             return (
               <p className="mt-3 rounded-lg bg-sunken px-3 py-2 text-[12px] leading-relaxed text-muted" data-ads-summary>
                 <strong className="text-ink">
-                  {live.length ? `Will serve: ${live.map((v) => v.slot).join(', ')}` : 'Nothing will serve.'}
+                  {live.length
+                    ? `In these boxes: ${live.map((v) => adSlotTitle(v.slot)).join(', ')} will serve once saved.`
+                    : 'Nothing in these boxes will serve.'}
                 </strong>
                 {dead.length > 0 && (
                   <>
@@ -1181,6 +1227,88 @@ export default function AdminPage() {
                 )}
                 {!live.length && !dead.length && ' No slot holds any code yet.'}
               </p>
+            )
+          })()}
+
+          {(() => {
+            /**
+             * What the Worker ACTUALLY holds, written from the settings it answered with — not from
+             * the boxes. This is the line that ends an argument that cost the owner hours: the panel
+             * was full of pasted script, every count on it was true, and the site still served no
+             * banner, because a box and a saved slot are two different places and nothing on the
+             * screen compared them.
+             */
+            const stored = { ...EMPTY_ADS, ...(settings?.ads || {}) }
+            const storedLive = AD_SLOT_NAMES.filter(
+              (slot) => describeAdCode(stored[slot]).runs && stored.slotsOn[slot] !== false,
+            )
+            const notStored = AD_SLOT_NAMES.filter(
+              (slot) => describeAdCode(adDraft[slot]).runs && !describeAdCode(stored[slot]).runs,
+            )
+            const storedChars = AD_SLOT_NAMES.reduce(
+              (sum, slot) => sum + String(stored[slot] || '').trim().length, 0,
+            )
+            return (
+              <div
+                className={`mt-2 rounded-lg px-3 py-2 text-[12px] leading-relaxed ${
+                  notStored.length ? 'bg-amber-50 text-amber-800' : 'bg-sunken text-muted'
+                }`}
+                data-ads-onsite={notStored.length ? 'mismatch' : 'ok'}
+              >
+                <strong className="text-ink">On the site right now: </strong>
+                {storedLive.length
+                  ? `a visitor gets an ad in ${storedLive.join(', ')} (${storedChars} characters saved).`
+                  : storedChars > 0
+                    ? `no ad renders — ${storedChars} characters are saved but none of it is a script, an iframe, an image or a link.`
+                    : 'no ad code is saved at all, so a visitor sees no banner anywhere.'}
+                {notStored.length > 0 && (
+                  <>
+                    {' '}
+                    <strong data-ads-unsaved>
+                      {notStored.map(adSlotTitle).join(', ')}{' '}
+                      {notStored.length === 1 ? 'holds' : 'hold'} code in the box above that is NOT on
+                      the site
+                    </strong>
+                    {' — press Save ad code. If you pressed it and this line still says that, the save is not '
+                      + 'reaching your Worker: the error under the button says how it failed.'}
+                  </>
+                )}
+                {' '}
+                Last ad save your Worker recorded:{' '}
+                <strong data-ads-saved-at>
+                  {!settings
+                    ? 'unknown (still loading)'
+                    : settings.adsUpdatedAt
+                      ? relative(settings.adsUpdatedAt)
+                      : 'never'}
+                </strong>
+                {settings && !settings.adsUpdatedAt
+                  ? ' — no paste has ever reached this Worker, whatever the boxes say.'
+                  : ''}
+                {settings?.adsReceipt && (() => {
+                  // Three different failures, and they need three different sentences: the slot
+                  // arrived empty (something between the browser and the Worker dropped the body),
+                  // the slot was never in the request (the panel posted a different patch), or the
+                  // save is older than the typing (nothing was pressed since).
+                  const carried = settings.adsReceipt?.chars || {}
+                  const arrived = (slot: string) => typeof carried[slot] === 'number'
+                  const emptied = notStored.filter((slot) => arrived(slot) && carried[slot] === 0)
+                  const unlisted = notStored.filter((slot) => !arrived(slot))
+                  const list = AD_SLOT_NAMES.filter(arrived).map((slot) => `${adSlotTitle(slot)} ${carried[slot]}`)
+                  if (!list.length && !notStored.length) return null
+                  return (
+                    <div className="mt-1" data-ads-receipt={emptied.length || unlisted.length ? 'lost' : 'ok'}>
+                      Your last save carried {list.length ? list.join(' · ') : 'no ad code at all'} —{' '}
+                      {emptied.length
+                        ? `and ${emptied.map(adSlotTitle).join(', ')} arrived empty, which is a request that lost its body on the way, not a paste you forgot to make`
+                        : unlisted.length
+                          ? `${unlisted.map(adSlotTitle).join(', ')} was not part of that request at all`
+                          : 'that is what reached the Worker'}
+                      .
+                    </div>
+                  )
+                })()}
+              </div>
             )
           })()}
 

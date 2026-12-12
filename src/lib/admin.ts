@@ -101,6 +101,12 @@ export interface AdminSettings {
   slots: string[]
   updatedAt: number | null
   adsUpdatedAt: number | null
+  /**
+   * What the Worker counted when the LAST ad save arrived: characters per slot. Compared with the
+   * box it settles the only question that matters after a paste — the request never got here, or it
+   * got here with the code missing. Null on a Worker that predates receipts (and before any save).
+   */
+  adsReceipt: AdSaveReceipt | null
   funnelUpdatedAt: number | null
   /** What the Worker falls back to when nothing is stored — shown so the field can be reset. */
   funnelDefault: string
@@ -109,6 +115,9 @@ export interface AdminSettings {
   /** Whether the Worker is writing view counters (see AdminDailyViews.counting). */
   count_views: boolean
 }
+
+/** `chars` is per slot, measured on arrival, before anything is stored. */
+export type AdSaveReceipt = { at: number | null; chars: Record<string, number>; keys: string[] }
 
 export { AD_SLOT_NAMES, EMPTY_ADS }
 
@@ -253,6 +262,18 @@ function sameFunnel(a: string, b: string): boolean {
   return cut(a) === cut(b)
 }
 
+/** Absent, malformed or from an older Worker → null. Never a guess. */
+function normaliseReceipt(value: unknown): AdSaveReceipt | null {
+  if (!value || typeof value !== 'object') return null
+  const receipt = value as Partial<AdSaveReceipt>
+  const chars: Record<string, number> = {}
+  for (const slot of AD_SLOT_NAMES) {
+    const count = (receipt.chars as Record<string, unknown> | undefined)?.[slot]
+    if (typeof count === 'number' && Number.isFinite(count)) chars[slot] = count
+  }
+  return { at: Number(receipt.at) || null, chars, keys: Array.isArray(receipt.keys) ? receipt.keys : [] }
+}
+
 function normaliseSettings(raw: unknown): AdminSettings {
   const source = (raw && typeof raw === 'object' ? raw : {}) as Partial<AdminSettings>
   missingWorkerFields = SETTINGS_VERSION_FIELDS.filter((field) => !(field in source))
@@ -267,6 +288,7 @@ function normaliseSettings(raw: unknown): AdminSettings {
     slots: Array.isArray(source.slots) && source.slots.length ? source.slots : [...AD_SLOT_NAMES],
     updatedAt: Number(source.updatedAt) || null,
     adsUpdatedAt: Number(source.adsUpdatedAt) || null,
+    adsReceipt: normaliseReceipt(source.adsReceipt),
     funnelUpdatedAt: Number(source.funnelUpdatedAt) || null,
     funnelDefault: typeof source.funnelDefault === 'string' && source.funnelDefault ? source.funnelDefault : DEFAULT_FUNNEL_URL,
     github: Boolean(source.github),

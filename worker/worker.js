@@ -42,7 +42,11 @@
  *                                    add ?poster=1 for the largest one on record
  *                                    — what a chat preview card wants)
  *                                    external posters proxied for the same reason)
- *   GET  /api/settings             Runtime site config: mode, redirect, ads, build
+ *   GET  /api/settings             Runtime site config: mode, redirect, ads, build,
+ *                                    plus adsUpdatedAt / adsReceipt — when an ad save last
+ *                                    arrived here and how many characters each slot had on
+ *                                    arrival, so "the boxes look full" can be told apart from
+ *                                    "the site has the code" without an admin token
  *                                (cross-origin: the site fetches this from another host, so
  *                                it must carry Access-Control-Allow-Origin — build .4)
  *   GET  /api/admin/views/daily    Daily view totals (Lagos-day buckets, 7-day history)
@@ -148,7 +152,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-12.3'
+const WORKER_BUILD = '2026-12-12.4'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -1301,9 +1305,12 @@ async function handleSettings(env) {
   } catch {
     updatedAt = null
   }
-  const [redirectUrl, ads, funnelUrl] = await Promise.all([
-    readRedirect(env), readAds(env), readFunnel(env),
+  const [redirectUrl, ads, funnelUrl, adsReceipt] = await Promise.all([
+    readRedirect(env), readAds(env), readFunnel(env), readAdsReceipt(env),
   ])
+  // The receipt carries its own timestamp; the separate stamp key is only read when there is no
+  // receipt, i.e. for ads saved by an older build. `settingsSnapshot` costs the same four reads
+  // as before — a fifth KV read on every page load of the site is not a price worth paying.
   const body = JSON.stringify({
     mode,
     modes: MODES,
@@ -1320,6 +1327,11 @@ async function handleSettings(env) {
     // "Did my paste take?" answered by the very route the site depends on, so the
     // dashboard can name the build a visitor's page is actually reading — for free.
     build: WORKER_BUILD,
+    // …and the same question answered in the other direction: WHEN this Worker last accepted an
+    // ad save, and how many characters each slot had on arrival. `adsUpdatedAt: null` means no
+    // ad save has ever landed here, whatever the dashboard's boxes are showing.
+    adsUpdatedAt: adsReceipt?.at ?? null,
+    adsReceipt,
   })
   // The site asks on every load; never let a switch (or an ad edit) sit in a
   // browser or CDN cache. `Vary` keeps shared caches honest.
@@ -1617,9 +1629,25 @@ async function writeAds(env, patch) {
     }
     next[slot] = value
   }
+  const at = Date.now()
+  // A receipt of what the Worker actually RECEIVED, in characters per slot. It exists because of
+  // one specific failure the owner lived through: the panel was full of pasted script, the save
+  // looked accepted, and the site served nothing — and no number anywhere could tell them whether
+  // the request never arrived or arrived with the code stripped out of it. Both cases used to read
+  // as an empty slot. Now the gap between "sent" and "held" is visible from a plain public GET.
+  const receipt = {
+    at,
+    // Only the slots this request actually carried. Listing the others as 0 would blame the
+    // firewall for a slot nobody sent — the panel needs to know what arrived, not guess.
+    chars: Object.fromEntries(
+      AD_SLOTS.filter((slot) => typeof patch?.[slot] === 'string').map((slot) => [slot, patch[slot].length]),
+    ),
+    keys: Object.keys(patch || {}).filter((key) => key !== 'preview').slice(0, 16),
+  }
   await env.VIDEOS.put('cfg:ads', JSON.stringify(next))
-  await env.VIDEOS.put('cfg:ads:at', String(Date.now()))
-  return { ads: next }
+  await env.VIDEOS.put('cfg:ads:at', String(at))
+  await env.VIDEOS.put('cfg:ads:receipt', JSON.stringify(receipt))
+  return { ads: next, receipt }
 }
 
 /* -------------------------------- admin API ------------------------------- */
@@ -2644,8 +2672,8 @@ async function handleAdmin(request, env, url) {
 
 /** Everything the dashboard needs about site configuration, in one call. */
 async function settingsSnapshot(env, request) {
-  const [mode, redirectUrl, ads, funnelUrl] = await Promise.all([
-    readMode(env), readRedirect(env), readAds(env), readFunnel(env),
+  const [mode, redirectUrl, ads, funnelUrl, adsReceipt] = await Promise.all([
+    readMode(env), readRedirect(env), readAds(env), readFunnel(env), readAdsReceipt(env),
   ])
   return {
     mode,
@@ -2660,7 +2688,8 @@ async function settingsSnapshot(env, request) {
     ads,
     slots: AD_SLOTS,
     updatedAt: Number(await env.VIDEOS.get('cfg:mode:at')) || null,
-    adsUpdatedAt: Number(await env.VIDEOS.get('cfg:ads:at')) || null,
+    adsUpdatedAt: adsReceipt?.at || Number(await env.VIDEOS.get('cfg:ads:at')) || null,
+    adsReceipt,
     funnelUpdatedAt: Number(await env.VIDEOS.get(`${FUNNEL_KEY}:at`)) || null,
     funnelDefault: DEFAULT_FUNNEL_URL,
     github: Boolean(env.GITHUB_TOKEN && env.GITHUB_REPO),
@@ -3341,10 +3370,23 @@ async function ingest(env, video, caption, source) {
   const agent = await runCaptionAgent(env, base, caption, parsed)
   const record = {
     ...base,
-    description: agent.description,
-    tags: agent.tags,
-    captionAgent: agent.captionMeta,
-    hashtagAgent: agent.hashtagMeta,
+    // Line 2 of the sheet IS the description and line 4 IS the tags. The agent still runs — it
+    // is what fills those fields for a one-line caption, and its hashtags are welcome when the
+    // owner stopped at three lines — but it does not talk over anything they typed.
+    description: parsed.structured && parsed.ownerDescription ? parsed.ownerDescription : agent.description,
+    tags: parsed.structured && parsed.ownerTags.length ? parsed.tags : agent.tags,
+    captionAgent: parsed.structured && parsed.ownerDescription
+      ? { source: 'owner', generated: '', at: Date.now(), reason: 'typed in the caption' }
+      : agent.captionMeta,
+    hashtagAgent: parsed.structured && parsed.ownerTags.length
+      ? { source: 'owner', generated: parsed.ownerTags, at: Date.now() }
+      : agent.hashtagMeta,
+  }
+  // A category line that named nothing in CATEGORIES is the one paste mistake that cannot be
+  // fixed downstream without the owner knowing: the clip would otherwise sit in whatever the
+  // least-filled-category rule chose, and look deliberate. Say it on the reply.
+  if (parsed.categoryUnmatched) {
+    record.captionAgent = { ...(record.captionAgent || {}), sheetNote: `line 3 "${parsed.categoryUnmatched}" is not a category` }
   }
   if (record.tooLarge) {
     // An unpostable copy is a note, not content: keep it out of the index so
@@ -3365,7 +3407,8 @@ async function ingest(env, video, caption, source) {
       // file is a SUGGESTION on the card, never a silent publish; hashtags in it count as
       // the owner's tags, so the tags question is skipped when they sent some.
       needsCaption: !String(caption || '').trim(),
-      needsTags: !parsed.hasUserHashtags,
+      // A tags line on the sheet answers the tags question before it is ever asked.
+      needsTags: !(parsed.hasUserHashtags || (parsed.structured && parsed.ownerTags.length)),
       updatedAt: Date.now(),
     }
     await writeDraftRecord(env, draft)
@@ -3373,6 +3416,23 @@ async function ingest(env, video, caption, source) {
   }
   await publishVideoRecord(env, record)
   return { duplicate: false, record }
+}
+
+/** What the last ad save looked like when it reached this Worker (null = never saved). */
+async function readAdsReceipt(env) {
+  try {
+    const raw = await env.VIDEOS.get('cfg:ads:receipt')
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return null
+    return {
+      at: Number(parsed.at) || null,
+      chars: parsed.chars && typeof parsed.chars === 'object' ? parsed.chars : {},
+      keys: Array.isArray(parsed.keys) ? parsed.keys : [],
+    }
+  } catch {
+    return null
+  }
 }
 
 /** The publish half, shared by the instant path and by a confirmed draft. */
@@ -3391,26 +3451,90 @@ async function writeDraftRecord(env, draft) {
   return draft
 }
 
+/**
+ * A category line is the owner naming where the clip goes, so the match is forgiving about
+ * formatting and strict about meaning: case, a leading `#`, `_`/`-`, a trailing full stop,
+ * doubled spaces and one plural ('big tit' → 'Big Tits') are all accepted. A word that is not
+ * in CATEGORIES returns '' — it is never mapped to something nearby. Guessing a category from
+ * prose is how a clip ends up in 'Threesome' because the description happened to mention it.
+ */
+function matchCategory(value) {
+  const key = String(value || '')
+    .trim()
+    .replace(/^#+/, '')
+    .replace(/\.\s*$/, '')
+    .replace(/[_\-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+  if (!key) return ''
+  const exact = CATEGORIES.find((c) => c.toLowerCase() === key)
+  if (exact) return exact
+  return CATEGORIES.find((c) => c.toLowerCase().replace(/s$/, '') === key.replace(/s$/, '')) || ''
+}
+
+/** The tags line: comma-separated (semicolons and `#` tolerated), optional, deduplicated. */
+function parseOwnerTags(value) {
+  return uniqueHashtags(String(value || '')
+    .split(/[,;]+/)
+    .map((tag) => tag.trim().replace(/^#+/, '').replace(/\s+/g, ' '))
+    .filter((tag) => tag && tag.length <= 32)
+    .map((tag) => titleCase(tag)))
+}
+
 function parseCaption(caption, fileName) {
   const raw = stripCaptionLinks(caption).trim()
   const file = stripCaptionLinks(fileName).trim()
   // Keep the first line as the video title. Remaining lines, hashtags and
   // other owner text are available as model context but are not published as
-  // the description/tags; the AI writes those fields on every Telegram upload.
+  // the description/tags; the AI writes those fields on every Telegram upload —
+  // UNLESS the owner sent the sheet below, in which case their words ARE the fields.
   const hashtags = [...`${raw}\n${file}`.matchAll(/#([A-Za-z0-9_]+)/g)]
     .map((m) => m[1].replace(/_/g, ' '))
   const lines = raw.split('\n').map((l) => l.replace(/#([A-Za-z0-9_]+)/g, '').trim()).filter(Boolean)
-  const firstLine = lines[0] || ''
-  const ownerDescription = lines.slice(1).join(' ').trim().slice(0, 600)
+  let firstLine = lines[0] || ''
+  let ownerDescription = lines.slice(1).join(' ').trim().slice(0, 600)
   let category = DEFAULT_CATEGORY
   let categoryExplicit = false
   for (const tag of hashtags) {
     const match = CATEGORIES.find((c) => c.toLowerCase() === tag.toLowerCase())
     if (match) { category = match; categoryExplicit = true; break }
   }
+
+  /**
+   * The upload sheet. When several lines are pasted, the POSITION of each line is the field it
+   * fills:
+   *
+   *   1  caption      → the title. A trailing full stop is the delimiter used to end the
+   *                     headline, so it is removed rather than published inside the title.
+   *   2  description  → published verbatim. The caption agent does not overwrite it.
+   *   3  category     → must name one of CATEGORIES. Nothing is guessed from prose.
+   *   4  tags         → comma-separated, OPTIONAL. Without it, the agent supplies hashtags.
+   *   5+             → joined onto the description, never dropped.
+   *
+   * It is recognised only when line 3 really is a category, so an ordinary one-line caption —
+   * or someone's wrapped prose — keeps behaving exactly as it always has.
+   */
+  const sheet = raw.split('\n').map((l) => l.trim()).filter(Boolean)
+  const sheetCategory = sheet.length >= 3 ? matchCategory(sheet[2]) : ''
+  const structured = Boolean(sheetCategory)
+  const categoryUnmatched = sheet.length >= 3 && !sheetCategory ? sheet[2] : ''
+  if (structured) {
+    // A hashtag typed on the caption/description lines still means a tag, never part of the
+    // sentence: `My clip #POV` titles the clip "My clip", exactly as it always has.
+    const words = (line) => line.replace(/#([A-Za-z0-9_]+)/g, '').replace(/\s+/g, ' ').trim()
+    firstLine = words(sheet[0]).replace(/\.\s*$/, '').trim()
+    ownerDescription = [words(sheet[1]), ...sheet.slice(4).map(words)].filter(Boolean).join(' ').trim().slice(0, 600)
+    category = sheetCategory
+    categoryExplicit = true
+  }
+  const ownerTags = structured ? parseOwnerTags(sheet[3] || '') : []
   const userHashtags = [...new Set(hashtags.map((t) => titleCase(t))
     .filter((t) => t.toLowerCase() !== category.toLowerCase()))]
-  const tags = [...userHashtags]
+  const tags = structured && ownerTags.length
+    // The owner named the tags, so those are the tags: the category is still first (the browse
+    // rows key on it) and 'Telegram' still marks the source, but nothing else is appended.
+    ? uniqueHashtags([category, ...ownerTags, 'Telegram'])
+    : [...userHashtags]
   if (!tags.some((t) => t.toLowerCase() === category.toLowerCase())) tags.unshift(category)
   const fromFile = file
     .replace(/#([A-Za-z0-9_]+)/g, '')
@@ -3425,6 +3549,11 @@ function parseCaption(caption, fileName) {
     tags: [...new Set([...tags, 'Telegram'])],
     userHashtags,
     hasUserHashtags: hashtags.length > 0,
+    // What came off the sheet, so the caller lets the owner outrank the caption agent instead
+    // of having every field rewritten by the model, and can warn about a bad category line.
+    structured,
+    ownerTags,
+    categoryUnmatched,
   }
 }
 
@@ -3789,6 +3918,17 @@ function captionSummary(record) {
   const lines = []
   const captionAgent = record?.captionAgent
   const hashtagAgent = record?.hashtagAgent
+  if (captionAgent?.sheetNote) {
+    lines.push(`⚠️ ${captionAgent.sheetNote}, so it went to ${record.category}. Rename the category in the dashboard, or re-send with one of: ${CATEGORIES.slice(0, 8).join(', ')}…`)
+  }
+  if (captionAgent?.source === 'owner' || hashtagAgent?.source === 'owner') {
+    // Which fields came off the sheet — so a paste that landed one line short shows up on the
+    // phone at publish time instead of quietly living on the video page.
+    const from = []
+    if (captionAgent?.source === 'owner') from.push('description')
+    if (hashtagAgent?.source === 'owner') from.push(`${(hashtagAgent.generated || []).length} tags`)
+    lines.push(`📝 Kept your ${from.join(' + ')}`)
+  }
   if (captionAgent?.source === 'ai' && (captionAgent.generated || record.description)) {
     lines.push(`📝 AI caption: ${truncate(captionAgent.generated || record.description, 180)}`)
   }
@@ -5865,13 +6005,22 @@ function applyCaptionReply(draft, text) {
   if (parsed.title && parsed.title !== 'Telegram video') draft.title = parsed.title.slice(0, 180)
   if (parsed.ownerDescription) draft.description = stripCaptionLinks(parsed.ownerDescription).slice(0, 1200)
   if (parsed.categoryExplicit) draft.category = parsed.category
-  if (parsed.userHashtags.length) draft.tags = parsed.tags
-  draft.captionAgent = { ...(draft.captionAgent || {}), source: 'manual', at: Date.now() }
-  if (parsed.userHashtags.length) {
-    draft.hashtagAgent = { ...(draft.hashtagAgent || {}), source: 'manual', at: Date.now() }
+  if (parsed.userHashtags.length || parsed.ownerTags.length) draft.tags = parsed.tags
+  draft.captionAgent = {
+    ...(draft.captionAgent || {}),
+    source: parsed.structured ? 'owner' : 'manual',
+    at: Date.now(),
+  }
+  if (parsed.userHashtags.length || parsed.ownerTags.length) {
+    draft.hashtagAgent = {
+      ...(draft.hashtagAgent || {}),
+      source: parsed.ownerTags.length ? 'owner' : 'manual',
+      generated: parsed.ownerTags.length ? parsed.ownerTags : (draft.hashtagAgent?.generated || []),
+      at: Date.now(),
+    }
   }
   draft.needsCaption = false
-  draft.needsTags = draft.needsTags && !parsed.userHashtags.length
+  draft.needsTags = draft.needsTags && !(parsed.userHashtags.length || parsed.ownerTags.length)
   draft.updatedAt = Date.now()
   return draft
 }

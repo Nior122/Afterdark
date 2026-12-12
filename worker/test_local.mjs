@@ -787,6 +787,156 @@ async function main() {
   }
 
   // ---------------------------------------------------------------------------
+  // The upload sheet. The owner pastes one caption per upload and the POSITION of
+  // each line is the field it fills: caption, description, category, tags. Tags are
+  // optional, and a category line that names nothing in CATEGORIES is never guessed
+  // at — it is reported instead, because a silent fallback looks like a choice.
+  // ---------------------------------------------------------------------------
+  console.log('— the upload sheet: caption, description, category, tags')
+  {
+    // Review is the deployed default: an upload becomes a DRAFT and ✅ publishes it. The sheet
+    // has to survive that hop too, or a pasted description is still lost on the way to the card.
+    const denv = { BOT_TOKEN: TOKEN, UPLOAD_REVIEW: 'on', WEBHOOK_SECRET: SECRET, FEED_MEMO_MS: '0', VIDEOS: new MockKV() }
+    await denv.VIDEOS.put('cfg:owner', await env.VIDEOS.get('cfg:owner'))
+    sentMessages = []
+    await webhook(denv, msg(111, {
+      caption: ['Waiting for a tap.', 'Second line stays as written.', 'Brunette', 'a, b'].join('\n'),
+      video: {
+        file_id: 'vid-shelD', file_unique_id: 'shelD', file_name: 'clip.mp4',
+        duration: 63, width: 720, height: 1280, file_size: 4 * 1048576,
+        thumbnail: { file_id: 'thumb-shelD' },
+      },
+    }))
+    const draftKey = [...denv.VIDEOS.map.keys()].find((k) => k.startsWith('draft:'))
+    const shel = draftKey ? JSON.parse(await denv.VIDEOS.get(draftKey)) : null
+    check('the sheet reaches the draft card: description, category, tags and title as written',
+      shel && shel.description === 'Second line stays as written.' && shel.category === 'Brunette' &&
+        shel.tags.includes('A') && shel.title === 'Waiting for a tap',
+      JSON.stringify({ t: shel?.title, d: shel?.description, c: shel?.category, tg: shel?.tags }))
+    check('and the card stops asking for what the sheet already supplied',
+      shel && shel.needsTags === false && shel.needsCaption === false,
+      JSON.stringify({ nt: shel?.needsTags, nc: shel?.needsCaption }))
+    check('it is still a WAITING draft, not a publish on its own',
+      (await feedOf(denv)).length === 0, JSON.stringify((await feedOf(denv)).length))
+  }
+
+
+  {
+    const sheetMsg = (uniq, caption) => msg(111, {
+      caption,
+      video: {
+        file_id: `vid-${uniq}`, file_unique_id: uniq, file_name: 'clip.mp4',
+        duration: 61, width: 720, height: 1280, file_size: 4 * 1048576,
+        thumbnail: { file_id: `thumb-${uniq}` },
+      },
+    })
+    const publish = async (uniq, caption) => {
+      const cenv = { ...env, SITE_URL: 'https://amateurbae.com', VIDEOS: new MockKV() }
+      await cenv.VIDEOS.put('cfg:owner', await env.VIDEOS.get('cfg:owner'))
+      sentMessages = []
+      await webhook(cenv, sheetMsg(uniq, caption))
+      const clip = (await feedOf(cenv))[0] || {}
+      return { clip, reply: lastText() }
+    }
+
+    const four = await publish('sheet4', [
+      'She keeps the lights off.',
+      'Filmed at home in Lagos, no crew and no script.',
+      'Big Tits',
+      'nylon, secretary, lagos, nylon',
+    ].join('\n'))
+    check('line 1 is the title, and its closing full stop is a delimiter, not text',
+      four.clip.title === 'She keeps the lights off', JSON.stringify(four.clip.title))
+    check('line 2 is published as the description, verbatim, not rewritten by the agent',
+      four.clip.description === 'Filmed at home in Lagos, no crew and no script.',
+      JSON.stringify(four.clip.description))
+    check('line 3 is the category', four.clip.category === 'Big Tits', JSON.stringify(four.clip.category))
+    check('line 4 becomes the tags — comma-separated, title-cased, de-duplicated',
+      JSON.stringify(four.clip.tags) === JSON.stringify(['Big Tits', 'Nylon', 'Secretary', 'Lagos', 'Telegram']),
+      JSON.stringify(four.clip.tags))
+    check('and the reply says which fields were kept from the sheet',
+      /Kept your description \+ 3 tags/.test(four.reply), four.reply.replace(/\n/g, ' | ').slice(-120))
+
+    const three = await publish('sheet3', [
+      'Two of them, one camera.',
+      'Nothing was planned, the door was unlocked.',
+      'Threesome',
+    ].join('\n'))
+    check('three lines work: tags are optional',
+      three.clip.category === 'Threesome' && three.clip.title === 'Two of them, one camera' &&
+        three.clip.description === 'Nothing was planned, the door was unlocked.',
+      JSON.stringify({ c: three.clip.category, t: three.clip.title }))
+    check('without a tags line the agent still supplies hashtags, and the category leads them',
+      three.clip.tags[0] === 'Threesome' && !three.clip.tags.includes('Unlocked'),
+      JSON.stringify(three.clip.tags))
+
+    const tidy = await publish('sheetTidy', ['A title with no stop at the end', 'Description here.', '#big-tits.'].join('\n'))
+    check('a category line forgives #, a trailing dot, hyphens and case',
+      tidy.clip.category === 'Big Tits' && tidy.clip.title === 'A title with no stop at the end',
+      JSON.stringify(tidy.clip.category))
+    const plural = await publish('sheetPlural', ['X one.\nDesc.\nbig tit'])
+    check('singular matches plural: "big tit" is Big Tits, and nothing is invented',
+      plural.clip.category === 'Big Tits', JSON.stringify(plural.clip.category))
+
+    const mixed = await publish('sheetMix', [
+      'She filmed it herself #POV',
+      'Phone, one take, no lights. #POV',
+      'POV',
+      'amateur, one take',
+    ].join('\n'))
+    check('a hashtag on the caption line stays a tag — it never prints inside the title or description',
+      mixed.clip.title === 'She filmed it herself' && !mixed.clip.description.includes('#'),
+      JSON.stringify({ t: mixed.clip.title, d: mixed.clip.description }))
+    check('and it does not duplicate the category the sheet already named',
+      mixed.clip.tags.filter((t) => t === 'POV').length === 1, JSON.stringify(mixed.clip.tags))
+
+    const bad = await publish('sheetBad', [
+      'Wrong field on purpose.', 'Description stays.', 'Gangbang Extra', 'a, b',
+    ].join('\n'))
+    check('a line 3 that is NOT a category is never mapped to something nearby',
+      !['Gangbang Extra', 'Gangbang', 'Extra'].includes(bad.clip.category) &&
+        ['POV', 'Amateur', 'MILF', 'Homemade'].includes(bad.clip.category),
+      JSON.stringify(bad.clip.category))
+    check('an unmatched line 3 still counts as a video with NO category, so it joins the spread',
+      bad.clip.tags.every((t) => t !== 'Gangbang Extra') && /not a category/.test(bad.reply),
+      JSON.stringify(bad.clip.tags))
+    check('and the reply says so, naming the word it could not place',
+      /is not a category/.test(bad.reply) && /Gangbang Extra/.test(bad.reply),
+      bad.reply.replace(/\n/g, ' | ').slice(-150))
+    // Strict recognition, on purpose: a caption whose third line is not a category is an
+    // ordinary multi-line caption, and the long-standing behaviour (the agent writes the
+    // description) must survive intact. The warning above is what makes the typo visible.
+    check('an unrecognised sheet keeps the old behaviour whole — title untouched, agent writing',
+      bad.clip.title === 'Wrong field on purpose.' && !bad.clip.description.includes('Gangbang Extra'),
+      JSON.stringify({ t: bad.clip.title, d: (bad.clip.description || '').slice(0, 50) }))
+    check('and the tags line is not half-applied either',
+      !bad.clip.tags.includes('A') && !bad.clip.tags.includes('B'), JSON.stringify(bad.clip.tags))
+
+    const one = await publish('sheetOne', 'Just a headline with a stop.')
+    check('a single line keeps its full stop — the delimiter rule belongs to the sheet only',
+      one.clip.title === 'Just a headline with a stop.', JSON.stringify(one.clip.title))
+
+    const five = await publish('sheetFive', [
+      'Five lines pasted.', 'Second line description.', 'POV', 'one, two',
+      'And a fifth line nobody asked about.',
+    ].join('\n'))
+    check('a fifth line is joined onto the description rather than dropped or read as a tag',
+      five.clip.description.includes('Second line description.') &&
+        five.clip.description.includes('fifth line') && five.clip.tags.includes('One'),
+      JSON.stringify({ d: five.clip.description, t: five.clip.tags }))
+
+    const long = await publish('sheetLong', ['Too long.\nDesc.\nAmateur\n' + 'x'.repeat(40) + ', keep me'])
+    check('an over-long tag is dropped and its neighbours survive',
+      long.clip.tags.includes('Keep Me') && !long.clip.tags.some((t) => t.length > 32),
+      JSON.stringify(long.clip.tags))
+
+    const hash = await publish('sheetHash', 'Old style clip #POV #big_ass\nstill works #MILF')
+    check('the hashtag format still behaves as it always did (no sheet recognised)',
+      hash.clip.title.includes('Old style clip') && hash.clip.tags.length >= 2,
+      JSON.stringify({ t: hash.clip.title, tags: hash.clip.tags }))
+  }
+
+  // ---------------------------------------------------------------------------
   // /ads honesty. This is the report that went wrong: a slot holding four newlines
   // counted as "code saved", so the bot said the ads were live while the page had
   // nothing in it. A slot is only "will serve" if what it holds can actually run.
@@ -832,6 +982,9 @@ async function main() {
   // the signature of a request being intercepted before this Worker sees it. The
   // dashboard now sends the patch base64-encoded and the stored value is verbatim.
   // ---------------------------------------------------------------------------
+  // The ad transport, in one place: what a paste does on its way to KV and what the Worker is
+  // willing to admit about it afterwards. `adsUpdatedAt` and the receipt are the second half — the
+  // first symptom was a dashboard full of code and a site with none, and no number to show it.
   console.log('— an ad tag with <script> in it survives the trip to KV')
   {
     const aenv = { ...env, SITE_URL: 'https://amateurbae.com', ADMIN_TOKEN: 'admin-secret', VIDEOS: new MockKV() }
@@ -874,6 +1027,28 @@ async function main() {
       bothBody.ads.sidebar.includes('encoded.example') && !bothBody.ads.sidebar.includes('ignored.example'),
       bothBody.ads?.sidebar)
 
+    // The receipt. This is what turns "my dashboard looks full and the site is empty" from an
+    // argument into a number: the Worker says how many characters each slot had when the save
+    // arrived, on the same public route the site polls.
+    const receipted = await (await call(aenv, 'https://worker.test/api/settings')).json()
+    check('the public settings answer when the last ad save arrived',
+      Number(receipted.adsUpdatedAt) > 0, JSON.stringify(receipted.adsUpdatedAt))
+    check('and which slots it carried, with the character count on arrival',
+      receipted.adsReceipt &&
+        receipted.adsReceipt.chars.sidebar === '<script src="https://encoded.example/b.js"></script>'.length &&
+        !('footer' in receipted.adsReceipt.chars) && !('header' in receipted.adsReceipt.chars),
+      JSON.stringify(receipted.adsReceipt && receipted.adsReceipt.chars))
+    check('slots the request never mentioned are not reported as empty arrivals',
+      receipted.adsReceipt.keys.join(',').includes('sidebar') && !receipted.adsReceipt.keys.includes('preview'),
+      JSON.stringify(receipted.adsReceipt && receipted.adsReceipt.keys))
+    await post({ ads_b64: b64({ header: '   ' }) })
+    const blanked = await (await call(aenv, 'https://worker.test/api/settings')).json()
+    check('a save of blank code is recorded as blank (that is what "\\n\\n" looked like forever)',
+      blanked.adsReceipt.chars.header === 3 && !String(blanked.ads.header).trim(),
+      JSON.stringify({ chars: blanked.adsReceipt.chars.header, value: blanked.ads.header }))
+    check('the receipt never claims a save that was rejected',
+      blanked.adsUpdatedAt === Number((await (await call(aenv, 'https://worker.test/api/settings')).json()).adsUpdatedAt),
+      'stamp moved only for the accepted POST')
     const junk = await post({ ads_b64: 'not base64 at all !!!' })
     const junkBody = await junk.json()
     const beforeJunk = (await (await call(aenv, 'https://worker.test/api/settings')).json()).ads.native
