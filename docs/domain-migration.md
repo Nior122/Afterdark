@@ -275,6 +275,13 @@ Search Console does not "move" a site. A hostname is the unit of verification, s
    DNS-verified (you do not own `pages.dev`), but a URL-prefix property accepts the
    meta tag this repo already emits — set `VITE_GOOGLE_SITE_VERIFICATION` to the
    token, deploy, and verify `https://rawclips.pages.dev/`. Then submit the move.
+   **Bing is the one place a move needs a hand.** Its token is bound to a hostname and it
+   lives as a literal line in `index.html` (not a build variable), so for a genuinely new
+   registered domain: <https://www.bing.com/webmasters> → **Add a domain** → copy the new
+   `msvalidate.01` content over the old one in `index.html` → deploy. One line, and every
+   built page carries it; `npm run verify` fails the build if a document ends up with zero
+   or two. If the new host is a subdomain of a domain you verified as a *domain property*,
+   nothing to do.
    If that feels like more trouble than it is worth, skip it: the `301`s and the new
    sitemap are the load-bearing signals, and the tool only speeds up what they
    already tell Google. Keep the old property either way, so you can watch the

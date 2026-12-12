@@ -187,7 +187,9 @@ rebuild target configured on the Worker (`GITHUB_TOKEN`/`GITHUB_REPO` for GitHub
 publish/unpublish/repair dispatches one debounced rebuild; a nightly workflow covers the GitHub
 copy on quiet days, and on Cloudflare Pages a fresh video is indexable within the minute
 regardless (the middleware builds its head from the live feed). `VITE_GOOGLE_SITE_VERIFICATION`
-adds the Search Console meta tag to every page.
+adds the Search Console meta tag to every page; the Bing Webmaster Tools token (`msvalidate.01`)
+is instead a literal line in `index.html`, which every built page inherits — a token kept in a
+dashboard variable is simply absent from any deploy where nobody set it.
 Full guide: [docs/google-search-console.md](docs/google-search-console.md).
 
 ## Telegram bot publishing (optional)
