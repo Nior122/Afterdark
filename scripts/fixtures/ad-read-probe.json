@@ -1,0 +1,6 @@
+{
+  "_why": "Known-answer probe for the READ path. The ad diagnosis hinged on a public JSON route answering `\"header\":\"\\n\\n\"` while the owner's own screen showed complete tags. This file says, in one fetch, whether tag-shaped text survives the reader being used: if `expected` is present in the response, the reader is faithful; if it comes back as only whitespace, the reader stripped it and the 'nothing is stored' conclusion was the reader's, not the Worker's.",
+  "header": "<script async=\"async\" data-cfasync=\"false\" src=\"https://brijmohan.org/21/0ba2cdb060cffb7a1f74612d97329866\"></script>\n\n<script src=\"https://ahuramazda.org/1/3976f83b47fece13ff745953ff97a28e\"></script>",
+  "footer": "<div id=\"container-0ba2cdb060cffb7a1f74612d97329866\"></div>",
+  "expected": 2
+}
