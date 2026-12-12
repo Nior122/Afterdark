@@ -2228,6 +2228,168 @@ console.log('— the popunder cadence is a switch, stored and refused on both si
     rank(stamped) >= rank('2026-12-11.6'), stamped)
 }
 
+// ---------------------------------------------------------------------------
+// Nothing ad-shaped is baked in. Asked directly: "are all ads served from the ones I
+// pasted in the admin panel, with no hard-coded advert?" The answer here is structural —
+// every byte of ad markup reaches the page at runtime from one KV key (`cfg:ads`) through
+// exactly two `innerHTML` writes in AdSlot.tsx — but a structure is a promise until a build
+// keeps it. So this scans the SHIPPED output, because that is what a browser runs. The two
+// ways a hard-coded advert can exist are: an off-site <script>/<iframe> in a served HTML
+// file, or a monetisation host living inside the bundle. Both are fatal, not warnings.
+// ---------------------------------------------------------------------------
+console.log('— no advert ships that the owner did not paste')
+{
+  const htmlFiles = []
+  const walk = async (dir) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) await walk(full)
+      else if (entry.name.endsWith('.html')) htmlFiles.push(full)
+    }
+  }
+  await walk(dist)
+  check('every built HTML page was reachable for this scan', htmlFiles.length >= 3, `${htmlFiles.length} files`)
+
+  // 1. Off-site executable references. `./assets/index-*.js`, `/favicon.svg` and the site's
+  //    own canonical origin are the only acceptable forms — an ad tag in a served page would
+  //    run before React mounts and before the owner's OFF switch could say otherwise.
+  const origin = String(siteUrl || '').replace(/\/+$/, '')
+  const offsite = []
+  for (const file of htmlFiles) {
+    const body = await readFile(file, 'utf8')
+    const name = file.slice(dist.length + 1)
+    for (const match of body.matchAll(/<(script|iframe)\b[^>]*?\bsrc="([^"]*)"/gi)) {
+      const url = match[2]
+      if (!/^https?:\/\//i.test(url)) continue
+      const ours = url === origin || url.startsWith(`${origin}/`)
+      if (!ours) offsite.push(`${name}: <${match[1].toLowerCase()} src="${url}">`)
+    }
+  }
+  check('no built page loads a script or frame from another origin',
+    offsite.length === 0, offsite.slice(0, 3).join(' · ') || `${htmlFiles.length} pages clean`)
+
+  // 2. The tripwire: a network's domain anywhere in what ships. Deliberately domains rather
+  //    than words ("popunder" is a slot name in this app, not an ad), and deliberately not a
+  //    claim to know every network — an unlisted one still fails rule 1 the moment it is put
+  //    in a page, and rule 3 the moment it is reached through app code.
+  const AD_HOSTS = /\b(?:adsterra\.com|monetag\.com|adocean\.pl|popads\.net|propellerads\.com|propellerclick\.com|popmyads\.com|adnow\.com|adcash\.com|exoclick\.com|exosrv\.com|exdynsrv\.com|revenuehits\.com|revenuecpm\.com|ad-maven\.com|zenyput\.com|zenoads\.com|hilltopads?(?:\.net|\.com)?|adbernar\.com|juicyads\.com|trafficjunky\.net|clickadu\.com|evadav\.com|adxpansion\.com|adskeeper\.(?:co|com)|cpmstar\.com|cpmbeam|popunder(?:ads|land)\.com|doubleclick\.net|googlesyndication\.com|googletagservices\.com|googleadservices\.com|adservice\.google|amazon-adsystem\.com|adnxs\.com|casalemedia\.com|pubmatic\.com|openx\.net|rubiconproject\.com|indexww\.com|mediavine\.com|adthrive\.com|adpushup\.com|playwire\.com|taboola\.com|outbrain\.com|adform\.net|criteo\.com|advertising\.com|admixer\.net|gumgum\.com|sharethrough\.com|adstxt[a-z]*)/i
+  const scanned = []
+  for (const dir of ['assets']) scanned.push(...(await readdir(join(dist, dir))).map((f) => join(dist, dir, f)))
+  for (const file of htmlFiles) scanned.push(file)
+  const shipped = []
+  for (const file of scanned) {
+    const body = await readFile(file, 'utf8').catch(() => '')
+    const hit = body.match(AD_HOSTS)
+    if (hit) shipped.push(`${file.slice(dist.length + 1)}: ${hit[0]}`)
+  }
+  check('no ad network host appears anywhere in the built site',
+    shipped.length === 0, shipped.slice(0, 3).join(' · '))
+
+  const sourceFiles = ['src/components/AdSlot.tsx', 'src/lib/settings.tsx', 'src/App.tsx',
+    'src/pages/WatchPage.tsx', 'src/pages/DirectVideoPage.tsx', 'index.html', 'functions/_middleware.ts',
+    'scripts/seo.mjs', 'scripts/prerender.mjs', 'worker/worker.js']
+  const inSource = []
+  for (const file of sourceFiles) {
+    const body = await readFile(join(root, file), 'utf8').catch(() => '')
+    if (AD_HOSTS.test(body)) inSource.push(file)
+  }
+  check('and none is hard-coded in the app, the middleware, the prerenderer or the bot',
+    inSource.length === 0, inSource.join(' · '))
+
+  // 3. The one ingestion path, pinned in code. If a third file could write markup into the
+  //    DOM, rules 1 and 2 would only cover what existed today.
+  const appFiles = []
+  const walkSrc = async (dir) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) await walkSrc(full)
+      else if (/\.tsx?$/.test(entry.name)) appFiles.push(full)
+    }
+  }
+  await walkSrc(join(root, 'src'))
+  const innerHtmlWriters = []
+  for (const file of appFiles) {
+    const body = await readFile(file, 'utf8')
+    if (/\.innerHTML\s*=/.test(body) || body.includes('dangerouslySetInnerHTML')) {
+      innerHtmlWriters.push(file.slice(root.length + 1))
+    }
+  }
+  check('AdSlot.tsx is the only file that can turn a string into live markup',
+    innerHtmlWriters.length === 1 && innerHtmlWriters[0].endsWith('AdSlot.tsx'),
+    innerHtmlWriters.join(' · ') || 'none found')
+
+  const workerSource = await readFile(join(root, 'worker/worker.js'), 'utf8')
+  const empty = /function emptyAds\(\)[\s\S]*?\n}/.exec(workerSource)?.[0] || ''
+  check('and it starts empty on both sides — a Worker with nothing pasted serves nothing',
+    empty.includes("ads[slot] = ''") && !/http/.test(empty), empty.replace(/\s+/g, ' ').slice(0, 120))
+  const adKeyReads = (workerSource.match(/VIDEOS\.get\('cfg:ads'\)/g) || []).length
+  check('one KV key is the only source of ad code, and one function writes it',
+    adKeyReads === 1 && /async function writeAds/.test(workerSource) &&
+      (workerSource.match(/VIDEOS\.put\('cfg:ads'/g) || []).length === 1,
+    JSON.stringify({ reads: adKeyReads }))
+
+  // 4. Where a hard-coded advert would actually appear: a third-party origin handed to a
+  //    visitor by app code (a banner image, an outbound link, an injected script). Catalogue
+  //    data (`src/data`) is excluded — those hosts ARE the clips — so this list is the app's
+  //    own reach, and it is short enough that every entry has to justify itself. Only string
+  //    literals count, so a URL in a comment cannot widen it.
+  const KNOWN_ORIGINS = {
+    't.me': 'Telegram links, the CTA button and the post embed',
+    'www.google.com': 'the age gate sends an under-18 visitor away, to a neutral page',
+    'api.microlink.io': 'metadata for a pasted link, fetched from the browser',
+    'noembed.com': 'oEmbed lookup in the Create dialog',
+    'player.vimeo.com': 'Vimeo embed provider',
+    'i.ytimg.com': 'YouTube poster',
+    'www.youtube-nocookie.com': 'YouTube privacy-enhanced embed',
+    'schema.org': 'JSON-LD vocabulary (never fetched)',
+    'www.w3.org': 'SVG namespace (never fetched)',
+    'example.com': 'placeholder text in the Create dialog',
+    'nior122.github.io': 'the build-origin fallback when VITE_SITE_URL is unset',
+    'asiaso.org': 'the owner\'s WhatsApp funnel link (src/components/WhatsAppCta.tsx) — ONE hardcoded constant, not panel-editable; move it into settings if it should be changeable without a rebuild',
+  }
+  const appCode = appFiles.filter((file) => !/[\\/]data[\\/]/.test(file.slice(root.length)))
+  const foundOrigins = new Map()
+  for (const file of appCode) {
+    const body = await readFile(file, 'utf8')
+    for (const match of body.matchAll(/['"`]https?:\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})/gi)) {
+      const host = match[1].toLowerCase()
+      if (!foundOrigins.has(host)) foundOrigins.set(host, [])
+      foundOrigins.get(host).push(file.slice(root.length + 1))
+    }
+  }
+  const unknownOrigins = [...foundOrigins.keys()].filter((host) => !KNOWN_ORIGINS[host])
+  check('every third-party origin app code can send a visitor to is named and justified',
+    unknownOrigins.length === 0,
+    unknownOrigins.map((host) => `${host} (${foundOrigins.get(host)[0]})`).join(' · ') ||
+      `${foundOrigins.size} origins, all on the list`)
+
+  // 5. The app has a "sponsored clip" seam (`isAd` on a video record, `ADVERTISERS` in the
+  //    seed, an "Includes paid promotion" card on the watch page). Nothing fills it today, and
+  //    it is checked against the BUILT bundle rather than the source because `isAd: true` is
+  //    also the *type* of that field — a source grep cannot tell the declaration from the data,
+  //    the minified bundle can: only real records survive as `isAd:!0`.
+  const seed = await readFile(join(root, 'src/data/seed.ts'), 'utf8')
+  const advertisers = /export const ADVERTISERS: Channel\[\] = (\[[^\]]*\])/.exec(seed)?.[1] || 'MISSING'
+  let builtJs = ''
+  for (const file of scanned) if (file.endsWith('.js')) builtJs += await readFile(file, 'utf8').catch(() => '')
+  check('no sponsored clip is baked into what ships',
+    advertisers.replace(/\s/g, '') === '[]' &&
+      !/isAd\s*:\s*(?:!0|true)/.test(builtJs) && !/adHeadline\s*:\s*["'`]/.test(builtJs),
+    `ADVERTISERS = ${advertisers.replace(/\s+/g, ' ').slice(0, 40)} · isAd in bundle: ` +
+      `${(builtJs.match(/isAd\s*:\s*(?:!0|true)/g) || []).length}`)
+
+  // Named, not asserted: the external hosts a browser will see referenced from this bundle.
+  // Rule 1 and rule 2 are the guarantees; this line is so that a NEW third-party host shows up
+  // in plain sight in the build log instead of arriving quietly in a visitor's page.
+  const hosts = new Set()
+  for (const file of scanned) {
+    const body = await readFile(file, 'utf8').catch(() => '')
+    for (const match of body.matchAll(/https?:\/\/([a-z0-9.-]+\.[a-z]{2,})/gi)) hosts.add(match[1].toLowerCase())
+  }
+  const foreign = [...hosts].filter((host) => host !== new URL(origin).hostname && !/^(www\.)?(schema\.org|w3\.org|react\.dev|reactrouter\.com|tailwindcss\.com|github\.com|bing\.com)$/.test(host))
+  console.log(`  · third-party hosts referenced by the build: ${foreign.slice(0, 8).join(', ')}${foreign.length > 8 ? ` +${foreign.length - 8} more` : ''} (video sources and embed providers — none of them ad code)`)
+}
+
 console.log('— the URL carries the title, and all three writers agree on it')
 {
   const site = await readFile(join(root, 'src/lib/site.ts'), 'utf8')
