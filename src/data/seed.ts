@@ -316,6 +316,11 @@ export const CATEGORIES = [
   'ASMR',
   'Toys',
   '4K Ultra HD',
+  // Added on the owner's request, and appended rather than interleaved: `CATEGORIES` order is
+  // the category bar's order, and the bot's automatic placement fills the list in order, so
+  // moving an existing name would silently reshuffle the browse rows.
+  'Masturbation',
+  'OnlyFans',
 ] as const
 
 /** Canonical link to a channel's own page, where its uploads are collected. */

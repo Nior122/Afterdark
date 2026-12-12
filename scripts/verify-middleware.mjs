@@ -42,7 +42,7 @@ const check = (name, condition, extra = '') => {
 }
 
 /** Make a context; `next` returns 200 unless `missing` says 404. */
-function context(path, { settings = null, accept = 'text/html', method = 'GET', missing = [], shell = true, slash308 = false, siteUrl = '', ua = '', host = '' } = {}) {
+function context(path, { settings = null, accept = 'text/html', method = 'GET', missing = [], shell = true, slash308 = false, siteUrl = '', ua = '', host = '', feedUrl = WORKER } = {}) {
   // `host` lets a scenario pretend the request arrived on some other hostname —
   // a branch preview, or the free `.pages.dev` name a project never loses.
   const url = `${host || SITE}${path}`
@@ -51,7 +51,7 @@ function context(path, { settings = null, accept = 'text/html', method = 'GET', 
   return {
     request: new Request(url, { method, headers }),
     env: {
-      VITE_TELEGRAM_FEED_URL: WORKER,
+      VITE_TELEGRAM_FEED_URL: feedUrl,
       VITE_SITE_URL: siteUrl,
       ASSETS: {
         fetch: async () =>
@@ -106,6 +106,43 @@ console.log('— public mode never redirects')
   check('the sitemap form of a category URL (/browse/<slug>/) answers 200', slashed.status === 200, `${slashed.status}`)
   const missingCategory = await run('/browse/never-built/', { settings })
   check('a category published after the build still reaches the app', missingCategory.status === 200, `${missingCategory.status}`)
+
+  // The above passed while the real case was broken. A category with fewer than two clips has
+  // NO prerendered file (`categoryPages(videos, { minVideos: 2 })`), and the category bar links
+  // it anyway — so the honest simulation is `next()` answering 404, which is what Pages does
+  // for /browse/masturbation/ on a build where that row is still empty.
+  const thin = await run('/browse/masturbation/', { settings, missing: ['/browse/masturbation/'] })
+  const thinHtml = await thin.text()
+  check('a category with no prerendered file is served from the app, not 404',
+    thin.status === 200 && thinHtml.includes('SHELL'), `${thin.status} ${thinHtml.slice(0, 40)}`)
+  check('the thin row is noindex, so the two-clip SEO rule still holds',
+    (thin.headers.get('x-robots-tag') || '').includes('noindex'), thin.headers.get('x-robots-tag'))
+  check('and it is not cacheable, because the next upload changes it',
+    (thin.headers.get('cache-control') || '').includes('no-store'), thin.headers.get('cache-control'))
+  const thinHead = await run('/browse/onlyfans/', { settings, missing: ['/browse/onlyfans/'], method: 'HEAD' })
+  check('HEAD on an unbuilt row answers 200 with no body',
+    thinHead.status === 200 && (await thinHead.text()) === '', `${thinHead.status}`)
+  const builtRow = await run('/browse/pov/', { settings })
+  const builtBody = await builtRow.text()
+  check('a built category page is untouched: Pages answers its own file',
+    builtRow.status === 200 && builtBody.includes('STATIC') && !builtRow.headers.get('x-robots-tag'),
+    `${builtRow.status} ${builtRow.headers.get('x-robots-tag')}`)
+  const noShell = await onRequest(context('/browse/masturbation/', { settings, missing: ['/browse/masturbation/'], shell: false }))
+  check('with no shell at all the 404 is honest', noShell.status === 404, `${noShell.status}`)
+
+  // No Worker configured at all: the settings read that used to gate this branch does not
+  // happen, so the row has to be served from the same fallback. A deployment can be in that
+  // state for a whole afternoon (missing build variable) and the category bar is still on screen.
+  const dark = await run('/browse/masturbation/', { settings, missing: ['/browse/masturbation/'], feedUrl: '' })
+  check('an unbuilt row answers even with no feed configured', dark.status === 200, `${dark.status}`)
+  check('and it is still the app, not a static stub', (await dark.text()).includes('SHELL'))
+  const darkOther = await run('/explore', { settings, missing: ['/explore'], feedUrl: '' })
+  check('a route that is not a category row is left alone', darkOther.status === 404, `${darkOther.status}`)
+
+  // A POST is not a page view. Rewriting one into HTML would answer a form submission
+  // with a document and hide the real 404 from whoever is testing the API.
+  const posted = await run('/browse/masturbation/', { settings, missing: ['/browse/masturbation/'], method: 'POST' })
+  check('only GET/HEAD take the fallback', posted.status === 404, `${posted.status}`)
 }
 
 // ---------------------------------------------------------------- direct ----

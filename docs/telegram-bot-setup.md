@@ -146,7 +146,7 @@ until you press ✅ Publish, and whatever the upload did not carry is asked for 
 ([the review flow](#review-before-anything-goes-live)). With the Worker variable
 `UPLOAD_REVIEW=off` this becomes instant publishing again, exactly as before.
 
-- **The caption is a sheet — the line you put it on is the field it fills:**
+- **The caption is a sheet — and a line is read by what it *says*, not by its number:**
 
   ```text
   She keeps the lights off.              ← 1. the caption (the title on the card)
@@ -155,26 +155,45 @@ until you press ✅ Publish, and whatever the upload did not carry is asked for 
   nylon, secretary, lagos                ← 4. tags — optional
   ```
 
-  Line 1 becomes the title with its closing full stop removed, because on a form a
-  stop marks the end of the field, not the sentence. Line 2 is **never rewritten** by
-  the caption agent while you wrote it yourself; a line 5 and beyond are joined onto it.
-  Line 3 only has to look like a category — `Big Tits`, `big tits`, `#big-tits.`,
-  `big tit` all land on **Big Tits**. Line 4 is plain commas (or `#`/spaces), each tag
+  The same sheet with the description left out works too, and so does one typed with a
+  blank line between every field — that is how most people type it on a phone:
+
+  ```text
+  Cute lady showing of her riding skill.
+
+  Mastur**.                              ← the category line, wherever it sits
+                                           (censoring is forgiven: this is Masturbation)
+  Homemade, only**fans                   ← the tags, comma-separated or one per line
+  ```
+
+  The title line becomes the title with its closing full stop removed, because on a form
+  a stop marks the end of the field, not the sentence. Your description lines are **never
+  rewritten** by the caption agent while you wrote them yourself, and a long paragraph is
+  kept — only the category line and the tag lines are taken out of it.
+
+  A category line only has to look like a category, on whichever line you typed it:
+  `Big Tits`, `big tits`, `#big-tits.`, `big tit`, `Mastur**`, `only**fans` all land on
+  a real category (censor characters are ignored, `Masturbating` and `Only Fans` are known
+  spellings). The tag line is plain commas (or `#`, or one tag per line), each tag
   title-cased, and the category is always put first so the video is filed where you said.
   **Three lines is a complete sheet**: no tags line means the agent still supplies
   hashtags, yours simply come first.
-- What makes a sheet a sheet is line 3 naming a **real** category. If it does not
-  ("Gangbang Extra"), nothing is mapped onto a nearby word — the reply says
-  `⚠️ line 3 "…" is not a category` and names the category the video fell back to, so
-  a typo is visible instead of quietly filing the clip in the wrong row.
+- What makes a sheet a sheet is a line naming a **real** category, on any line after the
+  first. If none does ("Gangbang Extra"), nothing is mapped onto a nearby word — the reply
+  says `⚠️ the line "…" is not a category` and names the category the video fell back to, so
+  a typo is visible instead of quietly filing the clip in the wrong row. A stem that opens
+  more than one category matches none of them: `Mastur**` is **Masturbation**, but `big`
+  could be Big Tits, Big Ass or Big Dick, so it is reported rather than guessed.
 - A one-line caption still works as it always did: line 1 = **title** (links are
   stripped from it; line 1 wins, hashtags never end up in the title even when its line
   has none), **later caption lines = the description**, **`#hashtags` = the tags**.
   Sent in one message; you are not asked for a title and then again for tags.
-- `#Hashtags` one matching a site category set the **category** (on the sheet, line 3 does the
-  same job without the `#`) — `#POV`, `#MILF`, `#Big_Ass`, `#4K_Ultra_HD`. Neither a category
+- `#Hashtags` one matching a site category set the **category** (any sheet line does the same
+  job without the `#`) — `#POV`, `#MILF`, `#Big_Ass`, `#Masturbation`, `#OnlyFans`. Neither a category
   hashtag nor a category line →
-  **automatic placement**: the video lands in whichever category currently
+  **automatic placement**: the video lands in whichever category currently (a category you add to the list starts empty, and an empty row is
+  still a working page: the build only pages categories holding two or more clips, and the
+  middleware answers the rest from the app so the chip never 404s)
   holds the fewest videos, so untagged posts spread themselves evenly over
   the browse rows instead of piling into one fallback. The reply tells you
   where it landed; `/category` (bot) or the dashboard moves it anytime.

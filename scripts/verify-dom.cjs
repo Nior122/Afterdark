@@ -246,6 +246,19 @@ async function run() {
   check('public mode: catalogue renders', /Latest videos|Popular categories/i.test(text), text.slice(0, 200))
   check('public mode: has internal links', dom.window.document.querySelectorAll('a').length > 0)
 
+    // The owner asked for two categories on the site. A category the bot can file a clip under
+    // but the site cannot browse is worse than neither: the clip exists and nobody can find it.
+    const chips = Array.from(dom.window.document.querySelectorAll('a[href*="/browse/"]'))
+      .map((a) => `${(a.textContent || '').trim()}|${a.getAttribute('href')}`)
+    const labels = chips.join(' ').replace(/\|[^ ]*/g, '')
+    check('the category bar offers the categories the owner asked for',
+      chips.some((c) => c.startsWith('Masturbation|')) && chips.some((c) => c.startsWith('OnlyFans|')),
+      labels.slice(0, 240))
+    check('and each one links to the browse row the build will page',
+      chips.includes('Masturbation|/browse/masturbation/')
+        && chips.includes('OnlyFans|/browse/onlyfans/'),
+      chips.filter((c) => /masturbation|onlyfans/.test(c)).join(' '))
+
   // More than eight older feed records must not hide newer seeded uploads.
   feedVideos = [
     ...Array.from({ length: 10 }, (_, i) => ({

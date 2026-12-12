@@ -45,6 +45,8 @@ export const CATEGORY_NAMES = [
   'ASMR',
   'Toys',
   '4K Ultra HD',
+  'Masturbation',
+  'OnlyFans',
 ]
 /** Stable fallback so repeated builds don't churn every <lastmod>. */
 export const LAUNCH_DATE = '2026-01-01'
