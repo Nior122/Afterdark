@@ -82,6 +82,8 @@ as much on page-only entries ("links added from the Create dialog are saved in t
 the same steps as the bot guide, but slower, with checkpoints and a
 troubleshooting table. Submitting to Google Search Console (verification,
 sitemap, automatic rebuilds): [docs/google-search-console.md](docs/google-search-console.md).
+Getting Bing/Yandex/Seznam to crawl the *minute* a clip is published (IndexNow, and the key file
+that decides whether it works at all): [docs/bing-indexnow.md](docs/bing-indexnow.md).
 Request limits on the free plan — what a visit actually costs and why the build
 ships `public/_routes.json`: [docs/cloudflare-setup-walkthrough.md](docs/cloudflare-setup-walkthrough.md#part-10--request-limits-what-costs-quota-and-what-is-free).
 Buying a domain and moving the site onto it — the Cloudflare Registrar rules, the
@@ -200,6 +202,19 @@ adds the Search Console meta tag to every page; the Bing Webmaster Tools token (
 is instead a literal line in `index.html`, which every built page inherits — a token kept in a
 dashboard variable is simply absent from any deploy where nobody set it.
 Full guide: [docs/google-search-console.md](docs/google-search-console.md).
+
+Bing and the other IndexNow engines (Yandex, Seznam, Naver) do not wait for the sitemap. Publishing
+or deleting a clip POSTs the changed URLs to `api.indexnow.org`, debounced into one request per
+burst, and the same dispatch runs on the admin routes — so a clip that went live at 21:04 is queued
+for crawling tonight instead of whenever a crawler next thinks to check. The whole mechanism rests on
+one public file: the build publishes the 32-hex-digit key at the host root (`dist/<key>.txt`, written
+by `prerender.mjs`, served as a static asset because `public/_routes.json` excludes `/*.txt`), and a
+missing or mismatched file means every submission is answered `403` with nothing wrong visible in the
+app. Hence `verify` pins the file's existence, its exact body, and that the Worker and the build agree
+on one key; `/health` ends with `indexnow ok|missing|mismatch|off`; and `/indexnow test <id>` in the bot
+quotes the engine's answer for one clip. The key is committed rather than secret on purpose — ownership
+is proved by publishing it, so it buys an attacker nothing but crawl-quota spend on your own host.
+Guide: [docs/bing-indexnow.md](docs/bing-indexnow.md).
 
 ## Telegram bot publishing (optional)
 
@@ -414,7 +429,8 @@ src/
   Root.tsx       one BrowserRouter: /v/<id>/ alias, /admin/, and the app's own route table
   pages/         one component per route (DirectVideoPage, AdminPage, NotFoundPage…)
 scripts/
-  prerender.mjs       static /watch/<id>/<slug>/ + /v/<id>/ pages, sitemap.xml, robots.txt, 404 shell
+  prerender.mjs       static /watch/<id>/<slug>/ + /v/<id>/ pages, sitemap.xml, robots.txt, 404 shell,
+                      and the IndexNow key file the engines read to accept submissions
                       written in the app’s own classes (STATIC in seo.mjs) — see “the pre-mount paint”
   verify.mjs          checks the built HTML against the indexing rules
   verify:dom          mounts the app in jsdom (needs `npm i --no-save jsdom`)
@@ -523,7 +539,7 @@ is dark and `<div id="root">` is empty. Check, in this order:
 | `npm run verify:render` | Server-render each video page and assert it contains no anchors/other videos |
 | `npm run verify:dom` | jsdom check of the mode gate, the video page and the dashboard sign-in |
 | `npm run verify:bundle` | runs the **built** bundle in jsdom: first visit, returning visitor, direct mode, unreachable/silent Worker, video page standalone in direct + its view POST + its mode-following hop when the site goes public, watch page never printing the Worker's own stream URL, dashboard (sign-in, a stalled Worker surfacing the timeout message instead of "Checking…", the signed-in videos table with views, and surviving an old Worker's settings shape), ad injection incl. per-slot switches and preview outlines. Build first with `VITE_TELEGRAM_FEED_URL=https://worker.test` — the scenarios impersonate that Worker |
-| `npm run verify:domain` | Ask a **live host** the same questions (one hostname across canonicals, `<loc>`, `robots.txt`, the dashboard, the home page's card image byte-for-byte, the `301` off `--old`, and the Worker's own `SITE_URL`/build stamp via `--worker`). Needs the internet, so it is never in CI: `node scripts/check-domain.mjs https://yourdomain.com --old https://old.host --worker https://bot.workers.dev` |
+| `npm run verify:domain` | Ask a **live host** the same questions (one hostname across canonicals, `<loc>`, `robots.txt`, the dashboard, the home page's card image byte-for-byte, the `301` off `--old`, the Worker's own `SITE_URL`/build stamp via `--worker`, and that the IndexNow key file answers `200` at the root with exactly the key — pass `--indexnow-key <key>` for a rotated one you have not committed). Needs the internet, so it is never in CI: `node scripts/check-domain.mjs https://yourdomain.com --old https://old.host --worker https://bot.workers.dev` |
 | `npm run og-cover` | Rasterise `scripts/og-cover.svg` into `public/og-cover.jpg` — the image a chat app shows for the home page. Fails rather than shipping a card that is not 1200×630 or is over the byte budget |
 | `npm run og-cover:svg` | Regenerate that SVG from the site's own Inter font (`pip install fonttools brotli`); the type is stored as outlines so no build host needs fonts |
 | `npm run verify:middleware` | drives `functions/_middleware.ts`: which URLs 302, which never do, new-video fallback, the dashboard served with a redirect-free `200` (even offline), and that a hung Worker is cut off instead of hanging the navigation |

@@ -81,6 +81,11 @@ meta-tag option, press **Verify** (it fetches a page and looks for the line abov
 Startpage filter adult-labelled pages far less aggressively than Google (§9), so this is
 usually the second traffic source, at none of the extra work now.
 
+Bing does not have to wait for your sitemap at all: it reads the shared **IndexNow** endpoint,
+which this site's bot already posts to on every publish, rename and delete. Nothing to do in
+the dashboard — but the whole mechanism depends on one file the build publishes at the host
+root, so read [bing-indexnow.md](bing-indexnow.md) before rotating a key or moving a domain.
+
 ## 3 · Submit the sitemap
 
 Once verified: **Sitemaps → Add a new sitemap → `sitemap.xml`**.

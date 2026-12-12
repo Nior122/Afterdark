@@ -304,6 +304,60 @@ console.log('— the pre-mount paint (the flash of raw HTML)')
     comments.find((c) => /<\/?(?:title|meta|link|head|body|style|script)\b/i.test(c))?.replace(/\s+/g, ' ').slice(0, 80))
 }
 
+// ---------------------------------------------------------------------------
+// IndexNow. A key file is the whole of search-engine ownership: if the build does not
+// publish it, every submission the Worker makes is answered 403 and NOTHING in the app
+// shows that. robots.txt and sitemap.xml are checked elsewhere and never mention the
+// key; nothing else guards it, so this is the guard. It also pins the two halves
+// together — the file the BUILD publishes must be the key the WORKER submits, or the
+// engine reads one value while being sent another.
+// ---------------------------------------------------------------------------
+console.log('— IndexNow key file')
+{
+  const workerSource = await readFile(join(root, 'worker', 'worker.js'), 'utf8')
+  const workerKey = workerSource.match(/INDEXNOW_KEY_DEFAULT = '([0-9a-f]{32})'/)?.[1] || ''
+  const key = (process.env.VITE_INDEXNOW_KEY || '').trim().toLowerCase() || workerKey
+  check('the Worker and the build agree on one 32-hex-digit key',
+    /^[0-9a-f]{32}$/.test(key) && workerKey === key,
+    JSON.stringify({ worker: workerKey.slice(0, 8), build: key.slice(0, 8) }))
+  const file = await read(`${key}.txt`).catch(() => null)
+  check('dist publishes the key at the SITE ROOT', file !== null, `dist/${key}.txt is missing — Bing answers 403`)
+  // Exact match, trimmed only: the API compares the file to the key it was sent, so a
+  // stray BOM, quote, or trailing newline the host keeps makes ownership unreadable.
+  check('its body is the key and nothing else',
+    file !== null && file.replace(/^/, '').trim() === key, JSON.stringify(String(file).slice(0, 40)))
+  // A file the router swallows is a file the engine never reaches: it must be served as
+  // a static asset, and must stay out of the sitemap (a key URL there is a leak of noise)
+  // and out of robots.txt.
+  const routes = JSON.parse(await read('_routes.json'))
+  check('the key file is excluded from the functions router',
+    (routes.exclude || []).some((pattern) => pattern === '/*.txt'), JSON.stringify(routes.exclude || []))
+  const robots = await read('robots.txt')
+  check('the key is not advertised anywhere a crawler collects URLs',
+    !sitemap.includes(key) && !robots.includes(key), 'the key appeared in sitemap.xml or robots.txt')
+  // A submitted URL the site does not serve is worse than no submission: it teaches the
+  // engine that this host emits dead ends. The Worker builds `/browse/<slug>/` itself — it
+  // cannot import this file — so run the SHIPPED function rather than a re-typed copy, the
+  // same way the clip-slug parity check does.
+  const { categorySlug, CATEGORY_NAMES } = await import('./seo.mjs')
+  const workerBody = /function siteCategorySlug\(name\) \{([\s\S]*?)\n\}/.exec(workerSource)?.[1] || ''
+  const workerCategorySlug = workerBody ? new Function('name', workerBody) : null
+  check('the worker-side category slug was found, so this is not a silent pass',
+    typeof workerCategorySlug === 'function', workerBody.slice(0, 60))
+  const VECTORS = [...CATEGORY_NAMES, 'Big  Ass!!', '4K Ultra HD', 'À La Carte', '  ', 'A/B & C', 'top 10']
+  // A missing function must report as a mismatch, not abort the suite mid-report.
+  const workerCats = (name) => (typeof workerCategorySlug === 'function' ? workerCategorySlug(name) : `MISSING:${name}`)
+  const drift = VECTORS.filter((name) => workerCats(name) !== categorySlug(name))
+  check('the bot submits the category URL the build actually published',
+    drift.length === 0, JSON.stringify(drift.map((n) => [n, workerCats(n), categorySlug(n)])).slice(0, 160))
+  const submitted = categoryLocs.filter((loc) => loc.includes('/browse/'))
+  check('and every URL in the sitemap is one this site really serves',
+    submitted.every((loc) => {
+      const slug = decodeURIComponent(loc).replace(/.*\/browse\//, '').replace(/\/$/, '')
+      return CATEGORY_NAMES.some((name) => categorySlug(name) === slug)
+    }), submitted.filter((loc) => !CATEGORY_NAMES.some((n) => loc.includes(categorySlug(n)))).join(' '))
+}
+
 console.log('— admin and unknown paths')
 for (const name of ['404.html', 'admin/index.html']) {
   const html = await read(name)
@@ -2161,7 +2215,15 @@ console.log('— the popunder cadence is a switch, stored and refused on both si
   // that the file on main is at least the build that introduced the switch, so the
   // Ads tab's "Worker build" line answers "did my paste take?" on its own.
   const stamped = /const WORKER_BUILD = '([^']+)'/.exec(source)?.[1] || '0'
-  const rank = (v) => v.split('.').map(Number).reduce((acc, n) => acc * 1000 + (n || 0), 0)
+  // Rank the whole stamp, date first. Splitting on '.' and Number()-ing the parts
+  // silently turned `2026-12-11` into NaN, which `|| 0` then dropped — so this ranked
+  // only the ".N" suffix and called the first bump of a new day (`2026-12-12.1`) a
+  // downgrade of `2026-12-11.6`. A gate that fails on the ordinary case is worse than
+  // no gate: the next person deletes it rather than reading it.
+  const rank = (v) => {
+    const parts = /^(\d{4})-(\d{2})-(\d{2})\.(\d+)$/.exec(String(v).trim())
+    return parts ? Number(parts[1] + parts[2] + parts[3]) * 1000 + Number(parts[4]) : Number(v) || 0
+  }
   check('WORKER_BUILD is at least the version that introduced the switch',
     rank(stamped) >= rank('2026-12-11.6'), stamped)
 }

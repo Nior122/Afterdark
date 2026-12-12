@@ -215,6 +215,18 @@ const GALLERY_PAGE_2 = `<!doctype html><html><head><title>More videos — SomeTu
 <a href="/clip/666/bulk-three" title="Bulk Three Clip"><img src="/t/6.jpg" alt="Bulk Three Clip" /></a>
 </body></html>`
 
+// IndexNow: the endpoint the bot submits to, and the key file the deployed site has
+// to publish. Both are stubbed so the tests can assert the request BODY (host, key,
+// keyLocation, urlList) and drive every answer the API can give — 200, 403 because the
+// file is missing, 422 because the host disagrees, 429 because of spam limits.
+const INDEXNOW_TEST_KEY = '4449eed4c01f1e70ea6479f33ab7a91f'
+let indexNowPosts = []
+const keyFileHits = []
+let indexNowStatus = 200
+let indexNowThrow = false
+let keyFileBody = INDEXNOW_TEST_KEY
+let keyFileStatus = 200
+
 const realFetch = globalThis.fetch
 globalThis.fetch = async (url, opts = {}) => {
   const u = String(url)
@@ -354,6 +366,16 @@ globalThis.fetch = async (url, opts = {}) => {
   if (u === 'https://api.github.com/repos/RBOWNER/RB/actions/workflows/deploy.yml/dispatches') {
     rebuildDispatches.push(JSON.parse(opts.body || '{}'))
     return new Response('', { status: 202 })
+  }
+  if (u === 'https://api.indexnow.org/indexnow') {
+    if (indexNowThrow) throw new Error('socket hang up')
+    indexNowPosts.push(JSON.parse(opts.body || '{}'))
+    return new Response('', { status: indexNowStatus })
+  }
+  if (u === 'https://amateurbae.com/' + INDEXNOW_TEST_KEY + '.txt') {
+    keyFileHits.push(u)
+    if (keyFileStatus === 404) return new Response('nope', { status: 404 })
+    return new Response(keyFileBody, { status: 200, headers: { 'Content-Type': 'text/plain' } })
   }
   if (u.startsWith('https://api.cloudflare.com/client/v4/pages/webhooks/deploy_hooks/')) {
     rebuildHookPosts.push(u)
@@ -521,10 +543,10 @@ async function main() {
       const withSite = { ...env, SITE_URL: 'https://amateurbae.com/' }
       const h2 = await (await call(withSite, 'https://worker.test/health')).text()
       check('health prints the site origin (slash removed) and names where it came from',
-        /· site https:\/\/amateurbae\.com \(variable\)$/.test(h2), h2)
+        /· site https:\/\/amateurbae\.com \(variable\)( · indexnow [a-z]+)?$/.test(h2), h2)
       const h3 = await (await call(withSite, 'https://worker.test/health')).text()
       check('and a variable still wins after a KV read (no second-guessing your setting)',
-        h3 === h2 && /\(variable\)$/.test(h3), h3)
+        h3 === h2 && /\(variable\)( · indexnow [a-z]+)?$/.test(h3), h3)
       check('health is never cacheable', (await call(withSite, 'https://worker.test/health')).headers.get('cache-control') === 'no-store')
     }
   }
@@ -620,6 +642,147 @@ async function main() {
       Boolean(openBtn) && openBtn.url.includes('/watch/lnk-0/my-clip/'), JSON.stringify(openBtn || lastKeyboard()))
     check('and the button URL is absolute https, which is what Telegram requires',
       /^https:\/\/amateurbae\.com\/watch\/lnk-0\/my-clip\/$/.test(openBtn?.url || ''), JSON.stringify(openBtn))
+  }
+
+  // ---------------------------------------------------------------------------
+  // IndexNow. What is being asserted is not "a POST happened" but the three
+  // properties that decide whether Bing accepts the submission at all: the host is
+  // the site's own hostname, keyLocation points at the file the BUILD publishes, and
+  // the URLs are the canonical watch pages the bot also hands out (a submitted URL
+  // that differs from the shared one is a second address for one clip).
+  // ---------------------------------------------------------------------------
+  console.log('— IndexNow: the bot tells the engines when a clip changes')
+  {
+    indexNowPosts = []
+    keyFileHits.length = 0
+    keyFileBody = INDEXNOW_TEST_KEY
+    keyFileStatus = 200
+    indexNowStatus = 200
+    const ienv = { ...env, SITE_URL: 'https://amateurbae.com', VIDEOS: new MockKV() }
+    await ienv.VIDEOS.put('cfg:owner', await env.VIDEOS.get('cfg:owner'))
+
+    await webhook(ienv, videoMsg(111, 'inowA'))
+    const first = indexNowPosts.at(-1) || {}
+    check('publishing submits to the shared IndexNow endpoint at once',
+      indexNowPosts.length === 1 && first.host === 'amateurbae.com', JSON.stringify(first).slice(0, 120))
+    check('with the key the build publishes, and the key file where the site serves it',
+      first.key === INDEXNOW_TEST_KEY && first.keyLocation === `https://amateurbae.com/${INDEXNOW_TEST_KEY}.txt`,
+      JSON.stringify({ key: first.key, keyLocation: first.keyLocation }))
+    check('the clip URL submitted is the canonical titled page, not the alias',
+      (first.urlList || []).some((u) => u === 'https://amateurbae.com/watch/inowa/my-clip/') ||
+        (first.urlList || []).some((u) => /^https:\/\/amateurbae\.com\/watch\/[a-z0-9-]+\/my-clip\/$/.test(u)),
+      JSON.stringify(first.urlList))
+    check('and the pages that content actually moved on go with it (home, category)',
+      (first.urlList || []).includes('https://amateurbae.com/') &&
+        (first.urlList || []).some((u) => u.includes('/browse/')),
+      JSON.stringify(first.urlList))
+    // The Worker points the engine at the file; it does not fetch it on every
+    // submission. Fetching per publish would be a wasted request (the engine reads
+    // the file itself) and the reason a 403 has to trigger a check explicitly.
+    check('submitting costs no key-file fetch of our own',
+      keyFileHits.length === 0, JSON.stringify(keyFileHits))
+
+    // Two changes inside the debounce window are ONE request, not two.
+    indexNowPosts = []
+    await webhook(ienv, videoMsg(111, 'inowB'))
+    await webhook(ienv, videoMsg(111, 'inowC'))
+    check('a burst queues instead of hammering the endpoint',
+      indexNowPosts.length === 0, JSON.stringify({ posts: indexNowPosts.length }))
+    sentMessages = []
+    await webhook(ienv, textMsg(111, '/indexnow now'))
+    const flushed = indexNowPosts.at(-1) || {}
+    check('and one flush sends every queued URL together',
+      indexNowPosts.length === 1 && (flushed.urlList || []).length >= 2 &&
+        /Flushed \d+ queued URL\(s\): submitted/.test(lastText()),
+      JSON.stringify({ posts: indexNowPosts.length, urls: (flushed.urlList || []).length, text: lastText().slice(0, 60) }))
+    check('the queue is empty afterwards, so a repeat flush sends nothing',
+      !await ienv.VIDEOS.get('indexnow:queue'), JSON.stringify(await ienv.VIDEOS.get('indexnow:queue')))
+
+    // The switch, and what the owner sees.
+    sentMessages = []
+    await webhook(ienv, textMsg(111, '/indexnow'))
+    const st = lastText()
+    check('/indexnow reports the endpoint, the key location and the file check',
+      /api\.indexnow\.org\/indexnow/.test(st) &&
+        st.includes(`https://amateurbae.com/${INDEXNOW_TEST_KEY}.txt`) &&
+        /ON, key file verified/.test(st) && /last submit:/.test(st), st)
+    const inowAId = [...ienv.VIDEOS.map.keys()].find((key) => key.startsWith('v:'))?.slice(2)
+    await webhook(ienv, textMsg(111, `/indexnow test ${inowAId}`))
+    check('/indexnow test sends one clip and quotes the engine’s answer',
+      /✅ Sent/.test(lastText()) && /watch\//.test(lastText()), lastText())
+
+    indexNowPosts = []
+    await webhook(ienv, textMsg(111, '/indexnow off'))
+    await webhook(ienv, videoMsg(111, 'inowD'))
+    check('/indexnow off stops submissions and says so',
+      indexNowPosts.length === 0 && /IndexNow is OFF/.test(sentMessages.find((m) => /IndexNow is OFF/.test(m.text))?.text || ''),
+      JSON.stringify({ posts: indexNowPosts.length, text: lastText().slice(0, 60) }))
+    await webhook(ienv, textMsg(111, '/indexnow on'))
+
+    // 403 has exactly one useful cause, and it must be named rather than reported.
+    keyFileStatus = 404
+    await ienv.VIDEOS.delete('indexnow:probe')
+    indexNowPosts = []
+    await webhook(ienv, videoMsg(111, 'inowE'))
+    await webhook(ienv, textMsg(111, '/indexnow'))
+    check('a 403 is explained by the key file, not just numbered',
+      /403 — the key file says: missing/.test(lastText()) || /missing/.test(lastText()), lastText())
+    keyFileStatus = 200
+    keyFileBody = 'some-other-key-entirely'
+    await ienv.VIDEOS.delete('indexnow:probe')
+    await webhook(ienv, textMsg(111, '/indexnow'))
+    check('a key that does not match the deployed file is reported as a mismatch',
+      /mismatch/.test(lastText()), lastText())
+    keyFileBody = INDEXNOW_TEST_KEY
+    await ienv.VIDEOS.delete('indexnow:probe')
+
+    // An engine that is down must not be able to fail a publish that already worked.
+    indexNowThrow = true
+    indexNowPosts = []
+    const before = await ienv.VIDEOS.get('indexnow:queue')
+    const down = await webhook(ienv, videoMsg(111, 'inowF'))
+    const after = await ienv.VIDEOS.get('indexnow:queue')
+    check('an unreachable IndexNow never fails the publish, and the URLs stay queued',
+      down && down.status < 400 && (JSON.parse(after || '{}').urls || []).length >= 2 && after !== before,
+      JSON.stringify({ status: down?.status, urls: (JSON.parse(after || '{}').urls || []).length }))
+    // Forced, because inside the debounce window nothing is attempted at all — which is
+    // itself the point: a dead endpoint costs the publish zero requests, not retries.
+    await webhook(ienv, textMsg(111, '/indexnow now'))
+    const lastAfterFailure = JSON.parse(await ienv.VIDEOS.get('indexnow:last') || '{}')
+    check('a failed attempt is recorded as failed, with the reason, not a silent success',
+      lastAfterFailure.ok === false && String(lastAfterFailure.detail).includes('socket hang up') &&
+        lastAfterFailure.count > 0, JSON.stringify(lastAfterFailure))
+    check('and the queue survived it, so the URLs are not lost',
+      (JSON.parse(await ienv.VIDEOS.get('indexnow:queue') || '{}').urls || []).length > 0, 'queue emptied on failure')
+    indexNowThrow = false
+    indexNowPosts = []
+    await webhook(ienv, textMsg(111, '/indexnow now'))
+    check('once the endpoint answers, the same queue goes out',
+      indexNowPosts.length === 1, JSON.stringify({ posts: indexNowPosts.length }))
+
+    // /health is the endpoint a script reads to decide whether to build at all, and
+    // the one field added here is decorative. A truncated KV write used to make it 500.
+    await ienv.VIDEOS.put('indexnow:probe', '{"state":')
+    const corrupt = await call(ienv, 'https://worker.test/health')
+    const corruptBody = await corrupt.text()
+    check('a corrupt IndexNow probe value cannot break /health',
+      corrupt.status === 200 && /indexnow unchecked/.test(corruptBody), `${corrupt.status} ${corruptBody.slice(-40)}`)
+    await ienv.VIDEOS.put('indexnow:probe', JSON.stringify({ at: new Date().toISOString() }))
+    const staleShape = await (await call(ienv, 'https://worker.test/health')).text()
+    check('a probe written without a state reports unknown instead of pretending',
+      /indexnow unknown/.test(staleShape), staleShape.slice(-40))
+    await ienv.VIDEOS.delete('indexnow:probe')
+    const brokenKv = { ...ienv, VIDEOS: { get: async () => { throw new Error('kv down') }, put: async () => {}, delete: async () => {} } }
+    const sick = await call(brokenKv, 'https://worker.test/health')
+    check('and neither can a KV that will not answer at all',
+      sick.status === 200 && /indexnow/.test(await sick.text()), String(sick.status))
+
+    // /health may not turn into a KV fan-out or an outbound fetch.
+    const hitsBeforeHealth = keyFileHits.length
+    await call(ienv, 'https://worker.test/health')
+    await call(ienv, 'https://worker.test/health')
+    check('/health says IndexNow is on without fetching the key file itself',
+      keyFileHits.length === hitsBeforeHealth, `health cost ${keyFileHits.length - hitsBeforeHealth} key-file reads`)
   }
 
   console.log('— publishing by forward (unchanged behaviour)')
@@ -2412,7 +2575,7 @@ async function main() {
     check('the stored origin comes back with its source', stored.source === 'stored' && stored.site === 'https://evil.example',
       JSON.stringify(stored))
     const health2 = await (await call(env2, 'https://worker.test/health')).text()
-    check('health now names the stored origin', /site https:\/\/evil\.example \(stored\)$/.test(health2), health2)
+    check('health now names the stored origin', /site https:\/\/evil\.example \(stored\)( · indexnow [a-z]+)?$/.test(health2), health2)
     const withVar = await (await call({ ...env2, SITE_URL: 'https://amateurbae.com/' },
       'https://worker.test/api/admin/site', { headers: auth2 })).json()
     check('the SITE_URL variable always wins over what is stored',
