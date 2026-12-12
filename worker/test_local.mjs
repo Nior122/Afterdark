@@ -777,13 +777,142 @@ async function main() {
     check('and neither can a KV that will not answer at all',
       sick.status === 200 && /indexnow/.test(await sick.text()), String(sick.status))
 
-    // /health may not turn into a KV fan-out or an outbound fetch.
+    // /health may not turn into a KV fan-out or an outbound fetch: it is polled by CI and
+    // by dashboards, and the IndexNow field on it is decoration.
     const hitsBeforeHealth = keyFileHits.length
     await call(ienv, 'https://worker.test/health')
     await call(ienv, 'https://worker.test/health')
     check('/health says IndexNow is on without fetching the key file itself',
       keyFileHits.length === hitsBeforeHealth, `health cost ${keyFileHits.length - hitsBeforeHealth} key-file reads`)
   }
+
+  // ---------------------------------------------------------------------------
+  // /ads honesty. This is the report that went wrong: a slot holding four newlines
+  // counted as "code saved", so the bot said the ads were live while the page had
+  // nothing in it. A slot is only "will serve" if what it holds can actually run.
+  // ---------------------------------------------------------------------------
+  console.log('— /ads says what will serve, not what was saved')
+  {
+    const aenv = { ...env, SITE_URL: 'https://amateurbae.com', ADMIN_TOKEN: 'admin-secret', VIDEOS: new MockKV() }
+    await aenv.VIDEOS.put('cfg:owner', await env.VIDEOS.get('cfg:owner'))
+    const blank = '\n\n\n\n'
+    const halfTag = "atOptions = { 'key' : '4011c50150722f0a7b3a8b3bb5152b33', 'format' : 'iframe' };"
+    const wholeTag = '<script src="//cdn.example-network.com/4011c5/inpage_pop.js"></script>'
+    await webhook(aenv, textMsg(111, '/ads on'))
+    await call(aenv, 'https://worker.test/api/admin/settings', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer admin-secret', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ads: { enabled: true, header: blank, native: halfTag, popunder: wholeTag } }),
+    })
+    sentMessages = []
+    await webhook(aenv, textMsg(111, '/ads'))
+    const report = lastText()
+    check('a slot of newlines is not counted as code',
+      !/Slots with code:.*header/.test(report) && !/\bheader\b/.test((report.match(/Slots with code: ([^\n]*)/) || [])[1] || ''),
+      report.slice(0, 200))
+    check('a slot that holds the network config with no <script> is named, with the fix',
+      /Saved but cannot serve/.test(report) && /native/.test(report) && /script/.test(report),
+      report.slice(0, 320))
+    check('and the slot that will actually run is listed separately',
+      /Slots that will serve: popunder/.test(report), report.slice(0, 200))
+    await call(aenv, 'https://worker.test/api/admin/settings', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer admin-secret', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ads: { native: wholeTag } }),
+    })
+    await webhook(aenv, textMsg(111, '/ads'))
+    check('fixing the paste changes the answer',
+      !/Saved but cannot serve/.test(lastText()) &&
+        /Slots that will serve: native, popunder/.test(lastText()), lastText().slice(0, 260))
+  }
+
+  // ---------------------------------------------------------------------------
+  // The funnel link: one URL the WhatsApp button and the play gate open. It used to
+  // be a constant in the bundle, so the panel could not reach it. Three states have
+  // to survive the round trip, and the fallback has to fail OPEN — a missing setting
+  // keeps the owner's button, it never hides it.
+  // ---------------------------------------------------------------------------
+  console.log('— the funnel link is a setting, not a rebuild')
+  {
+    const fenv = { ...env, SITE_URL: 'https://amateurbae.com', ADMIN_TOKEN: 'admin-secret', VIDEOS: new MockKV() }
+    await fenv.VIDEOS.put('cfg:owner', await env.VIDEOS.get('cfg:owner'))
+    const WORKER_SRC = await readFile(new URL('./worker.js', import.meta.url), 'utf8')
+    const FUNNEL_DEFAULT = /const DEFAULT_FUNNEL_URL = '([^']+)'/.exec(WORKER_SRC)[1]
+    const adminSettingsOf = async (e) =>
+      (await (await call(e, 'https://worker.test/api/admin/settings', {
+        headers: { Authorization: `Bearer ${e.ADMIN_TOKEN}` },
+      })).json())
+
+    const cold = await (await call(fenv, 'https://worker.test/api/settings')).json()
+    check('a Worker with nothing stored still ships the built-in funnel link',
+      cold.funnelUrl === FUNNEL_DEFAULT, JSON.stringify(cold.funnelUrl))
+    sentMessages = []
+    await webhook(fenv, textMsg(111, '/funnel'))
+    check('/funnel answers with what a visitor gets, and how to change it',
+      lastText().includes(FUNNEL_DEFAULT) && /\/funnel <url>/.test(lastText()) &&
+        /\/funnel off/.test(lastText()), lastText().slice(0, 90))
+
+    await webhook(fenv, textMsg(111, '/funnel https://go.example.com/f/42'))
+    const moved = await (await call(fenv, 'https://worker.test/api/settings')).json()
+    check('a new link lands on the public route the site reads',
+      moved.funnelUrl === 'https://go.example.com/f/42' &&
+        (await fenv.VIDEOS.get('cfg:funnel')) === 'https://go.example.com/f/42',
+      JSON.stringify(moved.funnelUrl))
+    check('and the dashboard sees the same answer, with a saved-at stamp and the default',
+      (await adminSettingsOf(fenv)).funnelUrl === 'https://go.example.com/f/42' &&
+        Number((await adminSettingsOf(fenv)).funnelUpdatedAt) > 1_700_000_000_000 &&
+        (await adminSettingsOf(fenv)).funnelDefault === FUNNEL_DEFAULT,
+      JSON.stringify((await adminSettingsOf(fenv)).funnelUrl || '').slice(0, 60))
+
+    await webhook(fenv, textMsg(111, '/funnel javascript:alert(1)'))
+    check('a non-http(s) funnel is refused, never stored',
+      /must start with http/i.test(lastText()) &&
+        (await fenv.VIDEOS.get('cfg:funnel')) === 'https://go.example.com/f/42', lastText())
+    await webhook(fenv, textMsg(111, '/funnel off'))
+    const hidden = await (await call(fenv, 'https://worker.test/api/settings')).json()
+    check('/funnel off hides it — an EMPTY string, not the default',
+      hidden.funnelUrl === '' && (await fenv.VIDEOS.get('cfg:funnel')) === 'off',
+      JSON.stringify({ public: hidden.funnelUrl, stored: await fenv.VIDEOS.get('cfg:funnel') }))
+    await webhook(fenv, textMsg(111, '/funnel default'))
+    check('/funnel default goes back to the built-in link',
+      (await (await call(fenv, 'https://worker.test/api/settings')).json()).funnelUrl === FUNNEL_DEFAULT,
+      lastText().slice(0, 60))
+
+    // A KV that cannot answer must not blank the owner's funnel, and must not pretend.
+    const sick = { ...fenv, VIDEOS: { ...fenv.VIDEOS, get: async (k) => (k === 'cfg:funnel' ? (await Promise.reject(new Error('kv down'))) : fenv.VIDEOS.get(k)) } }
+    const sickBody = await (await call(sick, 'https://worker.test/api/settings')).json()
+    check('a failed KV read keeps the built-in link rather than hiding it',
+      sickBody.funnelUrl === FUNNEL_DEFAULT, JSON.stringify(sickBody.funnelUrl))
+
+    // The admin POST is a partial patch: an unlisted field vanishes silently, so this
+    // is the half that makes the dashboard's Save button mean anything.
+    const saved = await call(fenv, 'https://worker.test/api/admin/settings', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + fenv.ADMIN_TOKEN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ funnelUrl: 'https://other.example/deep/link' }),
+    })
+    const savedBody = await saved.json()
+    check('the admin route accepts the funnel and echoes it back',
+      saved.status === 200 && savedBody.funnelUrl === 'https://other.example/deep/link',
+      `${saved.status} ${JSON.stringify(savedBody.funnelUrl)}`)
+    const rejected = await call(fenv, 'https://worker.test/api/admin/settings', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + fenv.ADMIN_TOKEN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ funnelUrl: 'data:text/html,<script>1</script>' }),
+    })
+    const rejectedBody = await rejected.json()
+    check('a dangerous funnel URL is a 400 with a reason, not a stored value',
+      rejected.status === 400 && rejectedBody.error === 'bad-funnel' &&
+        (await fenv.VIDEOS.get('cfg:funnel')) === 'https://other.example/deep/link',
+      `${rejected.status} ${JSON.stringify(rejectedBody)}`)
+
+    sentMessages = []
+    await webhook(fenv, textMsg(999, '/funnel https://hijack.example/'))
+    check('the funnel is owner-only — it is the site\u2019s outbound traffic',
+      !/hijack\.example/.test((await fenv.VIDEOS.get('cfg:funnel')) || ''), String(lastText()).slice(0, 60))
+
+  }
+
 
   console.log('— publishing by forward (unchanged behaviour)')
   await webhook(env, videoMsg(111, 'uniqA'))

@@ -43,6 +43,7 @@ import { adminPath, deployBase, watchPath, watchUrl } from '../lib/site'
 import {
   AD_POP_ARM_MODES,
   AD_SLOT_NAMES,
+  DEFAULT_FUNNEL_URL,
   EMPTY_ADS,
   FEED_ORIGIN,
   probePublicSettings,
@@ -52,6 +53,7 @@ import {
   type AdConfig,
   type AdSlotName,
 } from '../lib/settings'
+import { describeAdCode } from '../lib/adcode'
 
 /**
  * Owner dashboard.
@@ -119,6 +121,10 @@ export default function AdminPage() {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState('')
   const [redirectDraft, setRedirectDraft] = useState('')
+  // Drafted separately from `settings.funnelUrl` so a background refresh cannot overwrite a
+  // URL someone is mid-way through typing, exactly like the ad code above.
+  const [funnelDraft, setFunnelDraft] = useState(DEFAULT_FUNNEL_URL)
+  const [funnelDirty, setFunnelDirty] = useState(false)
   const [adDraft, setAdDraft] = useState<AdConfig>(() => ({ ...EMPTY_ADS }))
   // Unsaved ad edits must not be overwritten by a background refresh.
   const [adsDirty, setAdsDirty] = useState(false)
@@ -285,8 +291,9 @@ export default function AdminPage() {
     setKvStats(nextKv)
     setSiteKnown(nextSite)
     setRedirectDraft(nextSettings.redirectUrl || '')
+    setFunnelDraft((current) => (funnelDirty ? current : nextSettings.funnelUrl))
     setAdDraft((current) => (adsDirty ? current : { ...EMPTY_ADS, ...nextSettings.ads }))
-  }, [adsDirty])
+  }, [adsDirty, funnelDirty])
 
   const signIn = useCallback(
     async (value: string) => {
@@ -388,6 +395,19 @@ export default function AdminPage() {
         result.redirectUrl
           ? 'Redirect saved. It applies whenever the site is in direct-link mode.'
           : 'Redirect cleared. In direct-link mode the home page shows a neutral 18+ page.',
+      )
+    })
+
+  const saveFunnel = (value: string) =>
+    run('funnel', async () => {
+      const result = await admin.setFunnel(value)
+      setSettings(result)
+      setFunnelDraft(result.funnelUrl)
+      setFunnelDirty(false)
+      setNotice(
+        result.funnelUrl
+          ? `Funnel link saved. The WhatsApp button and the first play-gate press now open:\n${result.funnelUrl}`
+          : 'Funnel link hidden: no WhatsApp button, and the play gate plays the clip on the first press.',
       )
     })
 
@@ -1075,8 +1095,13 @@ export default function AdminPage() {
                         {adDraft.slotsOn[slot] ? 'shown' : 'hidden'}
                       </span>
                     </button>
-                    <span className="text-[11px] text-muted">
-                      {adDraft[slot].length ? `${adDraft[slot].length} chars` : 'empty'}
+                    <span
+                      className="text-[11px] text-muted"
+                      data-ad-verdict={describeAdCode(adDraft[slot]).kind}
+                    >
+                      {adDraft[slot].trim()
+                        ? `${adDraft[slot].length} chars · ${describeAdCode(adDraft[slot]).note}`
+                        : 'empty'}
                     </span>
                   </div>
                 </div>
@@ -1118,6 +1143,105 @@ export default function AdminPage() {
             <span className="ml-auto text-[11.5px] text-muted">
               {settings?.slots?.length ?? AD_SLOT_NAMES.length} slots · 20 KB per slot
             </span>
+          </div>
+
+          {(() => {
+            // One line for the whole tab: what a visitor's page will actually run. This is the
+            // answer to "I turned ads on and nothing appears", which no per-slot count gives —
+            // four newlines in a slot is "code saved" and "nothing served" at the same time.
+            const verdicts = AD_SLOT_NAMES.map((slot) => ({
+              slot,
+              code: adDraft[slot],
+              ...describeAdCode(adDraft[slot]),
+            }))
+            const live = verdicts.filter((v) => v.filled && v.runs && adDraft.slotsOn[v.slot])
+            const dead = verdicts.filter((v) => v.filled && !v.runs)
+            if (!adDraft.enabled) {
+              return (
+                <p className="mt-3 rounded-lg bg-sunken px-3 py-2 text-[12px] text-muted">
+                  Ads are switched off site-wide, so nothing below runs.
+                </p>
+              )
+            }
+            return (
+              <p className="mt-3 rounded-lg bg-sunken px-3 py-2 text-[12px] leading-relaxed text-muted" data-ads-summary>
+                <strong className="text-ink">
+                  {live.length ? `Will serve: ${live.map((v) => v.slot).join(', ')}` : 'Nothing will serve.'}
+                </strong>
+                {dead.length > 0 && (
+                  <>
+                    {' '}
+                    Saved but not runnable:{' '}
+                    {dead.map((v) => (
+                      <span key={v.slot} className="mr-1 text-amber-700">
+                        {v.slot} — {v.note}.{' '}
+                      </span>
+                    ))}
+                  </>
+                )}
+                {!live.length && !dead.length && ' No slot holds any code yet.'}
+              </p>
+            )
+          })()}
+
+          <div className="mt-4 rounded-xl border border-line bg-surface p-3">
+            <label htmlFor="funnel-url" className="text-[12.5px] font-semibold text-ink">
+              Funnel link (the outbound button, not an ad slot)
+            </label>
+            <p className="mt-0.5 text-[11.5px] leading-relaxed text-muted">
+              The URL the <strong>Text WhatsApp</strong> button opens and the play gate opens on a
+              viewer's first press of any video. This used to be a constant in the bundle, so
+              changing it meant editing code and rebuilding; it is one save now, and it takes
+              effect on the next settings read (about 10 minutes for an open tab, instantly on
+              refresh). Hiding it removes the button and lets the gate play on the first press.
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <input
+                id="funnel-url"
+                type="url"
+                value={funnelDraft}
+                onChange={(event) => {
+                  setFunnelDraft(event.target.value)
+                  setFunnelDirty(true)
+                }}
+                placeholder={DEFAULT_FUNNEL_URL}
+                spellCheck={false}
+                className="min-w-[260px] flex-1 rounded-lg border border-line bg-panel px-3 py-2 font-mono text-[11.5px] text-ink outline-none focus:border-brand-500"
+              />
+              <button
+                type="button"
+                onClick={() => void saveFunnel(funnelDraft)}
+                disabled={busy === 'funnel' || !funnelDraft.trim()}
+                className="flex h-10 items-center gap-1.5 rounded-lg bg-action px-3 text-[12.5px] font-semibold text-on-action disabled:opacity-50"
+              >
+                {busy === 'funnel' ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
+                Save link
+              </button>
+              <button
+                type="button"
+                onClick={() => void saveFunnel('default')}
+                disabled={busy === 'funnel'}
+                className="flex h-10 items-center rounded-lg border border-line px-3 text-[12.5px] font-semibold text-muted disabled:opacity-40"
+              >
+                Reset to built-in
+              </button>
+              <button
+                type="button"
+                onClick={() => void saveFunnel('off')}
+                disabled={busy === 'funnel' || !settings?.funnelUrl}
+                className="flex h-10 items-center rounded-lg border border-line px-3 text-[12.5px] font-semibold text-muted disabled:opacity-40"
+              >
+                Hide it
+              </button>
+            </div>
+            <p className="mt-1.5 text-[11.5px] text-muted" data-funnel-state={settings?.funnelUrl ? 'set' : 'hidden'}>
+              {settings?.funnelUrl
+                ? settings.funnelUrl === settings.funnelDefault || settings.funnelUrl === DEFAULT_FUNNEL_URL
+                  ? `Live: the built-in link (${settings.funnelUrl})`
+                  : `Live: ${settings.funnelUrl}`
+                : 'Live: hidden — no button on the site, and the play gate plays on the first press.'}
+              {settings?.funnelUpdatedAt ? ` · saved ${new Date(settings.funnelUpdatedAt).toLocaleString()}` : ''}
+            </p>
           </div>
 
           <p className="mt-3 rounded-lg bg-brand-50 px-3 py-2 text-[12px] leading-relaxed text-brand-700">

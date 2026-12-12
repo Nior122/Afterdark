@@ -129,12 +129,15 @@ viewers to `https://t.me/instagrammake` — visitors one tap away from the bot t
 The link is a one-line constant (`TELEGRAM_CTA_URL` in `src/components/TelegramCta.tsx`); it covers
 every existing and future video automatically and needs nothing from the Worker.
 
-Directly under it sits the **Text WhatsApp** button (`WHATSAPP_CTA_URL` in
-`src/components/WhatsAppCta.tsx`), and every playable video is covered by a transparent **play
-gate**: nothing autoplays — the viewer's first press on the play overlay opens that same funnel
-link in a new tab, and the second press starts the real player. Each newly opened video re-arms
-the gate. Both live only on the site (no Worker involvement); change the link by editing the one
-constant and rebuilding.
+Directly under it sits the **Text WhatsApp** button, and every playable video is covered by a
+transparent **play gate**: nothing autoplays — the viewer's first press on the play overlay opens
+that same funnel link in a new tab, and the second press starts the real player. Each newly opened
+video re-arms the gate.
+
+The funnel link comes **from the Worker**, so it changes without a rebuild — `/funnel <url>`, or the
+Ads tab of the dashboard. `off` removes the button and hands the first press back to the player;
+`default` restores the built-in link (`DEFAULT_FUNNEL_URL`, which the Worker and the site must agree
+on — a build check compares them).
 
 ### Publish a video file
 
@@ -298,6 +301,7 @@ you want. Both modes keep every link working.
 | `/mode` | Switch between public catalogue and direct links only; also shows the redirect and ad status |
 | `/redirect <url>` | In direct mode, send the home page (and every non-video URL) to that address with a real 302. `/redirect off` clears it, `/redirect` shows the current value |
 | `/ads on` · `/ads off` | Switch the site's ad slots on or off; the status line also lists slots hidden by their per-slot switch. The code itself, the per-slot switches and preview outlines live in the dashboard's **Ads** tab |
+| `/funnel <url>\|off\|default` | The link the **Text WhatsApp** button and the play gate's first press open. `off` hides the button *and* stops the gate spending the viewer's first press; `default` restores the built-in link. Validated like the redirect target (http/https, no `@`/`\?`/`#`, not the funnel-hijack domain), and the public `GET /api/settings` reports what a visitor will get |
 | `/ads arm visit\|clip\|page` | How often the **popunder / interstitial** script is handed to the page: `visit` = one ask per browser session, `clip` = one per opened clip (default; what an SPA needs), `page` = one per route change (a multi-page site's behaviour, and the loudest). A network's own per-visitor cap cannot be lifted from here — that counter is a cookie on their side |
 | `/pending` | Everything waiting for a ✅ — held uploads *and* scraped drafts — with one **Publish all** tap |
 | `/cancel` | Walk away from a pending caption/tags question. The clip is **kept as a draft**, not discarded |

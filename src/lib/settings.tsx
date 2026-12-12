@@ -75,9 +75,32 @@ const FEED_BASE = (import.meta.env.VITE_TELEGRAM_FEED_URL as string | undefined)
 
 const CACHE_KEY = 'afterdark.mode.v1'
 
+/**
+ * The owner's outbound funnel: the URL the "Text WhatsApp" button opens and the play gate
+ * opens on a viewer's first press. It was a constant in `WhatsAppCta.tsx` — one edit and a
+ * rebuild per change — and now it is a setting, so this is the fallback for the case where
+ * no answer exists yet: no Worker configured, an unreachable Worker, a Worker old enough to
+ * have never heard of the field, or a session cache written before it existed.
+ *
+ * Parity with `DEFAULT_FUNNEL_URL` in worker/worker.js is gated in verify.mjs, because the
+ * Worker resolves the same three states (absent / off / URL) server-side and the two copies
+ * drifting would mean a visitor's page and the dashboard disagree about the funnel.
+ */
+export const DEFAULT_FUNNEL_URL = 'https://asiaso.org/4/65f2307646f602430f34834500ac67c9'
+
+/** '' = the owner hid it: no button, and the play gate plays on the first press. */
+export function normaliseFunnel(value: unknown): string {
+  if (value === undefined || value === null) return DEFAULT_FUNNEL_URL
+  const raw = String(value).trim()
+  if (raw.toLowerCase() === 'default') return DEFAULT_FUNNEL_URL
+  if (raw.toLowerCase() === 'off' || raw.toLowerCase() === 'none') return ''
+  return raw
+}
+
 export interface SiteSettings {
   mode: SiteMode
   redirectUrl: string
+  funnelUrl: string
   ads: AdConfig
   /** false = the Worker is not counting views, so do not ask it to. */
   countViews: boolean
@@ -137,7 +160,14 @@ function readSettingsCache(): SiteSettings | null {
     if (parsed?.mode !== 'public' && parsed?.mode !== 'direct') return null
     // Entries written before the counting switch existed carry no flag: treat them
     // as 'ask', never as a reason to stop counting.
-    return { ...parsed, ads: normaliseAds(parsed.ads), countViews: parsed.countViews !== false }
+    // An entry cached by the build before the funnel existed keeps the shipped default —
+    // never '' — or a returning owner's tab would hide their own button for one session.
+    return {
+      ...parsed,
+      ads: normaliseAds(parsed.ads),
+      funnelUrl: normaliseFunnel(parsed.funnelUrl),
+      countViews: parsed.countViews !== false,
+    }
   } catch {
     return null
   }
@@ -152,7 +182,12 @@ function writeSettingsCache(settings: SiteSettings): void {
 }
 
 export async function fetchSiteSettings(force = false): Promise<SiteSettings | null> {
-  if (!FEED_BASE) return { mode: 'public', redirectUrl: '', ads: { ...EMPTY_ADS }, countViews: true }
+  if (!FEED_BASE) {
+    return {
+      mode: 'public', redirectUrl: '', funnelUrl: DEFAULT_FUNNEL_URL,
+      ads: { ...EMPTY_ADS }, countViews: true,
+    }
+  }
   if (!force) {
     const cached = readSettingsCache()
     if (cached) return cached
@@ -163,6 +198,7 @@ export async function fetchSiteSettings(force = false): Promise<SiteSettings | n
     const data = (await response.json()) as {
       mode?: string
       redirectUrl?: unknown
+      funnelUrl?: unknown
       ads?: unknown
       count_views?: unknown
     }
@@ -175,6 +211,9 @@ export async function fetchSiteSettings(force = false): Promise<SiteSettings | n
     const settings: SiteSettings = {
       mode: data.mode,
       redirectUrl: typeof data.redirectUrl === 'string' ? data.redirectUrl : '',
+      // Only an absent field falls back: a Worker that says `funnelUrl: ''` has been told to
+      // hide the button, and that decision has to reach the page.
+      funnelUrl: normaliseFunnel(data.funnelUrl),
       ads: normaliseAds(data.ads),
       // Only an explicit false stops the asks; a Worker that never heard of the
       // switch does count views, and its numbers must keep arriving.
@@ -334,6 +373,8 @@ interface SettingsValue {
   mode: SiteMode | null
   isDirect: boolean
   redirectUrl: string
+  /** '' = hidden by the owner. Seeded with DEFAULT_FUNNEL_URL so no page ever loses it. */
+  funnelUrl: string
   ads: AdConfig
   refresh: () => Promise<void>
 }
@@ -343,6 +384,7 @@ const SettingsContext = createContext<SettingsValue | null>(null)
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const [mode, setMode] = useState<SiteMode | null>(() => cachedMode())
   const [redirectUrl, setRedirectUrl] = useState('')
+  const [funnelUrl, setFunnelUrl] = useState(DEFAULT_FUNNEL_URL)
   const [ads, setAds] = useState<AdConfig>(() => ({ ...EMPTY_ADS }))
 
   // `force` defaults to true because every caller except the first mount is a
@@ -354,6 +396,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     if (next) {
       setMode(next.mode)
       setRedirectUrl(next.redirectUrl)
+      setFunnelUrl(next.funnelUrl)
       setAds(next.ads)
       return
     }
@@ -382,8 +425,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [refresh])
 
   const value = useMemo<SettingsValue>(
-    () => ({ mode, isDirect: mode === 'direct', redirectUrl, ads, refresh }),
-    [mode, redirectUrl, ads, refresh],
+    () => ({ mode, isDirect: mode === 'direct', redirectUrl, funnelUrl, ads, refresh }),
+    [mode, redirectUrl, funnelUrl, ads, refresh],
   )
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>

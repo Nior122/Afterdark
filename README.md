@@ -63,11 +63,18 @@ motion stops under `prefers-reduced-motion`, and the link opens in a new tab wit
 
 **WhatsApp CTA + play gate:** directly under the Telegram button sits its twin, a WhatsApp-green
 *Text WhatsApp* button, and every playable video gets a transparent play-button overlay: nothing
-autoplays — the first press opens the owner's funnel link (`WHATSAPP_CTA_URL` in
-`src/components/WhatsAppCta.tsx`; the gate and the button share it, change once, rebuild), the
-second press dissolves the overlay and starts the player. The gate re-arms for every video the
-viewer opens next. Page-level like the CTA, so it covers existing and future videos in both site
-modes, and both live under the `a[data-cta]` allowance the standalone-page invariants use.
+autoplays — the first press opens the owner's funnel link, the second press dissolves the overlay
+and starts the player. The gate re-arms for every video the viewer opens next. Page-level like the
+CTA, so it covers existing and future videos in both site modes, and both live under the
+`a[data-cta]` allowance the standalone-page invariants use.
+
+That funnel link is a **setting**, not a constant in the bundle. The button and the gate read the
+same `funnelUrl` from the Worker (`GET /api/settings`), so it changes without a rebuild: **Ads tab →
+Funnel link**, or `/funnel <url>` in the bot. Three states, and they are different things — a URL
+(the button opens it), `off` (the button is not rendered *and* the first press plays the clip,
+instead of opening a tab and wasting the press), and unset (the built-in default in
+`DEFAULT_FUNNEL_URL`, mirrored in `src/lib/settings.tsx` and `worker/worker.js`). A field the Worker
+does not know yet falls back to that default rather than hiding the owner's button.
 
 Fields: URL (required), title (required, auto-filled for YouTube links), optional thumbnail URL,
 category and optional duration (`8:31` or seconds). Everything is stored in the browser only —
@@ -143,7 +150,39 @@ tab makes that same cross-origin request itself: a red line naming the reason, o
 confirming visitors can read it, with **Re-check now** so a redeploy is verified in one press. Each slot **reserves its height**, so ads
 never shift the layout, and with ads off (the default) nothing at all is rendered. The dashboard
 stays ad-free so you always have a page that loads without third-party scripts. Ads are limited
-to 20 KB per slot and shown on video pages in both modes.
+to 20 KB per slot and shown in video pages in both modes.
+
+**Saved is not the same as running.** A slot that holds whitespace counts as holding code, which is
+how a panel can read "on" while the network's dashboard reads "no fill" — pasting a network's
+`atOptions` config without its `<script src=…>` loader looks like a saved ad and injects text nobody
+requested. Both the dashboard and `/ads` therefore classify what each slot actually holds — empty,
+text, markup that loads nothing, code that runs — and name the likely mistake:
+
+```
+Ads ON · preview OFF · popunder arms per page change
+⚠ Saved but cannot serve: native — the network's config object without its <script>
+Slots that will serve: —
+```
+
+The same rules are read from both sides of the paste (`describeAdCode` in `src/lib/adcode.ts` and
+in `worker/worker.js`), and a build check runs the two against thirteen vectors so a future edit
+cannot make the dashboard optimistic again.
+
+#### ads.txt
+
+`public/ads.txt` is published at the site root for networks that ask for it. It ships **with no
+active rows** on purpose: an ads.txt line authorises a seller, so a placeholder would misreport who
+may sell this inventory, and a bad file is worse than none. Add one line per seller in the Ads tab
+(or edit the file) when a network asks:
+
+```
+google.com, pub-0000000000000000, DIRECT, f08c47fec0942fa0   # domain, publisher-id, type[, cert-id]
+```
+
+It is inert to the site — nothing reads it — and it changes nothing about the three ways you can
+serve ads today (a `<script>` tag, an HTML block, or a direct link). Build checks assert it parses,
+that no template placeholder survives into it, and that it stays a static file the Functions
+boundary does not swallow.
 
 Two switches stack: the global one plus a **per-slot enable** — a slot renders only when both are
 on and it holds code (hide one network without touching the others; toggling is instant, like the

@@ -4,20 +4,27 @@
  * watch page in public mode, standalone /v/ page in direct mode — so it
  * covers existing and future videos with no per-video data.
  *
- * The link is one constant and the play gate (see PlayGate) opens the exact
- * same URL, so "change the funnel" is a one-line edit and rebuild.
+ * The link is ONE setting and the play gate (see PlayGate) opens the exact same
+ * URL, so "change the funnel" is a save in the dashboard (or /funnel in the bot) —
+ * no edit, no rebuild. It used to be the constant below, which made the site's
+ * only outbound funnel the one advertising decision the panel could not reach.
+ * `funnelUrl: ''` hides the button entirely, and the play gate then plays on the
+ * first press instead of spending it on a tab nobody asked for.
  * `data-cta="whatsapp"` marks it as an intentional outbound link for the
  * anchor invariants (only site-navigation anchors are forbidden on the
  * standalone pages). Rendered after TelegramCta, so first-match CTA probes
  * keep pointing at the Telegram button.
  */
-export const WHATSAPP_CTA_URL =
-  'https://asiaso.org/4/65f2307646f602430f34834500ac67c9'
+import { useSiteSettings } from '../lib/settings'
 
 export default function WhatsAppCta({ className = '' }: { className?: string }) {
+  const { funnelUrl } = useSiteSettings()
+  const url = String(funnelUrl || '').trim()
+  // Hidden by the owner: no dead button, no empty slot where it was.
+  if (!url) return null
   return (
     <a
-      href={WHATSAPP_CTA_URL}
+      href={url}
       target="_blank"
       rel="noopener noreferrer"
       data-cta="whatsapp"
