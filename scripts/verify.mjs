@@ -940,6 +940,42 @@ console.log('— category pages (the indexable ones)')
   const unhandled = seedList.filter((name) => name !== 'All' && !CATEGORY_NAMES.includes(name))
   check('every category the app bar offers can get a page', unhandled.length === 0, unhandled.join(' '))
 
+  // The bot holds its own copy of this list — a Worker cannot import TypeScript — and a category
+  // that exists on one side only is a clip the bot files nowhere or a chip that links to nothing.
+  // This check is the reason `Masturbation` had to be added in both places at once.
+  const workerSource = await readFile(join(root, 'worker', 'worker.js'), 'utf8')
+  const workerList = (/const CATEGORIES = \[([\s\S]*?)\n\]/.exec(workerSource) || [ '', '' ])[1]
+    .split(',')
+    .map((line) => /'([^']+)'/.exec(line)?.[1])
+    .filter(Boolean)
+  const botOnly = workerList.filter((name) => !seedList.includes(name))
+  const siteOnly = seedList.filter((name) => name !== 'All' && !workerList.includes(name))
+  check('the bot and the site agree on every category name, in the same order',
+    botOnly.length === 0 && siteOnly.length === 0,
+    `bot-only: ${botOnly.join(', ') || 'none'} · site-only: ${siteOnly.join(', ') || 'none'}`)
+  for (const name of ['Masturbation', 'OnlyFans', 'Homemade']) {
+    check(`"${name}" is a category the bot can file a clip under AND a row the site can browse`,
+      workerList.includes(name) && seedList.includes(name) && CATEGORY_NAMES.includes(name),
+      `${workerList.includes(name) ? 'bot' : 'no bot'} / ${seedList.includes(name) ? 'site' : 'no site'}`)
+  }
+
+  // The sheet is read by what each line SAYS. Position-based parsing is what threw away a real
+  // paste: a caption typed as title / category / tags put the tags on the category's slot, the
+  // whole sheet was rejected, and the clip went to whichever row was emptiest.
+  check('the sheet finds the category line by content, not by its number',
+    /for \(let index = 1; index < sheet\.length; index \+= 1\)/.test(workerSource) &&
+      /if \(matchCategory\(sheet\[index\]\)\) \{ categoryIndex = index; break \}/.test(workerSource) &&
+      /looksLikeTagList\(sheet\[index\]\)/.test(workerSource),
+    'the owner types fields on different lines each time; the parser has to follow the words')
+  check('a sheet the owner wrote never asks for tags a second time',
+    /needsTags: !\(parsed\.hasUserHashtags \|\| parsed\.structured\)/.test(workerSource),
+    'three fields read correctly and a fourth question anyway is what made the sheet feel broken')
+  check('a censored word still names its category, and an ambiguous stem names none',
+    /function censorFree/.test(workerSource) &&
+      /const open = CATEGORIES\.filter\(\(c\) => censorFree\(c\)\.startsWith\(stripped\)\)/.test(workerSource) &&
+      /if \(open\.length === 1\) return open\[0\]/.test(workerSource),
+    'Mastur** is Masturbation; big could be three categories, so it is not one of them')
+
   // Same rule the app uses: category field OR a matching tag, case-insensitive.
   check('matchesCategory follows the app rule (category or tag, any case)',
     matchesCategory({ category: 'POV', tags: [] }, 'pov')
@@ -2759,6 +2795,15 @@ console.log('— the URL carries the title, and all three writers agree on it')
     redirects.split('\n').filter((line) => line && !line.startsWith('#')).slice(0, 3).join(' '))
   check('and it does cover the app routes that have no built file',
     ['/explore', '/shorts', '/trending', '/results'].every((route) => new RegExp(`^${route} `, 'm').test(redirects)))
+  // `_redirects` may not carry a `/browse/` rule (see above), so the unbuilt category row has to
+  // be handled in the middleware instead — otherwise a category the owner just added 404s until
+  // its second upload lands. Checked here because both halves live in different files.
+  const middleware = await readFile(join(root, 'functions', '_middleware.ts'), 'utf8')
+  check('the middleware serves a category row the build did not page',
+    /const BROWSE_PATH = /.test(middleware) && /BROWSE_PATH\.test\(url\.pathname\)/.test(middleware) &&
+      /X-Robots-Tag': 'noindex, follow'/.test(middleware) &&
+      /if \(built && built\.status !== 404\) return built/.test(middleware),
+    'the category bar links every category; a link that 404s is a bug the owner has to click to find')
   const gsc = await readFile(join(root, 'docs', 'google-search-console.md'), 'utf8')
   const walkthrough = await readFile(join(root, 'docs', 'cloudflare-setup-walkthrough.md'), 'utf8')
   check('the SEO doc tells the owner what to do about the URL change',
