@@ -129,6 +129,49 @@ function previewHop(request: Request, url: URL): string {
 
 /** The dashboard's two canonical URL variants — served with a 200, never a 308. */
 const ADMIN_PATH = /^\/admin\/?$/
+/**
+ * A category row: `/browse/<slug>/`. Only a category holding at least two clips gets a
+ * prerendered file — that is the deliberate SEO rule, because a one-clip listing is a copy
+ * of that clip's page and reads as a doorway. The CATEGORY BAR, though, lists every category
+ * the site knows, and it has to stay honest: a name the owner added (Masturbation, OnlyFans)
+ * is a chip on every page from the moment it ships, and it cannot be allowed to answer 404
+ * until the second upload lands. So an unbuilt row is served from the app shell, which renders
+ * "Nothing in <category> yet" from the live catalogue, and it is marked `noindex, follow` so
+ * the SEO rule below the surface is unchanged: the thin row is browsable, never indexable.
+ */
+const BROWSE_PATH = /^\/browse\/[a-z0-9][a-z0-9-]{1,60}\/?$/
+/** Only a navigational GET/HEAD on a category row, never an API call or an asset. */
+function BROWSE_ROW(request: Request, url: URL): boolean {
+  if (!BROWSE_PATH.test(url.pathname)) return false
+  return request.method === 'GET' || request.method === 'HEAD'
+}
+
+/**
+ * Answer a category row the build did not page. `next()` is asked first, so a prerendered
+ * file — its Open Graph head, its sitemap-matching body, its `_headers` cache entry — is
+ * served exactly as Pages would serve it. Only a 404 from that lookup is rewritten, and only
+ * into the app shell, which renders "Nothing in <category> yet" from the live catalogue.
+ */
+async function serveBrowseRow(context: Context, url: URL): Promise<Response> {
+  const { request } = context
+  if (!context.env.ASSETS) return context.next()
+  const built = await context.next()
+  if (built && built.status !== 404) return built
+  const shell = await context.env.ASSETS.fetch(new URL('/index.html', url).toString())
+  if (shell.ok) {
+    return new Response(request.method === 'HEAD' ? null : shell.body, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Robots-Tag': 'noindex, follow',
+      },
+    })
+  }
+  if (built) return built
+  return new Response(null, { status: 404 })
+}
+
 /** Anything with a file extension is an asset request, never a page. */
 const HAS_EXTENSION = /\.[a-z0-9]{2,5}$/i
 
@@ -394,19 +437,23 @@ export async function onRequest(context: Context): Promise<Response> {
   if (VIDEO_ANY.test(url.pathname) || WATCH_ANY.test(url.pathname)) return serveVideo(context, url)
 
   const origin = feedOrigin(env)
-  if (!origin) return context.next()
+  if (!origin) return BROWSE_PATH.test(url.pathname) ? serveBrowseRow(context, url) : context.next()
 
   if (!isNavigation(request, url.pathname)) return context.next()
 
   const target = redirectTarget(await readSettings(origin), url)
-  if (!target) return context.next()
+  if (target) {
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: target,
+        'Cache-Control': 'no-store, max-age=0',
+        Vary: 'Accept',
+      },
+    })
+  }
 
-  return new Response(null, {
-    status: 302,
-    headers: {
-      Location: target,
-      'Cache-Control': 'no-store, max-age=0',
-      Vary: 'Accept',
-    },
-  })
+  if (BROWSE_ROW(request, url)) return serveBrowseRow(context, url)
+
+  return context.next()
 }
