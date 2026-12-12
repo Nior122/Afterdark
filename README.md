@@ -167,6 +167,15 @@ Discovery never depends on internal links, in either mode:
 - `robots.txt` is `User-agent: *` / `Allow: /` / `Disallow: /admin` / `Sitemap: …/sitemap.xml` —
   the public catalogue is fully open, the admin console is kept out of the index, and crawlers get
   exactly the same HTML visitors get (no cloaking).
+- **The pre-mount paint.** The build writes real headings and links *inside*
+  `<div id="root">` for crawlers, and the browser paints that before React can replace
+  it — so it is written in the app's own classes, and `index.html` carries an inline
+  rule painting the theme's light and dark surfaces before the stylesheet arrives.
+  Without both, every page opens with a few hundred milliseconds of browser-default
+  markup on a white background: what looks like raw HTML flashing. `npm run verify`
+  checks that every class those blocks use exists in the shipped CSS, that the class
+  strings still match the components they were copied from, and that the paint literals
+  still match `src/index.css`.
 - Every clip's canonical page — `/<id>`-and-title at **`/watch/<id>/<slug>/`** — is a real static
   file with its own `<title>`, meta description, `<meta name="robots" content="index, follow">`,
   canonical URL, Open Graph + Twitter cards (`summary_large_image`) and a schema.org `VideoObject`
@@ -406,6 +415,7 @@ src/
   pages/         one component per route (DirectVideoPage, AdminPage, NotFoundPage…)
 scripts/
   prerender.mjs       static /watch/<id>/<slug>/ + /v/<id>/ pages, sitemap.xml, robots.txt, 404 shell
+                      written in the app’s own classes (STATIC in seo.mjs) — see “the pre-mount paint”
   verify.mjs          checks the built HTML against the indexing rules
   verify:dom          mounts the app in jsdom (needs `npm i --no-save jsdom`)
 functions/_middleware.ts  Pages middleware: direct-mode 302, new-video fallback

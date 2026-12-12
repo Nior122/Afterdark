@@ -55,6 +55,32 @@
         }
       })()
     </script>
+    <!--
+      The pre-mount paint. React replaces the root's children, and until it does the
+      document is the static metadata prerender.mjs writes for crawlers — which used to
+      appear as browser-default markup on a white page, because the app's own dark
+      surface comes from a class React adds. A few hundred milliseconds of that on every
+      page is what looked like raw HTML flashing before the page loads.
+
+      These are literals rather than the theme's CSS variables on purpose: this rule has
+      to hold before the stylesheet arrives, and a variable defined in that stylesheet
+      cannot style the wait for it. verify.mjs pins both pairs against the values in
+      src/index.css, so flipping the theme there without flipping this is a build
+      failure, not a white flash on a dark site.
+    -->
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #ffffff;
+        color: #262626;
+      }
+      html.dark,
+      html.dark body {
+        background: #0b0b0d;
+        color: #cfcfd6;
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>

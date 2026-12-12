@@ -552,18 +552,96 @@ export function collectionJsonLd(siteUrl, page) {
  * (src/pages/DirectVideoPage.tsx prints the identical `<h1>` and description).
  * Nothing invented, nothing shown only to a crawler — React simply replaces it.
  */
+/**
+ * Class strings for the markup this file writes INSIDE `<div id="root">`.
+ *
+ * The build puts real content in the mount point so a crawler that reads the raw
+ * document — Bing first, Google before it runs your bundle — finds headings,
+ * captions and links instead of an empty div. What the comment above it used to
+ * promise, "so a visitor never sees this list", was untrue in time: the HTML paints
+ * once it has parsed and the stylesheet has arrived, while React can only replace it
+ * after the module bundle has downloaded, parsed and executed. On a cold cache that
+ * gap is a few hundred milliseconds of browser-default markup — an oversized heading
+ * at the top-left of a WHITE page, because the app's own background comes from a
+ * class React adds — on every page of the site. That is the flash of raw HTML this
+ * exists to remove.
+ *
+ * So the prerendered blocks are written in the app's own type scale and surfaces.
+ * Each string is copied from the component that renders the same element after mount,
+ * and `npm run verify` asserts both halves of that promise: every class emitted here
+ * really exists in the shipped stylesheet (a Tailwind content-scan miss shows up
+ * nowhere in the build output and only on a screen), and every string still appears
+ * in the component it was taken from (a class list that drifts is a layout jump, not
+ * a handover).
+ *
+ * Not cloaking: same text, same links, same heading levels as the app renders at the
+ * same URL. Only the presentation of the pre-mount moment changes, and it changes
+ * towards what the visitor sees a moment later.
+ */
+export const STATIC = {
+  // src/pages/DirectVideoPage.tsx
+  videoMain: 'mx-auto w-full max-w-[1100px] px-3 py-5 sm:px-6 sm:py-10',
+  playerBox: 'relative w-full overflow-hidden rounded-2xl bg-black',
+  videoH1: 'mt-5 text-pretty text-[19px] font-bold leading-[1.35] tracking-[-0.015em] text-ink sm:text-[24px]',
+  videoCaption: 'mt-3 max-w-[70ch] text-[13px] leading-[1.7] text-muted sm:text-[13.5px]',
+  videoMeta: 'mt-3 max-w-[70ch] text-[12.5px] leading-relaxed text-faint',
+  // src/App.tsx — the catalogue shell (`min-h-screen bg-surface` + its main element)
+  shell: 'min-h-screen bg-surface',
+  main: 'px-4 pb-24 sm:px-5 xl:px-6',
+  // src/components/PageHeading.tsx
+  headingH1: 'text-[26px] font-extrabold tracking-[-0.035em] text-ink',
+  headingSub: 'mt-1 text-[13.5px] text-muted',
+  // src/pages/BrowsePage.tsx — the trail collectionJsonLd() publishes a
+  // BreadcrumbList for: same labels, same order, same aria-current.
+  crumbNav: 'px-1 pb-1 text-[12.5px] text-muted',
+  crumbSep: 'px-1.5',
+  crumbHere: 'text-ink',
+  // The clip lists have no element to copy: after mount the app draws these as cards.
+  // A list is the honest pre-mount shape, so it borrows the app's reading type instead
+  // of the browser default — caption-sized, ink-coloured links, the site's own hover.
+  list: 'mt-4 space-y-1.5 text-[13.5px] leading-relaxed text-body',
+  listLink: 'text-ink transition hover:text-brand-700',
+  listNote: 'text-faint',
+}
+
 export function videoBody(video) {
   const caption = String(video.description || '').replace(/\s+/g, ' ').trim()
   // "—" is the UI's placeholder for "unknown", not a fact to publish.
   const real = (value) => String(value ?? '').trim().replace(/^[\s\u2013\u2014-]+|[\s\u2013\u2014-]+$/g, '')
   const bits = [video.category, video.duration].map(real).filter((bit) => bit && bit !== 'All')
   return [
-    `<h1>${escapeHtml(String(video.title || '').trim())}</h1>`,
-    caption ? `<p>${escapeHtml(caption)}</p>` : '',
-    bits.length ? `<p>${bits.map((bit) => escapeHtml(bit)).join(' · ')}</p>` : '',
+    `<main class="${STATIC.videoMain}">`,
+    // The player box the app draws in this same spot, at the clip's own ratio.
+    // Without it the title sits at the top of the page and then drops by a player's
+    // height the moment React mounts: the styled flash becomes a shifting one, which
+    // reads just as broken. Padding-bottom rather than `aspect-video`, because the
+    // ratio IS known here — the app cannot know it until the file's metadata arrives,
+    // so this is the one moment the box can be right from the first pixel.
+    playerPlaceholder(video),
+    `<h1 class="${STATIC.videoH1}">${escapeHtml(String(video.title || '').trim())}</h1>`,
+    caption ? `<p class="${STATIC.videoCaption}">${escapeHtml(caption)}</p>` : '',
+    bits.length
+      ? `<p class="${STATIC.videoMeta}">${bits.map((bit) => escapeHtml(bit)).join(' · ')}</p>`
+      : '',
+    '</main>',
   ]
     .filter(Boolean)
     .join('\n    ')
+}
+
+/**
+ * A reserved rectangle where the player will be, or '' when the clip's own ratio is
+ * unknown. Guards against a feed row with width/height of 0 (never probed, and the
+ * test fixtures) and against a ratio so extreme it can only be bad metadata: a page
+ * without a box is better than a screen-tall black rectangle.
+ */
+function playerPlaceholder(video) {
+  const w = Number(video?.width) || 0
+  const h = Number(video?.height) || 0
+  if (w < 2 || h < 2) return ''
+  const ratio = h / w
+  if (ratio < 0.3 || ratio > 3) return ''
+  return `<div class="${STATIC.playerBox}" style="padding-bottom:${(ratio * 100).toFixed(2)}%" aria-hidden="true"></div>`
 }
 
 /** The per-category <head>, same shape as buildHead so the checks are shared. */
@@ -602,8 +680,8 @@ export function categoryBody(page, { basePath = '/' } = {}) {
     .reverse()
     .map((video) => {
       const bits = [video.duration, video.category].filter(Boolean).map((bit) => String(bit).trim()).join(' · ')
-      return `      <li><a href="${basePath}${videoHref(video)}">${escapeHtml(String(video.title).trim())}</a>${
-        bits ? `<span> — ${escapeHtml(bits)}</span>` : ''
+      return `      <li><a class="${STATIC.listLink}" href="${basePath}${videoHref(video)}">${escapeHtml(String(video.title).trim())}</a>${
+        bits ? `<span class="${STATIC.listNote}"> — ${escapeHtml(bits)}</span>` : ''
       }</li>`
     })
     .join('\n')
@@ -614,20 +692,23 @@ export function categoryBody(page, { basePath = '/' } = {}) {
     // guidance for breadcrumb markup is that it should describe a trail a visitor
     // can actually see on the page, so the prerendered body carries it too: same
     // labels, same order, same aria-current as src/pages/BrowsePage.tsx.
-    `<nav aria-label="Breadcrumb">`,
-    '    <ol>',
-    `      <li><a href="${basePath}">Home</a></li>`,
-    `      <li aria-current="page">${escapeHtml(page.name)}</li>`,
-    '    </ol>',
-    '  </nav>',
-    `<h1>${escapeHtml(page.name)}</h1>`,
-    `<p>${escapeHtml(meta.description)}</p>`,
+    `<div class="${STATIC.shell}">`,
+    `<main class="${STATIC.main}">`,
+    `<nav aria-label="Breadcrumb" class="${STATIC.crumbNav}">`,
+    `  <a class="${STATIC.listLink}" href="${basePath}">Home</a>`,
+    `  <span aria-hidden="true" class="${STATIC.crumbSep}">›</span>`,
+    `  <span aria-current="page" class="${STATIC.crumbHere}">${escapeHtml(page.name)}</span>`,
+    '</nav>',
+    `<h1 class="${STATIC.headingH1}">${escapeHtml(page.name)}</h1>`,
+    `<p class="${STATIC.headingSub}">${escapeHtml(meta.description)}</p>`,
     `<nav aria-label="Clips in ${escapeHtml(page.name)}">`,
-    '    <ol>',
+    `  <ul class="${STATIC.list}">`,
     items,
-    '    </ol>',
-    '  </nav>',
-    `  <p><a href="${basePath}">All clips on ${escapeHtml(SITE_NAME)}</a></p>`,
+    '  </ul>',
+    '</nav>',
+    `<p class="${STATIC.list}"><a class="${STATIC.listLink}" href="${basePath}">All clips on ${escapeHtml(SITE_NAME)}</a></p>`,
+    '</main>',
+    '</div>',
   ].join('\n    ')
 }
 
@@ -642,10 +723,17 @@ export function categoryNavHtml(pages, { basePath = '/', limit = 24 } = {}) {
   const items = picks
     .map(
       (page) =>
-        `      <li><a href="${basePath}browse/${page.slug}/">${escapeHtml(page.name)}</a> <span>(${page.videos.length})</span></li>`,
+        `      <li><a class="${STATIC.listLink}" href="${basePath}browse/${page.slug}/">${escapeHtml(page.name)}</a> <span class="${STATIC.listNote}">(${page.videos.length})</span></li>`,
     )
     .join('\n')
-  return ['<nav aria-label="Categories">', '    <h2>Categories</h2>', '    <ul>', items, '    </ul>', '  </nav>'].join('\n    ')
+  return [
+    '<nav aria-label="Categories">',
+    `  <h2 class="${STATIC.headingSub}">Categories</h2>`,
+    `  <ul class="${STATIC.list}">`,
+    items,
+    '  </ul>',
+    '</nav>',
+  ].join('\n    ')
 }
 
 /**
@@ -751,5 +839,10 @@ export function feedToSeoVideo(v) {
     updatedAt: v.updatedAt || null,
     views: Number(v.views) || 0,
     videoUrl: v.streamUrl || v.sourceUrl,
+    // Only for the pre-mount player rectangle (playerPlaceholder above): the box the
+    // app will draw has this ratio, and reserving the wrong height is a layout jump
+    // dressed up as a fix. Zero stays zero — an unknown ratio draws no box.
+    width: Number(v.width) || 0,
+    height: Number(v.height) || 0,
   }
 }

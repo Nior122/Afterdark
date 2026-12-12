@@ -187,6 +187,123 @@ console.log('— shared SEO module (functions/_middleware.ts imports the same)')
     `applyHead()'s title/robots regexes eat this: ${tagged[0]?.replace(/\s+/g, ' ').slice(0, 90) || ''}`)
 }
 
+console.log('— the pre-mount paint (the flash of raw HTML)')
+{
+  /**
+   * prerender.mjs writes content INSIDE the mount point, and the browser paints that
+   * before React can replace it. Unstyled, it was a few hundred milliseconds of
+   * browser-default markup on a white page on every page of the site — the thing that
+   * looks like "raw HTML flashing". Three things have to stay true for that to stay
+   * fixed, and none of them are visible in the build output:
+   *
+   *   1. every class the static blocks use exists in the shipped stylesheet. Tailwind
+   *      v4 generates utilities from files it scans; a class only scripts/ uses today
+   *      is generated today, and silently stops being generated the day someone adds
+   *      an `@source` line or moves a file. The page still renders, still passes every
+   *      SEO check, and the flash comes back.
+   *   2. the class strings are still the ones the app's own components use, or the
+   *      handover becomes a layout jump instead of a swap.
+   *   3. the inline paint in index.html still matches the theme's own values, since it
+   *      exists precisely to be right before that stylesheet arrives.
+   */
+  const cssFiles = (await readdir(join(dist, 'assets'))).filter((file) => file.endsWith('.css'))
+  check('the build shipped a stylesheet to test against', cssFiles.length > 0, JSON.stringify(cssFiles))
+  const css = (await Promise.all(cssFiles.map((file) => readFile(join(dist, 'assets', file), 'utf8')))).join('')
+  // Selectors escape the punctuation in arbitrary values (`.text-[13\.5px]`,
+  // `.sm\:px-6`); dropping the backslashes makes them comparable to a class token.
+  const flat = css.replace(/\\/g, '')
+  const { STATIC } = await import('./seo.mjs')
+
+  const bodies = ['index.html', '404.html', 'v/_shell.html',
+    ...videos.map((video) => [canonicalFile(video), legacyFile(video)]).flat(),
+    ...categoryLocs.map((loc) => `browse/${decodeURIComponent(loc.replace(/^.*\/browse\//, '').replace(/\/$/, ''))}/index.html`)]
+  const unstyled = []
+  const unknown = new Set()
+  const seenClasses = new Set()
+  for (const name of bodies) {
+    const html = await read(name)
+    const at = html.indexOf('id="root"')
+    if (at < 0) continue
+    const segment = html.slice(at, html.indexOf('</body>', at))
+    for (const match of segment.matchAll(/class="([^"]+)"/g)) {
+      for (const cls of match[1].split(/\s+/).filter(Boolean)) {
+        seenClasses.add(cls)
+        if (!flat.includes(`.${cls}`)) unknown.add(cls)
+      }
+    }
+    // A text element with no class is a browser default: this is the exact shape the
+    // flash had, so nothing like it may come back. (Structural tags are exempt — the
+    // wrappers and list items carry no styling of their own.)
+    for (const tag of segment.matchAll(/<(h1|h2|p|a|li|ol|ul)\b([^>]*)>/g)) {
+      if (!/\bclass=/.test(tag[2]) && /<(h1|h2|p|a)\b/.test(tag[0])) {
+        unstyled.push(`${name}: ${tag[0].slice(0, 48)}`)
+      }
+    }
+  }
+  check('every class in the prerendered body exists in the shipped CSS',
+    unknown.size === 0, [...unknown].join(' '))
+  check('and no text element in it ships unstyled', unstyled.length === 0, unstyled.slice(0, 3).join(' | '))
+  const homeHtml = await read('index.html')
+  const homeRoot = homeHtml.slice(homeHtml.indexOf('id="root"'))
+  check('the catalogue page paints the app shell before React',
+    /class="[^"]*min-h-screen bg-surface"[^>]*>[\s\S]{0,400}<main/.test(homeRoot),
+    'no shell wrapper inside #root')
+
+  // The reserved player rectangle is pure arithmetic, and arithmetic that is wrong by
+  // a factor of 100 still renders — a 0.56% strip instead of a player. Test the number,
+  // not the intent: padding-bottom is a percentage of the box's own WIDTH.
+  const { videoBody } = await import('./seo.mjs')
+  const box = (w, h) => (/padding-bottom:([0-9.]+)%/.exec(videoBody({ id: 'x', title: 'T', width: w, height: h })) || [])[1]
+  check('the reserved player box holds the clip’s own aspect',
+    box(1920, 1080) === '56.25' && box(1080, 1920) === '177.78' && box(1000, 1000) === '100.00',
+    `16:9=${box(1920, 1080)} 9:16=${box(1080, 1920)} 1:1=${box(1000, 1000)}`)
+  check('and a clip with no known ratio reserves nothing',
+    !/padding-bottom/.test(videoBody({ id: 'x', title: 'T', width: 0, height: 0 })) &&
+      !/padding-bottom/.test(videoBody({ id: 'x', title: 'T' })),
+    'a 0x0 row would draw a black stripe across the page')
+
+  // 2 — the mirrors are still mirrors.
+  const appSources = ['src/pages/DirectVideoPage.tsx', 'src/App.tsx', 'src/components/PageHeading.tsx', 'src/pages/BrowsePage.tsx']
+    .map((file) => [file, readFileSync(join(root, file), 'utf8')])
+  const mirrored = {
+    videoMain: 'src/pages/DirectVideoPage.tsx',
+    videoH1: 'src/pages/DirectVideoPage.tsx',
+    videoMeta: 'src/pages/DirectVideoPage.tsx',
+    shell: 'src/App.tsx',
+    main: 'src/App.tsx',
+    headingH1: 'src/components/PageHeading.tsx',
+    headingSub: 'src/components/PageHeading.tsx',
+    crumbNav: 'src/pages/BrowsePage.tsx',
+  }
+  const drifted = Object.entries(mirrored)
+    .filter(([key, file]) => !appSources.find(([name]) => name === file)?.[1].includes(`"${STATIC[key]}"`))
+    .map(([key, file]) => `${key} (${file})`)
+  check('the static blocks still use the app’s own class strings',
+    drifted.length === 0, `drifted from the component: ${drifted.join(', ')}`)
+
+  // 3 — the paint before the paint.
+  const theme = readFileSync(join(root, 'src', 'index.css'), 'utf8')
+  const shellStyle = readFileSync(join(root, 'index.html'), 'utf8')
+  const themeBlock = /@theme\s*\{([\s\S]*?)\n\}/.exec(theme)?.[1] || ''
+  const lightSurface = (themeBlock.match(/--color-surface:\s*(#[0-9a-f]+)/i) || [])[1] || ''
+  const darkBlock = /\.dark\s*\{([\s\S]*?)\}/.exec(theme)?.[1] || ''
+  const darkSurface = (darkBlock.match(/--color-surface:\s*(#[0-9a-f]+)/i) || [])[1] || ''
+  const darkBody = (darkBlock.match(/--color-body:\s*(#[0-9a-f]+)/i) || [])[1] || ''
+  const lightBody = (themeBlock.match(/--color-body:\s*(#[0-9a-f]+)/i) || [])[1] || ''
+  check('the shell paints the theme’s own surfaces, light and dark',
+    [lightSurface, lightBody, darkSurface, darkBody].every(Boolean) &&
+      shellStyle.includes(lightSurface) && shellStyle.includes(lightBody) &&
+      shellStyle.includes(darkSurface) && shellStyle.includes(darkBody),
+    JSON.stringify({ lightSurface, lightBody, darkSurface, darkBody }))
+  check('that inline paint shipped into dist', (await read('index.html')).includes('html.dark'), 'no pre-theme rule in the built page')
+  // A comment in this file that contains markup gets eaten by applyHead()'s regexes
+  // (the bug that deleted a verification tag last round). Same hazard, second guard.
+  const comments = [...shellStyle.matchAll(/<!--[\s\S]*?-->/g)].map((m) => m[0])
+  check('no comment in the template contains literal markup',
+    comments.filter((c) => /<\/?(?:title|meta|link|head|body|style|script)\b/i.test(c)).length === 0,
+    comments.find((c) => /<\/?(?:title|meta|link|head|body|style|script)\b/i.test(c))?.replace(/\s+/g, ' ').slice(0, 80))
+}
+
 console.log('— admin and unknown paths')
 for (const name of ['404.html', 'admin/index.html']) {
   const html = await read(name)
@@ -827,7 +944,8 @@ console.log('— category pages (the indexable ones)')
         && (html.match(/name="RATING"/g) || []).length === 1,
       `robots="${robotsClaim}" rating=$((html.match(/name="rating"/g) || []).length) RATING=$((html.match(/name="RATING"/g) || []).length)`)
     check(`${page.slug}: a heading names the category`,
-      html.includes(`<h1>${page.name}</h1>`) || html.includes(`<h1>${escapeHtml(page.name)}</h1>`))
+      new RegExp(`<h1[^>]*>${escapeHtml(page.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</h1>`).test(html),
+      `no h1 for "${page.name}"`)
     const title = /<title>([^<]*)<\/title>/.exec(html)?.[1] || ''
     check(`${page.slug}: title fits a search result`, title.length > 0 && title.length <= 60, `${title.length} "${title}"`)
     const desc = /<meta name="description" content="([^"]*)"/.exec(html)?.[1] || ''
@@ -1235,7 +1353,7 @@ console.log('— crawler-visible text on video pages')
     }
     const body = /<div id="root">([\s\S]*?)\n  <\/div>/.exec(html)?.[1] || ''
     if (!body) continue
-    if (!body.includes(`<h1>${escapeHtml(String(video.title).trim())}</h1>`)) wrongTitle += 1
+    if (!new RegExp(`<h1[^>]*>${escapeHtml(String(video.title).trim()).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</h1>`).test(body)) wrongTitle += 1
     anchors += (body.match(/<a\s/g) || []).length
     if (/·\s*—|—\s*·|>\s*—\s*</.test(body)) placeholders += 1
     const caption = String(video.description || '').replace(/\s+/g, ' ').trim()

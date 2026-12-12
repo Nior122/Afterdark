@@ -99,9 +99,11 @@ Once verified: **Sitemaps → Add a new sitemap → `sitemap.xml`**.
   (those links now redirect to `/watch/<id>/` before the app mounts, so nothing that
   was ever shared points at a URL the crawler cannot read)
   follow. It is now an ordinary indexable page, canonical to `/`, carrying
-  plain text links to the newest 24 clips inside `#root` — React replaces that
-  list when it mounts, so visitors never see it, and it is text only, so nothing
-  appears in front of the age gate.
+  plain text links to the newest 24 clips inside `#root`. React replaces that list
+  when it mounts — and because the HTML paints long before that, the list is written in
+  the app's own classes, so the moment reads as the site loading rather than as raw
+  markup (see the `STATIC` block in `scripts/seo.mjs`). It stays text only: no
+  thumbnails, so nothing visual sits in front of the age gate.
 - `404.html`, `/v/_shell.html` (a video id with no page yet) and `/admin` stay
   `noindex`: those documents genuinely have nothing to rank for.
 
@@ -220,7 +222,8 @@ Nothing here is cloaked: crawlers get exactly the same pages and the same
 302 (if "direct mode" is switched on) that visitors get — which is what keeps
 this compliant with Google's doorway/cloaking policies. Every static block the
 build writes is the text the app itself renders at the same URL; React replaces
-it a moment later, so a visitor never sees a second version of the page.
+it a moment later, so nobody ever sees a second version of the page — only the same
+one, arriving.
 
 ## 6 · "Excluded by 'noindex tag'" — reading the report
 
