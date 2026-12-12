@@ -168,6 +168,13 @@ The same rules are read from both sides of the paste (`describeAdCode` in `src/l
 in `worker/worker.js`), and a build check runs the two against thirteen vectors so a future edit
 cannot make the dashboard optimistic again.
 
+**The save is encoded, the storage is not.** The dashboard sends the ad patch to the Worker
+base64-encoded (`ads_b64`), because a POST body holding `<script src="…">` is exactly what a
+web-application firewall intercepts — and an intercepted request never reaches the Worker, so the
+box keeps showing a paste that was never stored while a plain-text save in the same box succeeds.
+Nothing about what visitors receive changes: `GET /api/settings` serves the code exactly as pasted,
+and the dashboard's verify-after-write still compares the stored bytes.
+
 And a slot whose content is **JavaScript with no wrapper is not rendered at all**. `AdSlot`
 injects with `innerHTML`, which turns plain text into page text: an `atOptions` object pasted on
 its own used to print `atOptions = { 'key' : '4011…', 'format' : 'iframe', … };` inside the ad box,

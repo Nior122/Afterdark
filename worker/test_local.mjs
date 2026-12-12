@@ -827,6 +827,71 @@ async function main() {
   }
 
   // ---------------------------------------------------------------------------
+  // The ad-code transport. Found by a real failure: a complete Adsterra paste (two
+  // `<script>` zones) never reached KV, while a plain-text save in the same box did —
+  // the signature of a request being intercepted before this Worker sees it. The
+  // dashboard now sends the patch base64-encoded and the stored value is verbatim.
+  // ---------------------------------------------------------------------------
+  console.log('— an ad tag with <script> in it survives the trip to KV')
+  {
+    const aenv = { ...env, SITE_URL: 'https://amateurbae.com', ADMIN_TOKEN: 'admin-secret', VIDEOS: new MockKV() }
+    await aenv.VIDEOS.put('cfg:owner', await env.VIDEOS.get('cfg:owner'))
+    const b64 = (obj) => Buffer.from(JSON.stringify(obj), 'utf8').toString('base64')
+    const post = (body) => call(aenv, 'https://worker.test/api/admin/settings', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer admin-secret', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    const NATIVE = '<script>\n  atOptions = {\n    \'key\' : \'4011c50150722f0a7b3a8b3bb5152b33\',\n    \'format\' : \'iframe\',\n    \'height\' : 60,\n    \'width\' : 468,\n    \'params\' : {}\n  };\n</script>\n<script src="https://brijmohan.org/22/4011c50150722f0a7b3a8b3bb5152b33"></script>'
+    const BAR = '<script async="async" data-cfasync="false" src="https://brijmohan.org/21/0ba2cdb060cffb7a1f74612d97329866"></script>\n<div id="container-0ba2cdb060cffb7a1f74612d97329866"></div>'
+
+    const saved = await post({ ads_b64: b64({ native: `${NATIVE}\n\n${BAR}` }) })
+    const savedBody = await saved.json()
+    check('a POST carrying base64 stores the pasted tag exactly',
+      saved.status === 200 && savedBody.ads.native === `${NATIVE}\n\n${BAR}`,
+      `${saved.status} ${(savedBody.ads?.native || '').slice(0, 60)}`)
+    check('and the tags are still there — not stripped, not escaped',
+      (savedBody.ads.native.match(/<script/g) || []).length === 3 &&
+        savedBody.ads.native.includes('src=\"https://brijmohan.org/22/'),
+      (savedBody.ads.native.match(/<script[^>]{0,40}/g) || []).join(' | ').slice(0, 140))
+    const served = await (await call(aenv, 'https://worker.test/api/settings')).json()
+    check('the route the visitors poll serves it unchanged',
+      served.ads.native === savedBody.ads.native, `${(served.ads.native || '').length} chars served`)
+    const described = await (await call(aenv, 'https://worker.test/api/admin/settings', {
+      headers: { Authorization: 'Bearer admin-secret' },
+    })).json()
+    check('and the admin snapshot agrees, so the dashboard can verify the save',
+      described.ads.native === savedBody.ads.native, `${(described.ads.native || '').length} chars`)
+
+    const plain = await post({ ads: { footer: '<iframe src="https://ads.example/f"></iframe>' } })
+    const plainBody = await plain.json()
+    check('the plain field still works, for the bot and for an old dashboard',
+      plain.status === 200 && plainBody.ads.footer === '<iframe src="https://ads.example/f"></iframe>',
+      `${plain.status} ${plainBody.ads?.footer?.slice(0, 40)}`)
+    const both = await post({ ads: { sidebar: '<script src="https://ignored.example/a.js"></script>' }, ads_b64: b64({ sidebar: '<script src="https://encoded.example/b.js"></script>' }) })
+    const bothBody = await both.json()
+    check('when both arrive, the encoded one wins — the body a firewall saw is not the answer',
+      bothBody.ads.sidebar.includes('encoded.example') && !bothBody.ads.sidebar.includes('ignored.example'),
+      bothBody.ads?.sidebar)
+
+    const junk = await post({ ads_b64: 'not base64 at all !!!' })
+    const junkBody = await junk.json()
+    const beforeJunk = (await (await call(aenv, 'https://worker.test/api/settings')).json()).ads.native
+    check('a malformed payload is a 400 with a reason, and changes nothing',
+      junk.status === 400 && junkBody.error === 'bad-ads' &&
+        /base64/.test(String(junkBody.message)) &&
+        (await (await call(aenv, 'https://worker.test/api/settings')).json()).ads.native === beforeJunk,
+      `${junk.status} ${JSON.stringify(junkBody).slice(0, 90)}`)
+    const arrayish = await post({ ads_b64: b64([1, 2, 3]) })
+    check('base64 is not a licence to store a non-object',
+      arrayish.status === 400 && (await arrayish.json()).message === 'ads must be an object of slots.',
+      String((await call(aenv, 'https://worker.test/api/settings')).status))
+    const huge = await post({ ads_b64: 'A'.repeat(20000 * 6 + 5000) })
+    check('and the size guard runs before decoding, not after',
+      huge.status === 400 && /too large/.test(String((await huge.json()).message)), String(huge.status))
+  }
+
+  // ---------------------------------------------------------------------------
   // The funnel link: one URL the WhatsApp button and the play gate open. It used to
   // be a constant in the bundle, so the panel could not reach it. Three states have
   // to survive the round trip, and the fallback has to fail OPEN — a missing setting

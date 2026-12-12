@@ -2572,6 +2572,54 @@ console.log('— the funnel link is a setting, and ads.txt is parseable')
     /js without its script/.test(adSlotSrc),
     'the owner decides from the preview; "on" against a slot that cannot run is the lie we just had')
 
+  // The transport, not just the storage. A firewall that eats the request leaves no trace in
+  // KV, so the only defence is that the body never looks like markup in the first place.
+  const adminSrc = await readFile(join(root, 'src/lib/admin.ts'), 'utf8')
+  check('the dashboard never puts pasted ad code in a request body',
+    /setAds: \(ads: Partial<AdConfig>\) =>\s*\n\s*saveSettings\(\{ ads_b64: encodeAdPayload\(ads\) \}/.test(adminSrc) &&
+      !/saveSettings\(\{ ads[ ,}]/.test(adminSrc),
+    'the paste is stored verbatim; only the trip is encoded — `<script src=…>` in a POST is what gets intercepted')
+  check('the Worker decodes it and refuses junk before trusting it',
+    /function decodeAds64\(value\)/.test(workerSource) &&
+      /value\.length > MAX_AD_CODE \* 6 \+ 4096/.test(workerSource) &&
+      /new TextDecoder\(\)\.decode\(bytes\)/.test(workerSource) &&
+      /let adsPatch = body\.ads/.test(workerSource) &&
+      /adsPatch = decoded\.ads/.test(workerSource) &&
+      /await writeAds\(env, adsPatch\)/.test(workerSource),
+    'and the plain field still works, so the bot and an older dashboard keep saving')
+
+  // Run the Worker's own decoder, lifted out of the file, on real payloads — including the
+  // Adsterra paste this was found with. A grep cannot prove a byte-for-byte round trip.
+  const decodeBody = /function decodeAds64\(value\) \{([\s\S]*?)\n\}/.exec(workerSource)?.[1] || ''
+  check('the decoder could be extracted, so the next check is not a silent pass',
+    decodeBody.length > 200, `${decodeBody.length} chars of body`)
+  if (decodeBody.length > 200) {
+    const runDecode = new Function('MAX_AD_CODE', 'atob', 'TextDecoder', 'Uint8Array', 'JSON',
+      `return function (value) {${decodeBody}}`)(
+      20000,
+      (b64) => Buffer.from(b64, 'base64').toString('binary'),
+      TextDecoder,
+      Uint8Array,
+      JSON,
+    )
+    const toB64 = (obj) => Buffer.from(JSON.stringify(obj), 'utf8').toString('base64')
+    const PASTE = '<script>\n  atOptions = { \'key\' : \'4011c5…\' };\n</script>\n<script src="https://brijmohan.org/22/4011c5"></script>\n\n<script async data-cfasync=\"false\" src="https://brijmohan.org/21/0ba2"></script>\n<div id=\"container-0ba2\"></div>'
+    const good = runDecode(toB64({ native: PASTE }))
+    const unicode = runDecode(toB64({ footer: '<script>/* \u2019 curly \u2014 dash */</script>' }))
+    const junk = runDecode('not base64 at all !!!')
+    const arr = runDecode(toB64([1, 2]))
+    const big = runDecode('A'.repeat(20000 * 6 + 5000))
+    check('a real network paste comes back byte-for-byte, tags and all',
+      good.ads && good.ads.native === PASTE && good.ads.native.includes('src=\"https://brijmohan.org/22/'),
+      String((good.ads && good.ads.native) || good.error).slice(0, 70))
+    check('multi-byte characters survive the trip', unicode.ads && unicode.ads.footer.includes('\u2019'),
+      String(unicode.error || unicode.ads?.footer).slice(0, 60))
+    check('and malformed input is an error, never an empty write',
+      Boolean(junk.error) && Boolean(arr.error) && Boolean(big.error) &&
+        !('ads' in junk) && !('ads' in arr),
+      JSON.stringify([junk.error, arr.error, big.error]).slice(0, 120))
+  }
+
   check('the dashboard shows the verdict per slot and one summary line',
     adminPage.includes('describeAdCode(') && adminPage.includes('data-ad-verdict') &&
       adminPage.includes('data-ads-summary'),
