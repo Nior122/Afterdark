@@ -2624,6 +2624,19 @@ console.log('— the funnel link is a setting, and ads.txt is parseable')
     adminPage.includes('describeAdCode(') && adminPage.includes('data-ad-verdict') &&
       adminPage.includes('data-ads-summary'),
     'the owner has to see "nothing will serve" before a network does it for them')
+
+  // The rule PR #88 taught the hard way: a box is not a save. The panel has to state what the
+  // Worker holds next to what the owner typed, and it has to do it from the settings reply —
+  // otherwise a full-looking ad tab and an empty site are both true and nothing says so.
+  check('the ad tab separates what is typed from what the Worker actually holds',
+    adminPage.includes('data-ads-onsite') && adminPage.includes('settings?.ads') &&
+      adminPage.includes('data-ads-receipt') && /In these boxes|Nothing in these boxes/.test(adminPage),
+    'the panel must not read the draft and call it the site')
+  const workerSrc = await readFile(join(root, 'worker/worker.js'), 'utf8')
+  check('the Worker reports what an ad save carried, on the route the site polls',
+    workerSrc.includes("cfg:ads:receipt") && workerSrc.includes('adsReceipt') &&
+      /adsUpdatedAt: adsReceipt\?\.at/.test(workerSrc),
+    'so "never saved" and "saved empty" are different answers')
 }
 
 console.log('— the URL carries the title, and all three writers agree on it')

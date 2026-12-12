@@ -175,6 +175,18 @@ box keeps showing a paste that was never stored while a plain-text save in the s
 Nothing about what visitors receive changes: `GET /api/settings` serves the code exactly as pasted,
 and the dashboard's verify-after-write still compares the stored bytes.
 
+**A box is not a save, and the panel says so out loud.** Every count on the Ads tab used to be read
+from the draft in the browser, so a paste that never arrived looked identical to a paste that did.
+The tab now carries a separate line written only from the Worker's answer — **On the site right
+now: no ad code is saved at all, so a visitor sees no banner anywhere** — plus
+`adsUpdatedAt` (when a save last landed, `never` if none ever did) and `adsReceipt` (which slots
+that save carried and how many characters each had **on arrival**). Those three turn "my dashboard
+looks full" into a diagnosis: a slot that arrived with 0 characters is a request that lost its body
+in transit, a slot missing from the receipt was never sent, and `never` means the save is not
+reaching this Worker at all. **Show what is stored** replaces the boxes with the Worker's answer so
+the two can be compared by eye. All of it is on the public `GET /api/settings`, so it is checkable
+with a plain fetch and no admin token.
+
 And a slot whose content is **JavaScript with no wrapper is not rendered at all**. `AdSlot`
 injects with `innerHTML`, which turns plain text into page text: an `atOptions` object pasted on
 its own used to print `atOptions = { 'key' : '4011…', 'format' : 'iframe', … };` inside the ad box,
@@ -305,7 +317,7 @@ What the bot does:
 
 | Feature | How |
 | --- | --- |
-| Publish a forwarded video | **Held for your ✅, never auto-published.** Caption line 1 = title, later lines = description, `#hashtags` = tags — and an upload that came with no caption is *asked* for one (in one message, not three questions). A Workers AI agent writes a description and tags fresh per video as a suggestion on the card ([details](docs/ai-caption-agent.md)); `UPLOAD_REVIEW=off` restores instant publishing |
+| Publish a forwarded video | **Held for your ✅, never auto-published.** **The caption is a sheet: line 1 = title, line 2 = description (published word for word), line 3 = category, line 4 = comma-separated tags** — 3 lines is a complete sheet, and a line 3 that names no category is reported instead of guessed. `#hashtags` anywhere in the caption still work the old way, and an upload with no caption at all is *asked* for one (in one message, not three questions). A Workers AI agent writes a description and tags fresh per video as a suggestion on the card ([details](docs/ai-caption-agent.md)); `UPLOAD_REVIEW=off` restores instant publishing |
 | **Auto category placement** | A post without a category hashtag lands in the category that currently holds the **fewest** videos — untagged uploads (bot forwards and channel posts alike) spread themselves evenly across the browse rows instead of all defaulting to one; an explicit `#Category` always wins, and the reply shows where each video went |
 | **Scrape a link into drafts** | Paste a URL: the Worker reads title, poster, description, duration, playable embed and category — and every video on a gallery page (up to 24). A page link that hides its file gets rescued: JS-player configs (including JSON-escaped ones), `data-src` lazy-loaders, percent-encoded iframe redirects and plain DOWNLOAD anchors resolve to the real `.mp4`; WordPress blogs that obfuscate their pages are read through the public REST API for the file and the real poster. Watch links on tubes with stable embeds (eporner, iceporn) and VideoPress/WordPress.com players convert to their `/embed/` player even when the page can't be read at all — and the embed page is then fetched to decorate the draft with the tube's poster and duration; anything still page-only gets its player `<iframe>` chased and scraped once for the file inside. Scraped `.mp4`s and their posters then **play through the Worker** (`stream.mp4` / `thumb.jpg` with a browser UA and the source site's Referer), so a hotlink-blocking CDN can't leave the play button dead. Re-pasting a link **repairs existing listings in place** (a page-only record gets its playable source, a poster-less one gets its poster) instead of dead-ending on a duplicate. A pasted single-post page always imports **that post**: its download link beats sidebar/logo anchors, brand-name titles are stripped (“Headline – SiteName” → “Headline”, and if the page only ever says “SiteName”, the permalink slug becomes the title). On `t.me` post links, duration and media aspect come from the post widget itself, and portrait uploads get portrait cards. Source URLs already on the site come back as duplicates instead of new drafts |
 | **Review before publishing** | One card for everything that waits — uploads, channel posts, scraped drafts — with ✅ Publish · ✏️ Caption · 🏷 Tags · 📂 Category · ❌ Discard; galleries get Publish all / Review each / Cancel all, and `/pending` has one **Publish all** for the whole queue. Nothing is public until you confirm, and publishing keeps the id the clip was given at upload, so a `/v/<id>/` link never moves |

@@ -139,6 +139,10 @@ function mockFetch() {
         JSON.stringify({
           mode, modes: ['public', 'direct'], github: false, feedUrl: 'https://worker.test',
           count_views: !countingOff,
+          // The Worker holds no ad code but DID receive a save — the exact state that looked like
+          // "everything is fine on my dashboard" while a visitor saw no banner.
+          adsUpdatedAt: Date.now() - 60000,
+          adsReceipt: { at: Date.now() - 60000, chars: { header: 0, native: 0, sidebar: 0, footer: 0, video: 0, popunder: 0 }, keys: ['header'] },
         }),
         { status: 200 },
       )
@@ -535,6 +539,78 @@ async function run() {
         && !/View counting is off\./.test(flippedText),
       String(flipped && flipped.getAttribute('data-view-counting')) + ' :: ' + flippedText.slice(0, 160))
     countingOff = false
+  }
+
+  {
+    // The ad panel has to tell the difference between what is TYPED and what is SAVED. The
+    // owner pasted complete tags into four boxes, every count on the panel confirmed them, and
+    // the site still served no banner — because nothing on the screen ever compared a box with
+    // the Worker's answer. That gap is what these checks hold shut.
+    const adsDom = mountApp('/admin/', 'public', true, { 'afterdark.admin.v1': 'dom-admin-token' })
+    await wait(700)
+    const doc = adsDom.window.document
+    const adsTab = Array.from(doc.querySelectorAll('button')).find((b) => /^Ads/.test((b.textContent || '').trim()))
+    check('ads: the tab exists', Boolean(adsTab))
+    adsTab && adsTab.click()
+    await wait(300)
+    const truth = doc.querySelector('[data-ads-onsite]')
+    const truthText = (truth && truth.textContent || '').replace(/\s+/g, ' ').trim()
+    check('ads: the panel states what the site holds, separate from the boxes',
+      Boolean(truth) && /On the site right now/.test(truthText) && /no ad code is saved at all/.test(truthText),
+      truthText.slice(0, 200))
+    check('ads: it stamps when the Worker last took an ad save, and what arrived',
+      /Last ad save your Worker recorded:/.test(truthText) &&
+        /last save carried Header 0 · Native 0/.test(truthText),
+      truthText.slice(-220))
+
+    const box = doc.querySelector('#ad-header')
+    check('ads: the Header box is reachable', Boolean(box))
+    if (box) {
+      const setter = Object.getOwnPropertyDescriptor(adsDom.window.HTMLTextAreaElement.prototype, 'value').set
+      setter.call(box, '<script src=\"https://ad.example/tag.js\"></script>')
+      box.dispatchEvent(new adsDom.window.Event('input', { bubbles: true }))
+      await wait(300)
+    }
+    const after = doc.querySelector('[data-ads-onsite]')
+    const afterText = (after && after.textContent || '').replace(/\s+/g, ' ').trim()
+    check('ads: code in a box that the Worker does not hold is called out as NOT on the site',
+      after && after.getAttribute('data-ads-onsite') === 'mismatch' &&
+        /Header/.test(afterText) && /NOT on the site/.test(afterText),
+      afterText.slice(0, 240))
+    // Whichever summary line the panel shows, it must describe the BOXES and say so — never
+    // claim that something is serving on the site because a textarea is full.
+    const summaryText = (
+      doc.querySelector('[data-ads-summary]')?.textContent ||
+      (doc.body.textContent || '').match(/Ads are switched off site-wide[^]*/)?.[0] || ''
+    ).replace(/\s+/g, ' ')
+    check('ads: the summary line talks about the boxes, not about the site',
+      /In these boxes|Nothing in these boxes|Ads are switched off site-wide/.test(summaryText),
+      summaryText.slice(0, 160))
+    const receiptEl = doc.querySelector('[data-ads-receipt]')
+    const receiptText = ((receiptEl && receiptEl.textContent) || '').replace(/\s+/g, ' ')
+    check('ads: a full box whose slot arrived empty is named as a request that lost its body',
+      receiptEl && receiptEl.getAttribute('data-ads-receipt') === 'lost' &&
+        /Header 0/.test(receiptText) && /arrived empty/.test(receiptText),
+      receiptText.slice(0, 220))
+    check('ads: and the panel admits the boxes are unsaved',
+      /Unsaved changes in these boxes/.test(doc.querySelector('[data-ads-dirty]')?.textContent || ''),
+      doc.querySelector('[data-ads-dirty]')?.textContent || 'no dirty marker')
+
+    // \"Show what is stored\" is the way out of the trap: it throws away the typed draft and
+    // loads the Worker's answer, so the boxes can never be mistaken for the site again.
+    const reread = Array.from(doc.querySelectorAll('button')).find(
+      (b) => /Show what is stored/.test(b.textContent || ''),
+    )
+    check('ads: the panel offers to replace the boxes with the stored code', Boolean(reread))
+    if (reread) {
+      reread.click()
+      await wait(700)
+    }
+    const boxAfter = doc.querySelector('#ad-header')
+    const truthAfter = doc.querySelector('[data-ads-onsite]')
+    check('ads: pressing it empties a box the Worker never received',
+      boxAfter && boxAfter.value === '' && truthAfter && truthAfter.getAttribute('data-ads-onsite') === 'ok',
+      JSON.stringify({ value: boxAfter && boxAfter.value, state: truthAfter && truthAfter.getAttribute('data-ads-onsite') }))
   }
 
   // — the two gauges that answer questions the repository cannot.
