@@ -235,6 +235,34 @@ check('the homepage is indexable', /<meta name="robots" content="index, follow/.
   first(home.body, /<meta name="robots" content="([^"]+)"/))
 check('the body is not an empty shell', /<div[^>]*id="root"[^>]*>\s*<[a-z]/i.test(home.body), 'nothing prerendered inside #root')
 
+/*
+ * Search-engine ownership tokens, asked of the live host rather than the build.
+ *
+ * `npm run verify` proves a token is in `dist/`; only the host proves it is
+ * deployed, and this file is the one that can tell the two apart. The failure worth
+ * catching is the quiet kind: the Bing token is a literal in index.html, so a build
+ * from an older commit or a hostname nobody re-verified ships the page without it —
+ * Bing answers "verification failed" while every other check here still passes, and
+ * there is nothing else to look at. Google's is a Pages build variable, which is
+ * absent by default, so a missing one is a note rather than a failure.
+ */
+console.log('\n— webmaster ownership tokens (on the live host, not in dist/)')
+{
+  const bing = (home.body.match(/name="msvalidate\.01"/g) || []).length
+  const value = (/name="msvalidate\.01" content="([0-9A-F]*)"/.exec(home.body) || [])[1] || ''
+  check('the homepage carries the Bing token exactly once', bing === 1, `${bing} found`)
+  if (bing) {
+    check('and it is a full 32-hex-digit value, not a truncated paste',
+      /^[0-9A-F]{32}$/.test(value), value)
+  }
+  if (!(home.body.match(/name="google-site-verification"/g) || []).length) {
+    note('no Google token on the live home page',
+      'set VITE_GOOGLE_SITE_VERIFICATION on the Pages project and redeploy, or verify a ' +
+      'domain property by DNS — that needs nothing from the site at all')
+  }
+}
+
+
 /**
  * A paste of the home URL is the most-shared thing a site has, and it is the one
  * card the build folder cannot prove: `public/og-cover.jpg` is optional by design,
@@ -323,6 +351,12 @@ if (videoLoc) {
     const image = first(video.body, /<meta property="og:image" content="([^"]+)"/)
     check('its card image is an absolute https URL', /^https:\/\/.+/.test(image), image)
     check('it declares a VideoObject', video.body.includes('"@type":"VideoObject"'))
+    // Bing will verify from any URL it can fetch, and the pages its crawler
+    // actually spends requests on are the ones the sitemap lists. A token on the
+    // home page only is the version that half-works.
+    check('the same page carries the Bing token once',
+      (video.body.match(/name="msvalidate\.01"/g) || []).length === 1,
+      `${(video.body.match(/name="msvalidate\.01"/g) || []).length} found`)
     check('the answer is cacheable at the edge', !/no-store/i.test(video.cache), video.cache)
     if (/^https:\/\/.+/.test(image)) {
       const card = await grab(image)
