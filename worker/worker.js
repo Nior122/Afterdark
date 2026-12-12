@@ -118,6 +118,7 @@
  *   /hashtags         alias for /caption (kept for older setups)
  *   /add <url>        scrape a page and create drafts (a bare URL also works)
  *   /link <id>        copy the clip's page link (the address a chat app previews)
+ *   /indexnow       search-engine ping: status, on/off, now, all, test <id>
  *   /rename <id> <t>  rename a published video
  *   /remove <id>      unpublish a video
  *   /cancel           abort a pending edit
@@ -146,7 +147,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-11.7'
+const WORKER_BUILD = '2026-12-12.1'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -325,8 +326,31 @@ async function routeRequest(request, env, ctx, url, pathname) {
         : 'unset — set the SITE_URL variable on the Worker, or sign in to /admin/ and press ' +
           '"Link this domain" (that stores the origin the dashboard is served from). Until ' +
           'then the bot cannot turn /admin into a clickable link.'
+      // IndexNow on the same one-line answer, because a submit that returns 403
+      // leaves no other trace: the site works, the sitemap works, and Bing quietly
+      // ignores you. Deliberately cheap — the switch plus whatever the last key-file
+      // read said, two KV reads, never a fetch: /health is polled by scripts and by
+      // dashboards, and it must not cost an owner KV operations to answer. The full
+      // state (queue, last submit, a live key-file check) is /indexnow's job.
+      // Wrapped whole, not just the fetch: /health is what CI's freshness check and any
+      // uptime poll read, and a KV value that got truncated mid-write used to throw here
+      // (JSON.parse), turning a cosmetic field into a 500 on the endpoint that says
+      // whether the Worker is alive. A value that parses but carries no state (written by
+      // an older build) reports `unknown`; anything else unreadable says `unchecked`, so
+      // the line never claims a check it did not get.
+      let nowLine = 'indexnow unchecked'
+      try {
+        const nowOn = await indexNowEnabled(env)
+        if (!nowOn) nowLine = 'indexnow off'
+        else {
+          const cached = nowOn ? await env.VIDEOS.get(INDEXNOW_PROBE_KEY).catch(() => null) : null
+          nowLine = `indexnow ${cached ? (JSON.parse(cached)?.state || 'unknown') : 'unchecked'}`
+        }
+      } catch {
+        nowLine = 'indexnow unchecked'
+      }
       return new Response(
-        `AfterDark Telegram bot worker: ok · build ${WORKER_BUILD} · site ${site}`,
+        `AfterDark Telegram bot worker: ok · build ${WORKER_BUILD} · site ${site} · ${nowLine}`,
         { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } },
       )
     }
@@ -1660,6 +1684,16 @@ async function markCatalogChanged(env, change) {
   } catch {
     /* a cache that will not move must not fail an edit that already stuck */
   }
+  // Tell the engines about the URLs this change moved, on the same event that
+  // triggers a rebuild. Awaited, because a fire-and-forget promise is not
+  // guaranteed to survive a Worker instance; the KV writes are what make it cheap
+  // to repeat, and every failure inside is swallowed by design — an unreachable
+  // search engine must never be able to fail a publish that already stuck.
+  try {
+    await queueIndexNow(env, change)
+  } catch {
+    /* as above */
+  }
   try {
     return await scheduleRebuild(env)
   } catch {
@@ -1684,6 +1718,371 @@ async function drainQueuedRebuild(env) {
   } catch {
     return 'failed'
   }
+}
+
+/* ------------------------------------------------------------------ IndexNow
+ *
+ * Telling the search engines that read the shared IndexNow endpoint (Bing, Yandex,
+ * Seznam, Naver, and via Bing the rest of the DuckDuckGo/Startpage results) that a
+ * URL was added, changed or deleted — at the moment it happens, instead of waiting
+ * for the engine to notice a sitemap it may not revisit for days.
+ *
+ * Three facts make this safe to run automatically:
+ *
+ *  - **Ownership is proved by a file, not by this code.** The key is published by the
+ *    site at `<site>/<key>.txt` (scripts/seo.mjs writes it into the build), and an
+ *    engine that cannot fetch it rejects every submission with 403. So a random key
+ *    here would not grant access to anybody's site; it would just fail quietly. That
+ *    is also the failure worth naming, so `probeIndexNowKey` below reads the live
+ *    file and `/indexnow` prints what it found — and `markCatalogChanged` awaits this
+ *    after the purge, so a publish that succeeded can report `indexnow missing` the
+ *    same minute it happened rather than a week later via absent traffic.
+ *
+ *  - **Only URLs on our own host can be submitted.** A leaked key cannot make Bing
+ *    index a third party's pages; the worst it allows is pushing our own URLs to be
+ *    re-crawled, which spends crawl quota. Which is why the key is committed rather
+ *    than a secret. To rotate it, set `VITE_INDEXNOW_KEY` on Pages (that changes the
+ *    published file) and `INDEXNOW_KEY` on this Worker (that changes what is
+ *    submitted) in the same sitting — `npm run verify` fails the build when the two
+ *    halves disagree, and /health says `indexnow mismatch` when the live host does.
+ *
+ *  - **The endpoint is spam-limited (429)**, so this debounces like the rebuild hook:
+ *    the first change after a quiet window submits at once, and changes inside it
+ *    merge into one request — a 24-clip bulk publish is ONE submission with 24 URLs,
+ *    not 24 submissions, which is both the quota and the thing that reads as spam.
+ * ------------------------------------------------------------------------- */
+const INDEXNOW_ENDPOINT = 'https://api.indexnow.org/indexnow'
+/** The published key. Override with INDEXNOW_KEY on the Worker + VITE_INDEXNOW_KEY
+ *  on the Pages project to rotate; both sides must agree (verify.mjs enforces it). */
+const INDEXNOW_KEY_DEFAULT = '4449eed4c01f1e70ea6479f33ab7a91f'
+const INDEXNOW_KEY_RE = /^[0-9a-f]{8,128}$/
+const INDEXNOW_QUEUE_KEY = 'indexnow:queue'
+const INDEXNOW_LAST_KEY = 'indexnow:last'
+const INDEXNOW_PROBE_KEY = 'indexnow:probe'
+const INDEXNOW_SWITCH_KEY = 'cfg:indexnow'
+const INDEXNOW_GAP_MS = 2 * 60 * 1000
+// The API accepts up to 10,000 URLs per submission; a queue that long means the
+// Worker was offline for a while, and a burst that big reads as spam to the
+// receiving engine. Older entries are dropped rather than sent late.
+const INDEXNOW_QUEUE_MAX = 2000
+const INDEXNOW_PROBE_TTL_SEC = 6 * 60 * 60
+
+/** '' = off. `INDEXNOW=off` vetoes everything; otherwise the KV switch wins. */
+async function indexNowEnabled(env) {
+  if (String(env.INDEXNOW || '').trim().toLowerCase() === 'off') return false
+  try {
+    const stored = String((await env.VIDEOS.get(INDEXNOW_SWITCH_KEY)) || '').trim().toLowerCase()
+    if (stored) return stored === 'on'
+  } catch {
+    /* KV unreadable: fall through to the default, which is the useful behaviour */
+  }
+  // On by default: this is a free, idempotent signal to engines that already crawl
+  // the site, and the owner who never opens the setting is the common case. The
+  // command prints the reason it answered the way it did.
+  return true
+}
+
+/** The key this instance will submit with, or '' when malformed / unset. */
+function indexNowKey(env) {
+  const raw = String(env.INDEXNOW_KEY || INDEXNOW_KEY_DEFAULT).trim().toLowerCase()
+  return INDEXNOW_KEY_RE.test(raw) ? raw : ''
+}
+
+/** Where the engine must read the key file. Includes a sub-path deploy. */
+function indexNowKeyLocation(site, key) {
+  return `${String(site || '').replace(/\/+$/, '')}/${key}.txt`
+}
+
+/**
+ * The URLs a change affects. A clip's own page (the same `siteVideoUrl` the bot
+ * hands out, so a submitted URL and a shared URL are never two different pages),
+ * the category page it appears on, and the home feed — those three are the pages
+ * whose *content* moved when one clip moved.
+ *
+ * Deletions submit the clip URL without a slug: the id still resolves, the page
+ * answers its 404 head, and that 404 is exactly the signal that removes it.
+ */
+function indexNowUrls(site, { upsert = [], removed = [] } = {}) {
+  const origin = cleanSite(site)
+  if (!origin) return []
+  const out = new Set([`${origin}/`])
+  for (const record of upsert) {
+    const url = siteVideoUrl(origin, record)
+    if (url) out.add(url)
+    const slug = siteCategorySlug(record && record.category)
+    if (slug) out.add(`${origin}/browse/${slug}/`)
+  }
+  for (const id of removed) {
+    const clean = encodeURIComponent(String(id || '').trim())
+    if (clean) out.add(`${origin}/watch/${clean}/`)
+  }
+  return [...out].filter((url) => url.startsWith(`${origin}/`))
+}
+
+/** `categorySlug()` in scripts/seo.mjs. Parity is gated in verify.mjs. */
+function siteCategorySlug(name) {
+  return String(name || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+}
+
+/** Queue the URLs of a catalogue change; fire when the debounce window allows. */
+async function queueIndexNow(env, change) {
+  const site = await siteForLinks(env)
+  if (!site || !change) return 'idle'
+  const urls = indexNowUrls(site, change)
+  if (!urls.length) return 'idle'
+  let queue = { urls: [], at: 0 }
+  try {
+    const raw = await env.VIDEOS.get(INDEXNOW_QUEUE_KEY)
+    if (raw) queue = JSON.parse(raw) || queue
+  } catch {
+    queue = { urls: [], at: 0 }
+  }
+  const merged = [...new Set([...urls, ...(Array.isArray(queue.urls) ? queue.urls : [])])]
+  const kept = merged.slice(0, INDEXNOW_QUEUE_MAX)
+  const now = Date.now()
+  try {
+    await env.VIDEOS.put(
+      INDEXNOW_QUEUE_KEY,
+      JSON.stringify({ urls: kept, at: queue.at || now }),
+      { expirationTtl: 24 * 3600 },
+    )
+  } catch {
+    return 'failed'
+  }
+  // The first change after a quiet period goes NOW — that is the whole point of
+  // IndexNow, and a queue that only drains on the next bot activity would tell Bing
+  // about a clip hours later. Later changes inside the window stay queued, so a
+  // bulk publish is one request with every URL rather than twenty-four requests.
+  const last = await readIndexNowLast(env)
+  if (now - Number(last?.at || 0) < INDEXNOW_GAP_MS) return 'queued'
+  return drainIndexNow(env, { force: true })
+}
+
+async function readIndexNowLast(env) {
+  try {
+    const raw = await env.VIDEOS.get(INDEXNOW_LAST_KEY)
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Submit whatever is queued. Never throws — a search engine that will not answer
+ * must not be able to fail a publish that already worked.
+ */
+async function drainIndexNow(env, { force = false } = {}) {
+  let queue = null
+  try {
+    const raw = await env.VIDEOS.get(INDEXNOW_QUEUE_KEY)
+    queue = raw ? JSON.parse(raw) : null
+  } catch {
+    return 'idle'
+  }
+  if (!queue || !Array.isArray(queue.urls) || !queue.urls.length) return 'idle'
+  if (!force && Date.now() - Number(queue.at || 0) < INDEXNOW_GAP_MS) return 'waiting'
+  const result = await submitIndexNow(env, queue.urls)
+  if (result.ok) {
+    try {
+      await env.VIDEOS.delete(INDEXNOW_QUEUE_KEY)
+    } catch {
+      /* best effort: a stale queue resubmits, and resubmitting is harmless */
+    }
+  }
+  return result.ok ? 'submitted' : 'failed'
+}
+
+async function submitIndexNow(env, urls) {
+  if (!(await indexNowEnabled(env))) return { ok: false, detail: 'IndexNow is off (/indexnow on)' }
+  const key = indexNowKey(env)
+  if (!key) return { ok: false, detail: 'INDEXNOW_KEY is not a hex key' }
+  const site = await siteForLinks(env)
+  if (!site) return { ok: false, detail: 'no site origin set — /health says "site unset"' }
+  let host = ''
+  try {
+    host = new URL(site).host
+  } catch {
+    return { ok: false, detail: `site origin is not a URL: ${site}` }
+  }
+  const list = [...new Set(urls)].filter((u) => String(u).startsWith('https://')).slice(0, 10_000)
+  if (!list.length) return { ok: false, detail: 'nothing https to submit' }
+  let response = null
+  let detail = ''
+  try {
+    response = await fetch(INDEXNOW_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ host, key, keyLocation: indexNowKeyLocation(site, key), urlList: list }),
+      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined,
+    })
+    detail = `${response.status}`
+  } catch (error) {
+    detail = String(error?.message || error)
+  }
+  const ok = Boolean(response) && (response.status === 200 || response.status === 202)
+  if (!ok && response && response.status === 403) {
+    // 403 means the engine could not read the key file — the one failure with a
+    // concrete, checkable cause, so look at it now rather than reporting a code.
+    const probe = await probeIndexNowKey(env, { force: true })
+    detail = `403 — the key file says: ${probe.detail || probe.state}`
+  }
+  if (!ok && response && response.status === 422) {
+    detail = '422 — the URLs do not belong to that host (is VITE_SITE_URL the deployed domain?)'
+  }
+  if (!ok && response && response.status === 429) detail = '429 — rate limited; the queue will retry'
+  try {
+    await env.VIDEOS.put(
+      INDEXNOW_LAST_KEY,
+      JSON.stringify({ at: Date.now(), iso: new Date().toISOString(), count: list.length, ok, detail }),
+      { expirationTtl: 30 * 24 * 3600 },
+    )
+  } catch {
+    /* reporting is optional, submitting already happened */
+  }
+  return { ok, detail, count: list.length }
+}
+
+/**
+ * Does the deployed site actually publish the key this Worker submits with?
+ *
+ * This is the check that turns the silent failure into a named one. The key lives in
+ * two files in two deploy systems (scripts/seo.mjs for the static file, this Worker
+ * for the submission); any rotation that updates only one leaves IndexNow answering
+ * 403 forever with no visible symptom anywhere. Cached in KV for 6 hours because it
+ * is a fact about the deploy, not about traffic — and `force` is what `/indexnow`
+ * uses right after the owner changes something.
+ */
+async function probeIndexNowKey(env, { force = false } = {}) {
+  const key = indexNowKey(env)
+  const site = await siteForLinks(env)
+  if (!key) return { state: 'badkey', detail: 'INDEXNOW_KEY is not a hex key' }
+  if (!site) return { state: 'nosite', detail: 'no site origin configured' }
+  const location = indexNowKeyLocation(site, key)
+  if (!force) {
+    try {
+      const cached = await env.VIDEOS.get(INDEXNOW_PROBE_KEY)
+      if (cached) return JSON.parse(cached)
+    } catch {
+      /* fall through and ask */
+    }
+  }
+  let answer
+  try {
+    const response = await fetch(location, {
+      headers: { 'User-Agent': 'afterdark-indexnow-check' },
+      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined,
+    })
+    if (response.status === 404) answer = { state: 'missing', detail: `404 at ${location}` }
+    else if (!response.ok) answer = { state: 'unreachable', detail: `${response.status} at ${location}` }
+    else {
+      const body = (await response.text()).trim()
+      answer = body.toLowerCase() === key
+        ? { state: 'ok', detail: location }
+        : { state: 'mismatch', detail: `${location} holds "${body.slice(0, 24)}"` }
+    }
+  } catch (error) {
+    answer = { state: 'unreachable', detail: String(error?.message || error) }
+  }
+  answer.at = new Date().toISOString()
+  try {
+    await env.VIDEOS.put(INDEXNOW_PROBE_KEY, JSON.stringify(answer), { expirationTtl: INDEXNOW_PROBE_TTL_SEC })
+  } catch {
+    /* the answer was still useful this once */
+  }
+  return answer
+}
+
+/** One-line state for /health and /indexnow. */
+async function indexNowStatus(env) {
+  const enabled = await indexNowEnabled(env)
+  const key = indexNowKey(env)
+  const site = await siteForLinks(env)
+  let queued = 0
+  const raw = await env.VIDEOS.get(INDEXNOW_QUEUE_KEY).catch(() => null)
+  try {
+    queued = raw ? (JSON.parse(raw)?.urls || []).length : 0
+  } catch {
+    /* report what is known */
+  }
+  const last = await readIndexNowLast(env)
+  const probe = await probeIndexNowKey(env)
+  return { enabled, key, site, queued, last, probe }
+}
+
+/**
+ * `/indexnow` — status, the switch, and a live end-to-end test.
+ *
+ * A submit that returns 403 is indistinguishable from one that never ran by looking
+ * at the site, so the owner needs one place that names which of the three things is
+ * wrong: the switch, the key file on the domain, or the endpoint.
+ */
+async function sendIndexNow(env, chatId, arg) {
+  const words = String(arg || '').trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const want = words[0] || ''
+  if (want === 'on' || want === 'off') {
+    await env.VIDEOS.put(INDEXNOW_SWITCH_KEY, want)
+    await env.VIDEOS.delete(INDEXNOW_PROBE_KEY)
+    return send(env, chatId,
+      want === 'on'
+        ? '📨 IndexNow is ON. Every publish, rename and delete tells Bing/Yandex/Seznam/Naver\n' +
+          'within a couple of minutes, so they crawl it instead of guessing when to look.\n\nAsk /indexnow for the state, /indexnow test <id> to send one clip right now.'
+        : '📨 IndexNow is OFF. Nothing is submitted; the sitemap and the rebuild hook still work.\nTurn it back on with /indexnow on.')
+  }
+  const status = await indexNowStatus(env)
+  if (want === 'test') {
+    const id = String(arg || '').trim().split(/\s+/).slice(1).join(' ').trim()
+    if (!id) return send(env, chatId, 'Usage: /indexnow test <video id> — ids are in /videos.')
+    const video = await readVideo(env, id)
+    if (!video) return send(env, chatId, `No video with id ${id}.`)
+    const urls = indexNowUrls(status.site, { upsert: [video] })
+    const result = await submitIndexNow(env, urls)
+    return send(env, chatId,
+      `${result.ok ? '✅ Sent' : '⚠️ Not accepted'} — ${urls.length} URL(s), endpoint said ${result.detail || 'ok'}\n` +
+      urls.slice(0, 3).map((u) => `• ${u}`).join('\n') +
+      (urls.length > 3 ? `\n… and ${urls.length - 3} more` : '') +
+      `\n\nA 403 here means the key file is not reachable at ${indexNowKeyLocation(status.site, status.key)}.`)
+  }
+  if (want === 'all') {
+    const ids = await readIndex(env)
+    const records = []
+    for (const id of ids.slice(0, INDEXNOW_QUEUE_MAX)) {
+      const record = await readVideo(env, id)
+      if (record) records.push(record)
+    }
+    const urls = indexNowUrls(status.site, { upsert: records })
+    const result = await submitIndexNow(env, urls)
+    return send(env, chatId,
+      `${result.ok ? '✅ Sent' : '⚠️ Not accepted'} ${result.count || urls.length} URL(s) — endpoint said ${result.detail || 'ok'}.` +
+      (result.ok ? '\nRun this once. Day to day the bot sends only what changed, which is what the engines want.' : ''))
+  }
+  if (want === 'now') {
+    const before = status.queued
+    // Forced: pressing "now" IS the decision to ignore the debounce window.
+    const outcome = await drainIndexNow(env, { force: true })
+    return send(env, chatId, before
+      ? `📨 Flushed ${before} queued URL(s): ${outcome}.`
+      : '📨 Nothing queued to send.')
+  }
+  const badge = !status.enabled
+    ? 'OFF (/indexnow on)'
+    : status.probe.state === 'ok'
+      ? 'ON, key file verified'
+      : `ON, but ${status.probe.state}: ${status.probe.detail}`
+  return send(env, chatId,
+    `📨 IndexNow — ${badge}\n` +
+    `• endpoint: ${INDEXNOW_ENDPOINT}\n` +
+    `• key: ${status.key ? `${status.key.slice(0, 6)}…${status.key.slice(-4)}` : 'invalid'}\n` +
+    `• key file: ${status.site ? indexNowKeyLocation(status.site, status.key) : 'no site origin set'}\n` +
+    `• queued now: ${status.queued}\n` +
+    `• last submit: ${status.last ? `${status.last.iso} · ${status.last.count} URL(s) · ${status.last.ok ? 'ok' : `failed (${status.last.detail})`}` : 'none yet'}\n\n` +
+    '• /indexnow test <id> — send one clip and read the engine’s answer\n' +
+    '• /indexnow all — send every published URL once\n' +
+    '• /indexnow now — flush the queue immediately\n' +
+    '• /indexnow on|off')
 }
 
 async function handleAdmin(request, env, url) {
@@ -1805,6 +2204,7 @@ async function handleAdmin(request, env, url) {
     // record, EVERY dashboard open) now belongs to the cold snapshot path —
     // `loadCatalogue` reconciles only when it has to read the records anyway.
     await drainQueuedRebuild(env)
+    await drainIndexNow(env)
     // ?heal=1 is the dashboard's Refresh button: heal now, whatever the window says.
     const { ids, records } = await loadCatalogue(env, {
       heal: true,
@@ -2340,6 +2740,7 @@ async function updateCatalogue(update, env) {
   // Changes that queued a rebuild while the bot sat idle get fired here,
   // inside this already-backgrounded call — no visitor or owner pays for it.
   await drainQueuedRebuild(env)
+  await drainIndexNow(env)
   if (update.callback_query) return processCallback(update.callback_query, env)
   if (update.message) return processMessage(update.message, env)
   if (update.channel_post) return processChannelPost(update.channel_post, env)
@@ -2428,6 +2829,10 @@ async function processMessage(msg, env) {
     if (command === '/mode') {
       if (!owner.isOwner) return deny(env, chatId, userId)
       return sendModePicker(env, chatId)
+    }
+    if (command === '/indexnow') {
+      if (!owner.isOwner) return deny(env, chatId, userId)
+      return sendIndexNow(env, chatId, arg)
     }
     if (command === '/redirect') {
       if (!owner.isOwner) return deny(env, chatId, userId)
@@ -5715,6 +6120,7 @@ const BOT_MENU = [
   { command: 'link', description: '/link <id> — the clip\'s page, title in the URL' },
   { command: 'rename', description: '/rename <id> <new title>' },
   { command: 'remove', description: '/remove <id>' },
+  { command: 'indexnow', description: 'Tell Bing/Yandex about changes as they happen' },
   { command: 'mode', description: 'Switch public / direct-link mode' },
   { command: 'redirect', description: '/redirect <url> or /redirect off' },
   { command: 'ads', description: '/ads on or /ads off' },

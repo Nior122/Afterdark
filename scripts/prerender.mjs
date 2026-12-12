@@ -54,6 +54,9 @@ import {
   categoryPages,
   escapeHtml,
   feedToSeoVideo,
+  INDEXNOW_KEY_DEFAULT,
+  indexNowKey,
+  indexNowKeyFile,
   robotsTxt,
   sitemapXml,
   videoBody,
@@ -526,6 +529,24 @@ async function main() {
 
   await writeFile(join(dist, 'sitemap.xml'), sitemapXml(SITE_URL, videos, covers, { categories }), 'utf8')
   await writeFile(join(dist, 'robots.txt'), robotsTxt(SITE_URL), 'utf8')
+
+  // IndexNow ownership file. The bot submits URLs with the same key; an engine that
+  // cannot read this file answers every submission with 403 and says nothing else,
+  // so it is written on every build and named in the deploy log.
+  {
+    const key = indexNowKey()
+    if (!key) {
+      console.warn('⚠️  VITE_INDEXNOW_KEY is set but is not a hex key — no ownership file shipped, so IndexNow submissions will be rejected (403). Clear the variable to use the committed key.')
+    } else {
+      const file = indexNowKeyFile(key)
+      await writeFile(join(dist, file.path), file.body, 'utf8')
+      console.log(`✓ indexnow: ${file.path} published at the site root — the bot submits with this key (${key.slice(0, 6)}…${key.slice(-4)})${
+        key === INDEXNOW_KEY_DEFAULT
+          ? ''
+          : '\n   ⚠️  that is NOT the committed default: set INDEXNOW_KEY to the same value on the Worker or Bing answers 403'
+      }`)
+    }
+  }
 
   // The catalogue page is the crawl path; the unknown-path fallback stays
   // neutral — noindex (but follow), listing nothing.

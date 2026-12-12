@@ -24,6 +24,7 @@
  */
 
 import { readFileSync } from 'node:fs'
+import { INDEXNOW_KEY_DEFAULT } from './seo.mjs'
 
 const argv = process.argv.slice(2)
 const flag = (name) => argv.includes(name)
@@ -34,7 +35,7 @@ const opt = (name, fallback = '') => {
 
 const target = argv.find((arg) => /^https?:\/\//.test(arg)) || opt('--url')
 if (!target) {
-  console.error('usage: node scripts/check-domain.mjs https://yourdomain.com [--old https://old.host] [--worker https://bot.workers.dev] [--insecure] [--timeout 15000]')
+  console.error('usage: node scripts/check-domain.mjs https://yourdomain.com [--old https://old.host] [--worker https://bot.workers.dev] [--indexnow-key 0123abcd] [--insecure] [--timeout 15000]')
   process.exit(2)
 }
 
@@ -337,6 +338,42 @@ if (check('robots.txt answers', robots.ok && robots.status === 200, robots.ok ? 
   check('robots points at this sitemap', onSite(declared) && /^https?:\/\//i.test(declared), declared || 'no Sitemap: line')
   check('robots keeps the dashboard out', /Disallow:\s*\/admin/i.test(robots.body))
   check('robots allows the crawlers', /User-agent:\s*\*/i.test(robots.body))
+}
+
+// -------------------------------------------------- IndexNow key file ----
+// The one file whose absence is invisible in the app and total for the engine: with it
+// missing, every submission the Worker makes is answered 403 and Bing keeps indexing
+// only what it stumbles on. A rebuild can also publish a DIFFERENT key from the one the
+// Worker submits — Pages got a new VITE_INDEXNOW_KEY, the Worker kept its old secret —
+// and that reads as a verified, working site from both dashboards. Both halves are
+// checked here because only the live host knows what it is actually serving.
+console.log('\n— IndexNow (Bing, Yandex, Seznam, Naver)')
+{
+  // A key is not a secret — it is a public ownership token, so reading it out of the
+  // committed default is legitimate; the flag exists for a rotated key you have not
+  // committed yet.
+  const key = (opt('--indexnow-key') || process.env.VITE_INDEXNOW_KEY || INDEXNOW_KEY_DEFAULT)
+    .trim().toLowerCase()
+  if (!/^[0-9a-f]{32}$/.test(key)) {
+    note('skipped the key-file check', `"${key.slice(0, 12)}" is not a 32-hex-digit key — pass --indexnow-key`)
+  } else {
+    const keyFile = await grab(`${siteBase}/${key}.txt`)
+    const said = check('the key file answers 200 at the site root',
+      keyFile.ok && keyFile.status === 200,
+      keyFile.ok ? String(keyFile.status) : keyFile.error)
+    if (said) {
+      check('it contains exactly the key Bing is sent',
+        keyFile.body.replace(/^/, '').trim() === key,
+        `it says "${keyFile.body.trim().slice(0, 40)}"`)
+      check('and is served as a plain file, not the SPA',
+        !/<\s*!doctype|<div id="root"/i.test(keyFile.body.slice(0, 400)) &&
+          !/text\/html/i.test(keyFile.type || ''),
+        keyFile.type || '')
+    } else {
+      console.log(`      ${key.slice(0, 8)}…${key.slice(-4)}.txt — a 404 here means IndexNow is OFF for this host:` +
+        ' the build never published the file, so the Worker’s submissions are rejected with 403.')
+    }
+  }
 }
 
 // ------------------------------------------------------ a video page ----

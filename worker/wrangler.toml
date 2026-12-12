@@ -27,6 +27,15 @@ compatibility_date = "2025-01-01"
 # caption and tags a bare upload lacked. Set "off" to publish forwards instantly again, for
 # the week of fifty clips. Scraped links always keep their review card.
 # UPLOAD_REVIEW = "on"
+# INDEXNOW_KEY is the 32-hex-digit ownership token the bot submits to Bing/Yandex/Seznam/Naver
+# with. It has a committed default (INDEXNOW_KEY_DEFAULT in worker.js, mirrored in
+# scripts/seo.mjs), so nothing needs setting here for IndexNow to work — and it is *not* a
+# secret: the site publishes the same value at /<key>.txt for the engines to read. Set it only
+# to rotate, and set VITE_INDEXNOW_KEY on Pages to the identical value in the same sitting, or
+# every submission comes back 403. INDEXNOW=off silences submissions from this Worker (the
+# /indexnow command in the bot is the same switch, stored in KV, and this variable outranks it).
+# INDEXNOW_KEY = "0123456789abcdef0123456789abcdef"
+# INDEXNOW = "off"
 
 [[kv_namespaces]]
 binding = "VIDEOS"

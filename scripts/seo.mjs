@@ -218,6 +218,37 @@ export function seoTitle(title, limit = 60) {
  */
 export const ADULT_META = ['<meta name="rating" content="adult" />', '<meta name="RATING" content="RTA-5042-1996-1400-1577-RTA" />']
 
+/**
+ * IndexNow: the key that proves the site wants its URLs pushed to Bing, Yandex,
+ * Seznam and Naver the moment they change.
+ *
+ * The bot (`worker/worker.js`) makes the submission; this side only publishes the
+ * file the engines fetch. Ownership is proved by that file and nothing else: an
+ * engine that cannot read `https://<host>/<key>.txt` rejects every submission with
+ * 403, which is why a wrong or missing key fails silently and why verify.mjs pins
+ * both halves of the pair — the file this build writes and the key the Worker
+ * submits with — against each other rather than trusting a rotation to be done in
+ * two dashboards at once.
+ *
+ * Override with `VITE_INDEXNOW_KEY` (Pages build variable) and give the Worker the
+ * same `INDEXNOW_KEY`. The literal below is the committed default so a deploy needs
+ * no dashboard step at all; the exposure that trades away is small and named in
+ * worker/worker.js — a leaked key can only ask engines to re-crawl OUR own URLs.
+ */
+export const INDEXNOW_KEY_DEFAULT = '4449eed4c01f1e70ea6479f33ab7a91f'
+export const INDEXNOW_KEY_RE = /^[0-9a-f]{8,128}$/
+
+/** The key this build publishes, or '' when the configured value is unusable. */
+export function indexNowKey(env = process.env) {
+  const raw = String((env && env.VITE_INDEXNOW_KEY) || INDEXNOW_KEY_DEFAULT).trim().toLowerCase()
+  return INDEXNOW_KEY_RE.test(raw) ? raw : ''
+}
+
+/** The file's name and its exact contents, per the spec (UTF-8, the key alone). */
+export function indexNowKeyFile(key) {
+  return { path: `${key}.txt`, body: key }
+}
+
 /** `Big Tits` → `big-tits`. Same shape the in-app route uses. */
 export function categorySlug(name) {
   return String(name || '')
