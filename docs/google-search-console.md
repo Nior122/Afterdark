@@ -65,8 +65,13 @@ every `/browse/<slug>/` page, on `404.html`, on `/admin/`, and on the fallback s
 whose head `functions/_middleware.ts` fills in live for a clip published after the last
 build. That coverage is the point: Bing is glad to verify from any page it can fetch,
 and the pages its crawler actually spends its requests on are the ones the sitemap
-lists, not the home page. `npm run verify` counts occurrences per document and fails on
-zero or two.
+lists, not the home page.
+
+Two commands check it, at the two layers that can each be wrong:
+`npm run verify` counts occurrences in every document in `dist/` and fails on zero or
+two; `npm run verify:domain https://yourdomain.com` asks the **live host** the same
+question on the home page and on a listed video page — which is how you find out that
+the deploy serving traffic is older than the code you committed.
 
 To finish it: <https://www.bing.com/webmasters> → **Add a domain** → your hostname.
 Bing offers **Import from Google Search Console** first — take it when the GSC property
