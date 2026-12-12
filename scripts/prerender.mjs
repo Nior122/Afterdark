@@ -50,6 +50,7 @@ import {
   buildHead,
   categoryBody,
   categoryNavHtml,
+  STATIC,
   categoryPages,
   escapeHtml,
   feedToSeoVideo,
@@ -241,11 +242,15 @@ const CRAWL_LINK_LIMIT = 24
 const watchHref = videoHref
 
 /**
- * Plain text links, INSIDE `<div id="root">`: React replaces the root's children
- * when it mounts, so a visitor never sees this list — while a crawler reading the
- * raw HTML (which is how it discovers links before, or without, executing script)
- * gets a real path into every video page. Text only, no thumbnails: the age gate
- * lives inside the app, so nothing visual is exposed in front of it.
+ * Plain text links, INSIDE `<div id="root">`, for the crawler that reads the raw HTML
+ * (which is how it discovers links before, or without, executing script) — a real path
+ * into every video page.
+ *
+ * "React replaces it on mount, so a visitor never sees it" is not true in time: the
+ * document paints once it has parsed and the stylesheet has loaded, the bundle has not
+ * even downloaded at that point. So this markup carries the app's own classes (STATIC
+ * in scripts/seo.mjs) and nothing else changes — still text only, no thumbnails, since
+ * the age gate lives inside the app and nothing visual belongs in front of it.
  */
 function crawlLinks(videos) {
   const picks = videos.slice().reverse().slice(0, CRAWL_LINK_LIMIT)
@@ -253,28 +258,39 @@ function crawlLinks(videos) {
   const items = picks
     .map((video) => {
       const bits = [video.category, video.duration].filter(Boolean).map((bit) => escapeHtml(bit)).join(' · ')
-      return `      <li><a href="${basePath}${watchHref(video)}">${escapeHtml(video.title)}</a>${
-        bits ? `<span> — ${bits}</span>` : ''
+      return `      <li><a class="${STATIC.listLink}" href="${basePath}${watchHref(video)}">${escapeHtml(video.title)}</a>${
+        bits ? `<span class="${STATIC.listNote}"> — ${bits}</span>` : ''
       }</li>`
     })
     .join('\n')
+  // Same shell and column App.tsx paints, so the handover does not move the text:
+  // min-h-screen bg-surface is what makes a cold load read as "the site, loading"
+  // rather than as raw markup — see the doc comment on STATIC in scripts/seo.mjs.
   return [
-    `<h1>${escapeHtml(SITE_NAME)}</h1>`,
-    `<p>${escapeHtml(NEUTRAL_DESCRIPTION)}</p>`,
+    `<div class="${STATIC.shell}">`,
+    `<main class="${STATIC.main}">`,
+    `<h1 class="${STATIC.headingH1}">${escapeHtml(SITE_NAME)}</h1>`,
+    `<p class="${STATIC.headingSub}">${escapeHtml(NEUTRAL_DESCRIPTION)}</p>`,
     '<nav aria-label="Latest clips">',
-    '    <ol>',
+    `  <ul class="${STATIC.list}">`,
     items,
-    '    </ol>',
-    '  </nav>',
-  ].join('\n    ')
+    '  </ul>',
+    '</nav>',
+    categoryNavHtml ? '' : '',
+    '</main>',
+    '</div>',
+  ]
+    .filter((line) => line !== '')
+    .join('\n    ')
 }
 
 /**
- * Server-written markup inside the mount point, app in charge afterwards. React
- * replaces the root's children on mount, so a visitor never sees it: it is there
- * for the crawler reading the raw document, and for the moment before the bundle
- * runs. Every block written this way is content the app itself renders at the
- * same URL — never a second version of the page for machines only.
+ * Server-written markup inside the mount point, app in charge afterwards. It is there
+ * for the crawler reading the raw document — and, unavoidably, for the human who is
+ * looking at the screen while the bundle downloads, which is the longer of the two.
+ * So it is written with the app's own classes: the pre-mount moment should look like
+ * the page, not like markup. Every block written this way is content the app itself
+ * renders at the same URL — never a second version of the page for machines only.
  */
 function withStaticBody(html, inner) {
   if (!inner) return html
