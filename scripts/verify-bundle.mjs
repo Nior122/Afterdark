@@ -1243,7 +1243,13 @@ const scenarios = [
           if (init?.method && init.method !== 'GET') {
             const body = JSON.parse(String(init.body || '{}'))
             cadence_.sent.push(String(init.body))
-            if (body.ads) cadence_.ads = { ...cadence_.ads, ...body.ads }
+            // The ad patch now travels base64-encoded (src/lib/admin.ts → decodeAds64 in the
+            // Worker), because a request body holding `<script src=…>` is what a web firewall
+            // intercepts and an intercepted POST never reaches the Worker to fail loudly.
+            const patch = body.ads_b64
+              ? JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(body.ads_b64), (c) => c.charCodeAt(0))))
+              : body.ads
+            if (patch) cadence_.ads = { ...cadence_.ads, ...patch }
           }
           return Promise.resolve(new Response(JSON.stringify({
             mode: 'public', modes: ['public', 'direct'], redirectUrl: '', ads: { ...cadence_.ads },
@@ -1276,8 +1282,14 @@ const scenarios = [
         ['all three cadences are offered', pills.length === 3, `${pills.length}`],
         ['switching sent exactly one write', cadence_.sent.length === 1, JSON.stringify(cadence_.sent)],
         ['that write carried only the cadence', cadence_.sent.length === 1 &&
-          JSON.stringify(JSON.parse(cadence_.sent[0]).ads) === JSON.stringify({ popArm: 'page' }),
+          JSON.stringify(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(JSON.parse(cadence_.sent[0]).ads_b64), (c) => c.charCodeAt(0))))) === JSON.stringify({ popArm: 'page' }),
         cadence_.sent[0]],
+        // The reason the field exists: markup must never be visible in the request body, or an
+        // interception upstream looks exactly like a successful edit on screen.
+        ['the request body carries no ad markup at all',
+          cadence_.sent.length === 1 && !/<\s*script/i.test(cadence_.sent[0]) &&
+            /"ads_b64":"/.test(cadence_.sent[0]) && !/(^|[,{])"ads":\{/.test(cadence_.sent[0]),
+          cadence_.sent[0]?.slice(0, 120)],
         ['the code was not dragged along with it', cadence_.sent.length === 1 &&
           !('header' in (JSON.parse(cadence_.sent[0]).ads || {}))],
         ['and the switch shows the mode that was stored', active.length === 1 &&

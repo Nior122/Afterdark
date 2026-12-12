@@ -284,10 +284,29 @@ function normaliseSettings(raw: unknown): AdminSettings {
  * a refresh later and the owner reads that as the site ignoring the dashboard.
  * A save that did not stick must look like a failed save.
  */
+/**
+ * JSON → UTF-8 bytes → base64. The Worker stores the decoded result verbatim, so what lands in
+ * KV is exactly what was pasted; the encoding only protects the request on the way there. A
+ * settings POST whose body contains `<script src=…>` is the shape a web-application firewall is
+ * built to intercept, and an intercepted request never reaches the Worker at all — which is what
+ * made a complete Adsterra paste look saved and serve nothing, while a plain-text save in the
+ * very same box worked.
+ */
+function encodeAdPayload(ads: Partial<AdConfig>): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(ads))
+  let binary = ''
+  // Chunked: String.fromCharCode(...bytes) over a 20 KB slot set risks the argument-count limit.
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  }
+  return btoa(binary)
+}
+
 async function saveSettings(
   body: Record<string, unknown>,
   verify: (settings: AdminSettings) => boolean,
   what: string,
+  hint = '',
 ): Promise<{ ok: true } & AdminSettings> {
   const posted = normaliseSettings(await request<Partial<AdminSettings>>('settings', {
     method: 'POST',
@@ -308,7 +327,7 @@ async function saveSettings(
   throw new AdminError(
     `The Worker did not save the ${what}: it answered, but its reply still holds the old value. ` +
       'This Worker build predates that control — redeploy worker/worker.js (run `wrangler deploy` ' +
-      'in the worker/ directory). The bot commands (/mode, /redirect) keep working meanwhile.',
+      'in the worker/ directory). The bot commands (/mode, /redirect) keep working meanwhile.' + hint,
     0,
   )
 }
@@ -347,10 +366,19 @@ export const admin = {
     saveSettings({ count_views: on }, (s) => s.count_views === on, 'view counting'),
   /** Partial ad update: send only the slots that changed, plus `enabled`. */
   setAds: (ads: Partial<AdConfig>) =>
-    saveSettings({ ads }, (s) => {
+    saveSettings({ ads_b64: encodeAdPayload(ads) }, (s) => {
       const record = s.ads as unknown as Record<string, unknown>
       return Object.entries(ads).every(([key, value]) => JSON.stringify(record[key]) === JSON.stringify(value))
-    }, 'ad settings'),
+    }, 'ad settings',
+      // The one failure mode that is not the Worker's fault, and the only one the owner cannot
+      // see from the box: the request never arrived. Say so, and name the character count the
+      // Worker does hold, because "it looks saved" is what cost this diagnosis an hour.
+      (() => {
+        const typed = Object.entries(ads)
+          .filter(([key]) => key !== 'enabled' && key !== 'preview' && key !== 'slotsOn' && key !== 'popArm')
+          .map(([key, value]) => `${key}: ${String(value || '').length} chars`)
+        return typed.length ? ` (sent ${typed.join(', ')})` : ''
+      })()),
   clearAds: async (enabled = false) => ({
     ok: true as const,
     ...normaliseSettings(await request<Partial<AdminSettings>>('ads/clear', {

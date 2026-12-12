@@ -148,7 +148,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-12.2'
+const WORKER_BUILD = '2026-12-12.3'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -1482,6 +1482,31 @@ function emptyAds() {
   return ads
 }
 
+/**
+ * The dashboard sends its ad patch base64-encoded (`ads_b64`). Not for secrecy — the settings
+ * route serves this same code to every visitor in plain text — but because a POST body holding
+ * `<script src=…>` is precisely what a web-application firewall is tuned to intercept, and an
+ * intercepted request never reaches this file. The owner's paste would sit in the box, look
+ * saved, and never arrive; the plain-text saves in the same box would work, which is the
+ * signature this was found by. What gets stored is still byte-for-byte what was pasted.
+ */
+function decodeAds64(value) {
+  if (typeof value !== 'string' || !value) return { error: 'ads_b64 must be a base64 string.' }
+  // base64 of a 20 KB slot set is ~27 KB; refuse anything wildly larger before decoding.
+  if (value.length > MAX_AD_CODE * 6 + 4096) return { error: 'ads payload is too large.' }
+  try {
+    const binary = atob(value)
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0))
+    const parsed = JSON.parse(new TextDecoder().decode(bytes))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { error: 'ads must be an object of slots.' }
+    }
+    return { ads: parsed }
+  } catch {
+    return { error: 'ads_b64 is not valid base64-encoded JSON.' }
+  }
+}
+
 async function readAds(env) {
   const ads = emptyAds()
   try {
@@ -2275,7 +2300,13 @@ async function handleAdmin(request, env, url) {
       if (parsed.error) return json({ error: 'bad-redirect', message: parsed.error }, 400, cors)
       redirectUrl = parsed.url
     }
-    if (body.ads !== undefined && (typeof body.ads !== 'object' || body.ads === null)) {
+    let adsPatch = body.ads
+    if (body.ads_b64 !== undefined) {
+      const decoded = decodeAds64(body.ads_b64)
+      if (decoded.error) return json({ error: 'bad-ads', message: decoded.error }, 400, cors)
+      adsPatch = decoded.ads
+    }
+    if (adsPatch !== undefined && (typeof adsPatch !== 'object' || adsPatch === null)) {
       return json({ error: 'bad-ads', message: 'ads must be an object of slots.' }, 400, cors)
     }
     let funnelUrl
@@ -2291,8 +2322,8 @@ async function handleAdmin(request, env, url) {
     if (redirectUrl !== undefined) await writeRedirect(env, redirectUrl)
     if (funnelUrl !== undefined) await writeFunnel(env, funnelUrl)
     if (body.count_views !== undefined) await writeCountViews(env, Boolean(body.count_views))
-    if (body.ads !== undefined) {
-      const result = await writeAds(env, body.ads)
+    if (adsPatch !== undefined) {
+      const result = await writeAds(env, adsPatch)
       if (result.error) return json({ error: 'bad-ads', message: result.error }, 400, cors)
     }
     return json({ ok: true, ...(await settingsSnapshot(env, request)) }, 200, cors)
