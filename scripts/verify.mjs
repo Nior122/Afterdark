@@ -2634,9 +2634,16 @@ console.log('— the funnel link is a setting, and ads.txt is parseable')
     'the panel must not read the draft and call it the site')
   const workerSrc = await readFile(join(root, 'worker/worker.js'), 'utf8')
   check('the Worker reports what an ad save carried, on the route the site polls',
-    workerSrc.includes("cfg:ads:receipt") && workerSrc.includes('adsReceipt') &&
-      /adsUpdatedAt: adsReceipt\?\.at/.test(workerSrc),
-    'so "never saved" and "saved empty" are different answers')
+    workerSrc.includes('adsReceipt') && workerSrc.includes('adsLog') &&
+      /adsUpdatedAt: adsState\.at/.test(workerSrc) && /host: \(\(\) =>/.test(workerSrc),
+    'so "never saved", "saved empty" and "a different deployment" are three different answers')
+  // The reply to a save has to come from storage, not from the object the write built. An echo of
+  // the patch is what made "it says saved today" meaningless for a day.
+  check('an ad save is answered with a read-back, not with the object it just built',
+    /const echoed = await readAds\(env\)/.test(workerSrc) &&
+      /receipt\.lost = Object\.keys\(receipt\.chars\)\.filter/.test(workerSrc) &&
+      /return \{ ads: echoed, receipt \}/.test(workerSrc),
+    'the dashboard verifies against what the Worker can still read')
 }
 
 console.log('— the URL carries the title, and all three writers agree on it')

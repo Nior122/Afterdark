@@ -42,7 +42,10 @@
  *                                    add ?poster=1 for the largest one on record
  *                                    — what a chat preview card wants)
  *                                    external posters proxied for the same reason)
- *   GET  /api/settings             Runtime site config: mode, redirect, ads, build,
+ *   GET  /api/settings             Runtime site config: mode, redirect, ads, build, host,
+ *                                    adsUpdatedAt / adsReceipt / adsLog — when an ad save last
+ *                                    arrived, which slots it carried and how many characters
+ *                                    each had on arrival, and the last five saves,
  *                                    plus adsUpdatedAt / adsReceipt — when an ad save last
  *                                    arrived here and how many characters each slot had on
  *                                    arrival, so "the boxes look full" can be told apart from
@@ -152,7 +155,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-12.4'
+const WORKER_BUILD = '2026-12-12.5'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -384,7 +387,7 @@ async function routeRequest(request, env, ctx, url, pathname) {
 
     // Public site settings: which of the two modes the site renders.
     if (pathname === '/api/settings' && method === 'GET') {
-      return handleSettings(env)
+      return handleSettings(env, request)
     }
 
     // Admin API for the dashboard (Authorization: Bearer ADMIN_TOKEN).
@@ -1285,7 +1288,7 @@ async function readMode(env) {
   }
 }
 
-async function handleSettings(env) {
+async function handleSettings(env, request) {
   const m = feedMemo(env)
   const configured = Number(env.SETTINGS_MEMO_MS)
   const memoMs = Number.isFinite(configured) && configured >= 0 ? configured : 10_000
@@ -1305,9 +1308,10 @@ async function handleSettings(env) {
   } catch {
     updatedAt = null
   }
-  const [redirectUrl, ads, funnelUrl, adsReceipt] = await Promise.all([
-    readRedirect(env), readAds(env), readFunnel(env), readAdsReceipt(env),
+  const [redirectUrl, adsState, funnelUrl] = await Promise.all([
+    readRedirect(env), readAdsFull(env), readFunnel(env),
   ])
+  const { ads, receipt: adsReceipt, log: adsLog } = adsState
   // The receipt carries its own timestamp; the separate stamp key is only read when there is no
   // receipt, i.e. for ads saved by an older build. `settingsSnapshot` costs the same four reads
   // as before — a fifth KV read on every page load of the site is not a price worth paying.
@@ -1330,8 +1334,25 @@ async function handleSettings(env) {
     // …and the same question answered in the other direction: WHEN this Worker last accepted an
     // ad save, and how many characters each slot had on arrival. `adsUpdatedAt: null` means no
     // ad save has ever landed here, whatever the dashboard's boxes are showing.
-    adsUpdatedAt: adsReceipt?.at ?? null,
+    // The stamp sits beside the code, so answering it costs no extra read. Without it a save made
+    // before receipts existed left nothing behind, and one screen could say "never" while another
+    // said "today" about the same Worker — the contradiction that made this unresolvable by eye.
+    adsUpdatedAt: adsState.at || adsReceipt?.at
+      // A save made by a build older than the receipt left only the stamp key behind. Reading it
+      // when nothing else is known is what keeps "never" honest instead of merely new.
+      || Number(await env.VIDEOS.get('cfg:ads:at').catch(() => null)) || null,
     adsReceipt,
+    adsLog,
+    // Which deployment answered, by name. A Worker can be deployed twice — under two names, or
+    // behind a custom domain — and then "my dashboard says it saved" plus "the address you gave me
+    // says empty" are both true, about two different places. This settles that in one look.
+    host: (() => {
+      try {
+        return new URL(request.url).host
+      } catch {
+        return ''
+      }
+    })(),
   })
   // The site asks on every load; never let a switch (or an ad edit) sit in a
   // browser or CDN cache. `Vary` keeps shared caches honest.
@@ -1519,12 +1540,31 @@ function decodeAds64(value) {
   }
 }
 
-async function readAds(env) {
+/**
+ * The ad state in ONE KV read: the slots, when they were last saved, and what each of the last
+ * five saves carried on arrival. The history is kept inside the same `cfg:ads` key as the code —
+ * under `_at`, `_receipt`, `_log`, which this function strips on the way out — because
+ * `/api/settings` is asked by every page view of the site: a second read per view to make a
+ * diagnostic prettier is not a trade worth making on a free plan.
+ */
+async function readAdsFull(env) {
   const ads = emptyAds()
+  const state = { ads, at: null, receipt: null, log: [] }
   try {
     const raw = await env.VIDEOS.get('cfg:ads')
-    if (!raw) return ads
+    if (!raw) return state
     const parsed = JSON.parse(raw)
+    state.at = Number(parsed._at) || null
+    if (parsed._receipt && typeof parsed._receipt === 'object') {
+      state.receipt = {
+        at: Number(parsed._receipt.at) || state.at,
+        chars: parsed._receipt.chars && typeof parsed._receipt.chars === 'object' ? parsed._receipt.chars : {},
+        keys: Array.isArray(parsed._receipt.keys) ? parsed._receipt.keys.slice(0, 16) : [],
+        stored: parsed._receipt.stored && typeof parsed._receipt.stored === 'object' ? parsed._receipt.stored : null,
+        lost: Array.isArray(parsed._receipt.lost) ? parsed._receipt.lost : null,
+      }
+    }
+    if (Array.isArray(parsed._log)) state.log = parsed._log.slice(-5)
     ads.enabled = Boolean(parsed.enabled)
     ads.preview = Boolean(parsed.preview)
     // An unknown or absent value falls back to the default rather than to 'visit': a Worker
@@ -1535,10 +1575,15 @@ async function readAds(env) {
       // Slots saved before per-slot toggles existed stay enabled.
       if (typeof parsed.slotsOn?.[slot] === 'boolean') ads.slotsOn[slot] = parsed.slotsOn[slot]
     }
-    return ads
+    return state
   } catch {
-    return ads
+    return state
   }
+}
+
+/** The slots only — what the site needs on every page view. */
+async function readAds(env) {
+  return (await readAdsFull(env)).ads
 }
 
 /**
@@ -1605,7 +1650,8 @@ function adSlotState(ads) {
 /** Merge a patch into the stored ad config. Returns `{ ads }` or `{ error }`. */
 async function writeAds(env, patch) {
   bumpSettingsMemo(env)
-  const next = await readAds(env)
+  const prior = await readAdsFull(env)
+  const next = prior.ads
   if (patch && typeof patch.enabled === 'boolean') next.enabled = patch.enabled
   if (patch && typeof patch.preview === 'boolean') next.preview = patch.preview
   if (patch.popArm !== undefined) {
@@ -1644,10 +1690,31 @@ async function writeAds(env, patch) {
     ),
     keys: Object.keys(patch || {}).filter((key) => key !== 'preview').slice(0, 16),
   }
+  // The five most recent saves, oldest first, stored with the code they wrote. One read can only
+  // ever show the present; a history keeps "this was never saved" apart from "it was saved and then
+  // a shorter paste replaced it" — the pair that looked identical for a day.
+  receipt.stored = Object.fromEntries(Object.keys(receipt.chars).map((slot) => [slot, receipt.chars[slot]]))
+  receipt.lost = []
+  next._at = at
+  next._receipt = receipt
+  next._log = [...prior.log, { at, keys: receipt.keys, chars: receipt.chars }].slice(-5)
   await env.VIDEOS.put('cfg:ads', JSON.stringify(next))
   await env.VIDEOS.put('cfg:ads:at', String(at))
-  await env.VIDEOS.put('cfg:ads:receipt', JSON.stringify(receipt))
-  return { ads: next, receipt }
+  // Read it back from storage before answering. Returning the object that was just built makes the
+  // dashboard's verify-after-write compare the patch with itself, so a save that never landed would
+  // look exactly like one that did — and "it says saved today" would be worth nothing.
+  const echoed = await readAds(env)
+  receipt.stored = Object.fromEntries(
+    Object.keys(receipt.chars).map((slot) => [slot, String(echoed[slot] ?? '').length]),
+  )
+  receipt.lost = Object.keys(receipt.chars).filter((slot) => receipt.stored[slot] !== receipt.chars[slot])
+  if (receipt.lost.length) {
+    return {
+      error: `The Worker accepted ${receipt.lost.join(', ')} and read back a different length, so the `
+        + 'write did not land. Your box is fine — it is the storage that disagrees.',
+    }
+  }
+  return { ads: echoed, receipt }
 }
 
 /* -------------------------------- admin API ------------------------------- */
@@ -2672,9 +2739,10 @@ async function handleAdmin(request, env, url) {
 
 /** Everything the dashboard needs about site configuration, in one call. */
 async function settingsSnapshot(env, request) {
-  const [mode, redirectUrl, ads, funnelUrl, adsReceipt] = await Promise.all([
-    readMode(env), readRedirect(env), readAds(env), readFunnel(env), readAdsReceipt(env),
+  const [mode, redirectUrl, adsState, funnelUrl] = await Promise.all([
+    readMode(env), readRedirect(env), readAdsFull(env), readFunnel(env),
   ])
+  const { ads, receipt: adsReceipt, log: adsLog } = adsState
   return {
     mode,
     modes: MODES,
@@ -2688,8 +2756,9 @@ async function settingsSnapshot(env, request) {
     ads,
     slots: AD_SLOTS,
     updatedAt: Number(await env.VIDEOS.get('cfg:mode:at')) || null,
-    adsUpdatedAt: adsReceipt?.at || Number(await env.VIDEOS.get('cfg:ads:at')) || null,
+    adsUpdatedAt: adsState.at || adsReceipt?.at || Number(await env.VIDEOS.get('cfg:ads:at')) || null,
     adsReceipt,
+    adsLog,
     funnelUpdatedAt: Number(await env.VIDEOS.get(`${FUNNEL_KEY}:at`)) || null,
     funnelDefault: DEFAULT_FUNNEL_URL,
     github: Boolean(env.GITHUB_TOKEN && env.GITHUB_REPO),
@@ -3418,22 +3487,7 @@ async function ingest(env, video, caption, source) {
   return { duplicate: false, record }
 }
 
-/** What the last ad save looked like when it reached this Worker (null = never saved). */
-async function readAdsReceipt(env) {
-  try {
-    const raw = await env.VIDEOS.get('cfg:ads:receipt')
-    if (!raw) return null
-    const parsed = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object') return null
-    return {
-      at: Number(parsed.at) || null,
-      chars: parsed.chars && typeof parsed.chars === 'object' ? parsed.chars : {},
-      keys: Array.isArray(parsed.keys) ? parsed.keys : [],
-    }
-  } catch {
-    return null
-  }
-}
+
 
 /** The publish half, shared by the instant path and by a confirmed draft. */
 async function publishVideoRecord(env, record) {

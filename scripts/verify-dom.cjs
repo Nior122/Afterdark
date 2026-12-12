@@ -564,6 +564,11 @@ async function run() {
       truthText.slice(-220))
 
     const box = doc.querySelector('#ad-header')
+    // And the panel has to say WHICH address it is talking to. The owner had two deployments of
+    // the same build with different contents, and every screenshot in the world could not tell them
+    // apart while the number on screen was the only thing they both printed.
+    check('ads: the panel names the Worker address it is reading',
+      /Talking to/.test(truthText) && /worker\.test/.test(truthText), truthText.slice(0, 200))
     check('ads: the Header box is reachable', Boolean(box))
     if (box) {
       const setter = Object.getOwnPropertyDescriptor(adsDom.window.HTMLTextAreaElement.prototype, 'value').set

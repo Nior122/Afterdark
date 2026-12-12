@@ -107,6 +107,8 @@ export interface AdminSettings {
    * got here with the code missing. Null on a Worker that predates receipts (and before any save).
    */
   adsReceipt: AdSaveReceipt | null
+  /** The last few ad saves this Worker recorded, oldest first. `never` is a length of zero. */
+  adsLog: { at: number | null; keys: string[]; chars: Record<string, number> }[]
   funnelUpdatedAt: number | null
   /** What the Worker falls back to when nothing is stored — shown so the field can be reset. */
   funnelDefault: string
@@ -117,7 +119,14 @@ export interface AdminSettings {
 }
 
 /** `chars` is per slot, measured on arrival, before anything is stored. */
-export type AdSaveReceipt = { at: number | null; chars: Record<string, number>; keys: string[] }
+export type AdSaveReceipt = {
+  at: number | null
+  chars: Record<string, number>
+  keys: string[]
+  /** What the Worker read back after writing. Equal to `chars` when the save landed. */
+  stored?: Record<string, number> | null
+  lost?: string[] | null
+}
 
 export { AD_SLOT_NAMES, EMPTY_ADS }
 
@@ -289,6 +298,16 @@ function normaliseSettings(raw: unknown): AdminSettings {
     updatedAt: Number(source.updatedAt) || null,
     adsUpdatedAt: Number(source.adsUpdatedAt) || null,
     adsReceipt: normaliseReceipt(source.adsReceipt),
+    adsLog: Array.isArray(source.adsLog)
+      ? source.adsLog
+          .filter((entry) => entry && typeof entry === 'object')
+          .slice(-5)
+          .map((entry) => ({
+            at: Number(entry.at) || null,
+            keys: Array.isArray(entry.keys) ? entry.keys : [],
+            chars: entry.chars && typeof entry.chars === 'object' ? entry.chars : {},
+          }))
+      : [],
     funnelUpdatedAt: Number(source.funnelUpdatedAt) || null,
     funnelDefault: typeof source.funnelDefault === 'string' && source.funnelDefault ? source.funnelDefault : DEFAULT_FUNNEL_URL,
     github: Boolean(source.github),

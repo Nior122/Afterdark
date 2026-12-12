@@ -1049,6 +1049,57 @@ async function main() {
     check('the receipt never claims a save that was rejected',
       blanked.adsUpdatedAt === Number((await (await call(aenv, 'https://worker.test/api/settings')).json()).adsUpdatedAt),
       'stamp moved only for the accepted POST')
+    // The read-back. A KV that takes the write and hands back something shorter is the failure
+    // this whole investigation was built to catch — and it used to be reported as a success,
+    // because the reply was the object the Worker had just built rather than what it stored.
+    {
+      const lossy = new MockKV()
+      const realPut = lossy.put.bind(lossy)
+      lossy.put = async (k, v, o) => {
+        if (k === 'cfg:ads') {
+          const rec = JSON.parse(v)
+          for (const slot of ['header', 'native', 'sidebar', 'footer', 'video', 'popunder']) {
+            if (typeof rec[slot] === 'string') rec[slot] = rec[slot].replace(/<script[\s\S]*?<\/script>/g, '')
+          }
+          return realPut(k, JSON.stringify(rec), o)
+        }
+        return realPut(k, v, o)
+      }
+      const lenv = { ...env, ADMIN_TOKEN: 'admin-secret', VIDEOS: lossy }
+      await lenv.VIDEOS.put('cfg:owner', await env.VIDEOS.get('cfg:owner'))
+      const lostSave = await call(lenv, 'https://worker.test/api/admin/settings', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer admin-secret', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ads_b64: b64({ header: '<script src="https://ahuramazda.org/1/x"></script>' }) }),
+      })
+      const lostBody = await lostSave.json()
+      check('a storage that silently loses the script is reported as a FAILED save, not a success',
+        lostSave.status === 400 && /read back a different length/.test(String(lostBody.message)),
+        `${lostSave.status} ${JSON.stringify(lostBody).slice(0, 110)}`)
+      check('and it says which slot, because the box is not the suspect — the storage is',
+        /header/.test(String(lostBody.message)), String(lostBody.message).slice(0, 80))
+    }
+
+    // A save made by an older build (stamp key only, no receipt) must still not read as "never".
+    {
+      const legacy = { ...env, ADMIN_TOKEN: 'admin-secret', VIDEOS: new MockKV() }
+      await legacy.VIDEOS.put('cfg:owner', await env.VIDEOS.get('cfg:owner'))
+      await legacy.VIDEOS.put('cfg:ads', JSON.stringify({ enabled: true, header: '<b>x</b>' }))
+      await legacy.VIDEOS.put('cfg:ads:at', '1792000000000')
+      const legacyBody = await (await call(legacy, 'https://worker.test/api/settings')).json()
+      check('a save from before receipts existed reports its stamp, not "never"',
+        legacyBody.adsUpdatedAt === 1792000000000 && legacyBody.adsReceipt === null,
+        JSON.stringify({ at: legacyBody.adsUpdatedAt, r: legacyBody.adsReceipt }))
+      check('and the public answer names the deployment it came from',
+        legacyBody.host === 'worker.test', JSON.stringify(legacyBody.host))
+    }
+
+    const logBody = await (await call(aenv, 'https://worker.test/api/settings')).json()
+    check('the Worker remembers the last few saves, so a shorter paste can be seen happening',
+      Array.isArray(logBody.adsLog) && logBody.adsLog.length >= 2 &&
+        logBody.adsLog.at(-1).keys.includes('header'),
+      JSON.stringify(logBody.adsLog && logBody.adsLog.length))
+
     const junk = await post({ ads_b64: 'not base64 at all !!!' })
     const junkBody = await junk.json()
     const beforeJunk = (await (await call(aenv, 'https://worker.test/api/settings')).json()).ads.native

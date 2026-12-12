@@ -187,6 +187,16 @@ reaching this Worker at all. **Show what is stored** replaces the boxes with the
 the two can be compared by eye. All of it is on the public `GET /api/settings`, so it is checkable
 with a plain fetch and no admin token.
 
+**The answer to a save is a read-back, and the Worker signs its own name.** `writeAds` now reads
+`cfg:ads` after writing it: if storage hands back a different length than the patch carried, the save
+comes back as an error instead of a green tick — an echo of the object the write built is what made
+"it says saved today" worthless. `adsUpdatedAt`, `adsReceipt` and the last five saves (`adsLog`) live
+**inside the same `cfg:ads` key** as the code (underscore fields, stripped before a visitor sees them),
+so answering any of it costs no extra KV read on a route every page view asks. And `GET /api/settings`
+prints its own `host`, which the Ads tab repeats as **Talking to <address>** — because the actual
+ending of this story was two deployments running the same build with different contents, and while the
+only number on screen was a build stamp, no screenshot could tell them apart.
+
 And a slot whose content is **JavaScript with no wrapper is not rendered at all**. `AdSlot`
 injects with `innerHTML`, which turns plain text into page text: an `atOptions` object pasted on
 its own used to print `atOptions = { 'key' : '4011…', 'format' : 'iframe', … };` inside the ad box,

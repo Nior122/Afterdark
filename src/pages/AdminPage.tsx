@@ -1274,6 +1274,21 @@ export default function AdminPage() {
                   </>
                 )}
                 {' '}
+                {(() => {
+                  /**
+                   * Which address this answer came from. Build numbers alone could not settle the
+                   * last day: two deployments can run the same build with different contents, and
+                   * every screenshot of a green card in the world looks identical from there.
+                   */
+                  if (!settings?.feedUrl) return null
+                  let host = ''
+                  try {
+                    host = new URL(settings.feedUrl).host
+                  } catch {
+                    return null
+                  }
+                  return <>{`Talking to ${host} · `}</>
+                })()}
                 Last ad save your Worker recorded:{' '}
                 <strong data-ads-saved-at>
                   {!settings
@@ -1294,7 +1309,16 @@ export default function AdminPage() {
                   const arrived = (slot: string) => typeof carried[slot] === 'number'
                   const emptied = notStored.filter((slot) => arrived(slot) && carried[slot] === 0)
                   const unlisted = notStored.filter((slot) => !arrived(slot))
-                  const list = AD_SLOT_NAMES.filter(arrived).map((slot) => `${adSlotTitle(slot)} ${carried[slot]}`)
+                  const list = AD_SLOT_NAMES.filter(arrived).map(
+                    (slot) => `${adSlotTitle(slot)} ${carried[slot]}${
+                      // The Worker reads its own write back now, so an accepted save and a stored
+                      // save are two separate claims on this line instead of one identical-looking one.
+                      typeof settings.adsReceipt?.stored?.[slot] === 'number' &&
+                        settings.adsReceipt.stored[slot] !== carried[slot]
+                        ? `→${settings.adsReceipt.stored[slot]}`
+                        : ''
+                    }`,
+                  )
                   if (!list.length && !notStored.length) return null
                   return (
                     <div className="mt-1" data-ads-receipt={emptied.length || unlisted.length ? 'lost' : 'ok'}>
