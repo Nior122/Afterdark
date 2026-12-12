@@ -1238,16 +1238,31 @@ export default function AdminPage() {
              * banner, because a box and a saved slot are two different places and nothing on the
              * screen compared them.
              */
-            const stored = { ...EMPTY_ADS, ...(settings?.ads || {}) }
+            const stored = { ...EMPTY_ADS, ...(settings?.ads || {}) } as typeof EMPTY_ADS & Record<string, string>
+            // Counted by the Worker itself, in the answer that carried the code. When the two
+            // disagree, the tags were lost between there and here — and that is a fact about this
+            // screen, not about the site. It is the difference between a day of chasing a missing
+            // paste and five seconds of reading a number.
+            const shapes = settings?.adsServe || null
+            const slotRuns = (slot: string) => (shapes
+              ? Boolean(shapes.verdicts[slot]?.runs)
+              : describeAdCode(stored[slot]).runs)
             const storedLive = AD_SLOT_NAMES.filter(
-              (slot) => describeAdCode(stored[slot]).runs && stored.slotsOn[slot] !== false,
+              (slot) => slotRuns(slot) && stored.slotsOn[slot] !== false,
             )
             const notStored = AD_SLOT_NAMES.filter(
               (slot) => describeAdCode(adDraft[slot]).runs && !describeAdCode(stored[slot]).runs,
             )
             const storedChars = AD_SLOT_NAMES.reduce(
-              (sum, slot) => sum + String(stored[slot] || '').trim().length, 0,
+              (sum, slot) => sum + (shapes ? Number(shapes.verdicts[slot]?.chars) || 0 : String(stored[slot] || '').trim().length),
+              0,
             )
+            const stripped = shapes
+              ? AD_SLOT_NAMES.filter(
+                  (slot) => Number(shapes.verdicts[slot]?.scripts) > 0
+                    && describeAdCode(stored[slot]).scripts === 0,
+                )
+              : []
             return (
               <div
                 className={`mt-2 rounded-lg px-3 py-2 text-[12px] leading-relaxed ${
@@ -1257,10 +1272,22 @@ export default function AdminPage() {
               >
                 <strong className="text-ink">On the site right now: </strong>
                 {storedLive.length
-                  ? `a visitor gets an ad in ${storedLive.join(', ')} (${storedChars} characters saved).`
+                  ? `a visitor gets an ad in ${storedLive.map(adSlotTitle).join(', ')} (${shapes ? 'your Worker counts' : 'this page counts'} ${storedChars} characters).`
                   : storedChars > 0
                     ? `no ad renders — ${storedChars} characters are saved but none of it is a script, an iframe, an image or a link.`
                     : 'no ad code is saved at all, so a visitor sees no banner anywhere.'}
+                {stripped.length > 0 && (
+                  <div data-ads-tags>
+                    <strong data-ad-tags-strip>
+                      Your Worker counts scripts in {stripped.map(adSlotTitle).join(', ')} that this page was
+                      not given
+                    </strong>
+                    {' — the code is on the site, and the text got lost between there and this screen. Nothing '
+                      + 'here needs saving: check the answer at '}
+                    <Code>{settings?.feedUrl ? `${settings.feedUrl.replace(/^https?:\/\//, '').replace(/\/$/, '')}/api/settings` : '/api/settings'}</Code>
+                    {' in your own browser.'}
+                  </div>
+                )}
                 {notStored.length > 0 && (
                   <>
                     {' '}
@@ -1274,6 +1301,21 @@ export default function AdminPage() {
                   </>
                 )}
                 {' '}
+                {(() => {
+                  /**
+                   * Which address this answer came from. Build numbers alone could not settle the
+                   * last day: two deployments can run the same build with different contents, and
+                   * every screenshot of a green card in the world looks identical from there.
+                   */
+                  if (!settings?.feedUrl) return null
+                  let host = ''
+                  try {
+                    host = new URL(settings.feedUrl).host
+                  } catch {
+                    return null
+                  }
+                  return <>{`Talking to ${host} · `}</>
+                })()}
                 Last ad save your Worker recorded:{' '}
                 <strong data-ads-saved-at>
                   {!settings
@@ -1294,7 +1336,16 @@ export default function AdminPage() {
                   const arrived = (slot: string) => typeof carried[slot] === 'number'
                   const emptied = notStored.filter((slot) => arrived(slot) && carried[slot] === 0)
                   const unlisted = notStored.filter((slot) => !arrived(slot))
-                  const list = AD_SLOT_NAMES.filter(arrived).map((slot) => `${adSlotTitle(slot)} ${carried[slot]}`)
+                  const list = AD_SLOT_NAMES.filter(arrived).map(
+                    (slot) => `${adSlotTitle(slot)} ${carried[slot]}${
+                      // The Worker reads its own write back now, so an accepted save and a stored
+                      // save are two separate claims on this line instead of one identical-looking one.
+                      typeof settings.adsReceipt?.stored?.[slot] === 'number' &&
+                        settings.adsReceipt.stored[slot] !== carried[slot]
+                        ? `→${settings.adsReceipt.stored[slot]}`
+                        : ''
+                    }`,
+                  )
                   if (!list.length && !notStored.length) return null
                   return (
                     <div className="mt-1" data-ads-receipt={emptied.length || unlisted.length ? 'lost' : 'ok'}>

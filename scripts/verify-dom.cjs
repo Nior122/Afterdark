@@ -42,6 +42,9 @@ let dailyViewsMissing = false
 // Flip to true to answer like the shipped Worker: view counting off. The card must
 // explain the zero instead of showing one, and stop polling a meter that cannot move.
 let countingOff = false
+// When set, the settings fixture answers with the Worker's own slot counts while carrying no ad
+// text at all — a copy that lost its tags between the Worker and the screen.
+let adsServeShape = null
 // Where the Worker thinks the site lives. `unset` is the state that leaves the bot's
 // /admin command without a link, so the dashboard has to be able to fix it.
 let siteState = { site: '', source: 'unset' }
@@ -143,6 +146,7 @@ function mockFetch() {
           // "everything is fine on my dashboard" while a visitor saw no banner.
           adsUpdatedAt: Date.now() - 60000,
           adsReceipt: { at: Date.now() - 60000, chars: { header: 0, native: 0, sidebar: 0, footer: 0, video: 0, popunder: 0 }, keys: ['header'] },
+          ...(adsServeShape ? { adsServe: adsServeShape } : {}),
         }),
         { status: 200 },
       )
@@ -564,6 +568,11 @@ async function run() {
       truthText.slice(-220))
 
     const box = doc.querySelector('#ad-header')
+    // And the panel has to say WHICH address it is talking to. The owner had two deployments of
+    // the same build with different contents, and every screenshot in the world could not tell them
+    // apart while the number on screen was the only thing they both printed.
+    check('ads: the panel names the Worker address it is reading',
+      /Talking to/.test(truthText) && /worker\.test/.test(truthText), truthText.slice(0, 200))
     check('ads: the Header box is reachable', Boolean(box))
     if (box) {
       const setter = Object.getOwnPropertyDescriptor(adsDom.window.HTMLTextAreaElement.prototype, 'value').set
@@ -908,6 +917,32 @@ async function run() {
     const added = [...head.querySelectorAll('meta[name="rating"], meta[name="RATING"]')].length
     check('the browser never writes its own adult label (the shell owns it)',
       added === 0, `${added} tag(s) added`)
+  }
+
+  {
+    // The Worker counted scripts that this page was never handed. That is a fault in the copy, not
+    // in the site — and the panel has to say so instead of asking the owner to save again.
+    adsServeShape = {
+      filled: ['header'], live: ['header'],
+      verdicts: { header: { chars: 205, scripts: 2, runs: true, filled: true, kind: 'markup' } },
+    }
+    const tdom = mountApp('/admin/', 'public', true, { 'afterdark.admin.v1': 'dom-admin-token' })
+    await wait(700)
+    const tdoc = tdom.window.document
+    const tAds = Array.from(tdoc.querySelectorAll('button')).find((b) => /^Ads/.test((b.textContent || '').trim()))
+    tAds && tAds.click()
+    await wait(300)
+    const stripEl = tdoc.querySelector('[data-ads-tags]')
+    const stripText = ((stripEl && stripEl.textContent) || '').replace(/\s+/g, ' ')
+    check('ads: a Worker that counts scripts this page was not given is called a lost copy, not a lost paste',
+      Boolean(stripEl) && /counts scripts in Header/.test(stripText) &&
+        /code is on the site|lost between/.test(stripText),
+      stripText.slice(0, 220))
+    const tTruth = (tdoc.querySelector('[data-ads-onsite]')?.textContent || '').replace(/\s+/g, ' ')
+    check('ads: and the character count quoted on screen is the Worker\'s, not the browser\'s guess',
+      /your Worker counts 205 characters/.test(tTruth), tTruth.slice(0, 200))
+    adsServeShape = null
+    tdom.window.close()
   }
 
   console.log(failures ? `\n${failures} check(s) failed` : '\nall DOM checks passed')
