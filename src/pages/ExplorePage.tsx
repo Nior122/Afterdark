@@ -7,6 +7,7 @@ import {
   Eye,
   Flame,
   Globe,
+  Hand,
   Heart,
   House,
   MonitorPlay,
@@ -34,6 +35,8 @@ const TILES = [
   { category: 'Pornstar', icon: BadgeCheck, className: 'from-violet-600 to-indigo-800' },
   { category: 'Hardcore', icon: Zap, className: 'from-slate-800 to-black' },
   { category: 'Homemade', icon: House, className: 'from-cyan-600 to-blue-800' },
+  { category: 'Masturbation', icon: Hand, className: 'from-rose-500 to-pink-800' },
+  { category: 'OnlyFans', icon: BadgeCheck, className: 'from-sky-600 to-indigo-900' },
   { category: '4K Ultra HD', icon: MonitorPlay, className: 'from-neutral-800 to-stone-950' },
 ]
 
