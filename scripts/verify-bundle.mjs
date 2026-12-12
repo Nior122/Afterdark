@@ -599,6 +599,79 @@ const scenarios = [
       ]
     },
   },
+  // Reproduced from the owner's real settings on 2026-12-12: `native` held the network's
+  // atOptions object with no <script> around it, and the built page printed that JavaScript as a
+  // paragraph of text inside the ad box (data-ad-state="on", 147 chars). A half-pasted tag is a
+  // missing advert, not an advert — it must never become page content.
+  {
+    name: 'a pasted config object with no <script> is dropped, not printed on the page',
+    path: '/watch/tg-rawjs-1/',
+    fetch: onlyWorker((url) => {
+      if (url.endsWith('/api/settings')) {
+        return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: {
+          ...adsFixture_,
+          enabled: true,
+          preview: false,
+          slotsOn: { ...adsFixture_.slotsOn, native: true, popunder: true },
+          native: "\n  atOptions = {\n    'key' : '4011c50150722f0a7b3a8b3bb5152b33',\n    'format' : 'iframe',\n    'height' : 60,\n    'width' : 468,\n    'params' : {}\n  };\n\n",
+          popunder: "atOptions = { 'key' : 'deadbeefdeadbeef', 'format' : 'pop' };",
+        } }), { status: 200 }))
+      }
+      if (url.endsWith('/api/videos')) {
+        return Promise.resolve(new Response(JSON.stringify({ videos: [{
+          id: 'tg-rawjs-1', title: 'Raw JS Clip', category: 'Homemade', durationSec: 250, width: 1280, height: 720,
+          createdAt: Date.parse('2026-10-05T00:00:00Z'), streamUrl: 'https://worker.test/api/videos/tg-rawjs-1/stream.mp4',
+        }] }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    }),
+    accepted: true,
+    expect: (text) => /Raw JS Clip/.test(text) && !/atOptions/.test(text),
+    probes: (w) => {
+      const scripts = [...w.document.querySelectorAll('script')]
+        .map((node) => node.textContent || '')
+        .filter((text) => text.includes('atOptions'))
+      return [
+        ['the native slot renders nothing at all, not an empty box',
+          !w.document.querySelector('[data-ad-slot="native"]')],
+        ['no JavaScript text anywhere in the rendered page',
+          !w.document.body.textContent.includes('atOptions'),
+          JSON.stringify(w.document.body.textContent.match(/.{0,60}atOptions.{0,60}/)?.[0] || '')],
+        ['and the popunder paste is not appended to the body either',
+          scripts.length === 0, `${scripts.length} script node(s) carry it`],
+      ]
+    },
+  },
+  {
+    name: 'preview mode names the half-paste instead of showing an empty box',
+    path: '/watch/tg-rawjs-2/',
+    fetch: onlyWorker((url) => {
+      if (url.endsWith('/api/settings')) {
+        return Promise.resolve(new Response(JSON.stringify({ mode: 'public', redirectUrl: '', ads: {
+          ...adsFixture_,
+          enabled: true,
+          preview: true,
+          slotsOn: { ...adsFixture_.slotsOn, native: true },
+          native: "atOptions = { 'key' : '4011c50150722f0a7b3a8b3bb5152b33' };",
+        } }), { status: 200 }))
+      }
+      if (url.endsWith('/api/videos')) {
+        return Promise.resolve(new Response(JSON.stringify({ videos: [{
+          id: 'tg-rawjs-2', title: 'Preview Clip', category: 'Homemade', durationSec: 250, width: 1280, height: 720,
+          createdAt: Date.parse('2026-10-05T00:00:00Z'), streamUrl: 'https://worker.test/api/videos/tg-rawjs-2/stream.mp4',
+        }] }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    }),
+    accepted: true,
+    expect: (text) => /Preview Clip/.test(text),
+    probes: (w) => {
+      const badge = w.document.querySelector('[data-ad-preview="native"]')?.textContent || 'NO BOX'
+      return [['the preview badge says the paste cannot run',
+        /js without its script/.test(badge), badge.trim().slice(0, 60)]]
+    },
+  },
+
   // The funnel link stopped being a constant in the bundle, so the two things that consume it
   // (the CTA anchor and the play gate's first press) have to follow a SAVE. These scenarios are
   // the difference between "the panel wrote a field" and "a visitor's page changed".

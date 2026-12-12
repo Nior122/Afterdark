@@ -168,6 +168,14 @@ The same rules are read from both sides of the paste (`describeAdCode` in `src/l
 in `worker/worker.js`), and a build check runs the two against thirteen vectors so a future edit
 cannot make the dashboard optimistic again.
 
+And a slot whose content is **JavaScript with no wrapper is not rendered at all**. `AdSlot`
+injects with `innerHTML`, which turns plain text into page text: an `atOptions` object pasted on
+its own used to print `atOptions = { 'key' : '4011…', 'format' : 'iframe', … };` inside the ad box,
+and the same mistake in the global-script slot landed at the bottom of every page. An empty box is
+a missing advert, which is honest; printed source code is a broken site, which a visitor (or a
+network's quality review) reads as one. Preview mode labels that state as *js without its script*
+rather than drawing an outline that says "on".
+
 #### ads.txt
 
 `public/ads.txt` is published at the site root for networks that ask for it. It ships **with no
