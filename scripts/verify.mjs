@@ -2644,6 +2644,14 @@ console.log('— the funnel link is a setting, and ads.txt is parseable')
       /receipt\.lost = Object\.keys\(receipt\.chars\)\.filter/.test(workerSrc) &&
       /return \{ ads: echoed, receipt \}/.test(workerSrc),
     'the dashboard verifies against what the Worker can still read')
+  // And the serving state is published as numbers, because the ending of this story was ad code
+  // that WAS stored and a reader that turned its tags into whitespace. Counts survive a copy;
+  // markup does not. Without this the panel can only quote text it may already have lost.
+  check('the Worker counts what it serves, so the truth does not depend on markup surviving a paste',
+    (workerSrc.match(/adsServe: adSlotState\(ads\)/g) || []).length === 2 &&
+      adminPage.includes('settings?.adsServe') &&
+      /your Worker counts|counts .*scripts in/.test(adminPage),
+    'the Ads tab quotes the Worker\'s counts, not its own textareas')
 }
 
 console.log('— the URL carries the title, and all three writers agree on it')

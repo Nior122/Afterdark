@@ -1094,6 +1094,19 @@ async function main() {
         legacyBody.host === 'worker.test', JSON.stringify(legacyBody.host))
     }
 
+    // The counts, not the tags. A reader (including mine, for a day) can lose tag-shaped text on
+    // the way from the Worker to the screen and then report live ad code as missing. Integers cannot
+    // be lost that way, so the Worker publishes them beside the code and the truth survives.
+    const shape = await (await call(aenv, 'https://worker.test/api/settings')).json()
+    check('the public answer counts each slot, so a mangled copy cannot fake an empty Worker',
+      shape.adsServe && shape.adsServe.live.includes('native') &&
+        shape.adsServe.verdicts.native.chars === `${NATIVE}\n\n${BAR}`.length &&
+        shape.adsServe.verdicts.native.scripts === 3,
+      JSON.stringify(shape.adsServe && { live: shape.adsServe.live, native: shape.adsServe.verdicts.native }))
+    check('and the count says how much can actually run, not that something was saved',
+      shape.adsServe.verdicts.header.kind === 'empty' && shape.adsServe.filled.includes('native'),
+      JSON.stringify({ header: shape.adsServe.verdicts.header.kind, filled: shape.adsServe.filled }))
+
     const logBody = await (await call(aenv, 'https://worker.test/api/settings')).json()
     check('the Worker remembers the last few saves, so a shorter paste can be seen happening',
       Array.isArray(logBody.adsLog) && logBody.adsLog.length >= 2 &&

@@ -197,6 +197,17 @@ prints its own `host`, which the Ads tab repeats as **Talking to <address>** —
 ending of this story was two deployments running the same build with different contents, and while the
 only number on screen was a build stamp, no screenshot could tell them apart.
 
+**What the site is serving is counted, not quoted.** `GET /api/settings` also answers
+`adsServe: { filled, live, verdicts: {<slot>: {chars, scripts, runs, filled, kind}} }` — the same
+`adSlotState` pass the page itself renders from, so the numbers describe the visitor's page. This
+exists because of how the story above ended: the ad code was on the site the whole time, and the
+diagnosis said otherwise, because the tags were read through a tool that quietly turns `<script>`
+into whitespace. Integers survive every copy, paste, log, cache and text reader; markup does not. So
+the Ads tab quotes the Worker's counts (**your Worker counts 205 characters**) instead of trusting
+its own textareas, and when the Worker counts scripts that the page was never given, the panel says
+the code is on the site and the text was lost between there and this screen — which is a lost copy,
+not a lost paste, and never a reason to save again.
+
 And a slot whose content is **JavaScript with no wrapper is not rendered at all**. `AdSlot`
 injects with `innerHTML`, which turns plain text into page text: an `atOptions` object pasted on
 its own used to print `atOptions = { 'key' : '4011…', 'format' : 'iframe', … };` inside the ad box,

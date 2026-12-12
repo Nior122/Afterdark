@@ -109,6 +109,13 @@ export interface AdminSettings {
   adsReceipt: AdSaveReceipt | null
   /** The last few ad saves this Worker recorded, oldest first. `never` is a length of zero. */
   adsLog: { at: number | null; keys: string[]; chars: Record<string, number> }[]
+  /**
+   * The Worker's own count of its slots: characters, scripts, and which ones can actually run.
+   * Numbers are the point. A copy of the ad code can lose its tags between the Worker and any given
+   * screen — a browser extension, a log, a text reader, a support screenshot — and then an ad that
+   * is live reads as missing. A character count survives all of that.
+   */
+  adsServe: AdSlotShapes | null
   funnelUpdatedAt: number | null
   /** What the Worker falls back to when nothing is stored — shown so the field can be reset. */
   funnelDefault: string
@@ -119,6 +126,13 @@ export interface AdminSettings {
 }
 
 /** `chars` is per slot, measured on arrival, before anything is stored. */
+export type AdSlotShape = { chars: number; scripts: number; runs: boolean; filled: boolean; kind: string }
+export type AdSlotShapes = {
+  filled: string[]
+  live: string[]
+  verdicts: Record<string, AdSlotShape>
+}
+
 export type AdSaveReceipt = {
   at: number | null
   chars: Record<string, number>
@@ -271,6 +285,27 @@ function sameFunnel(a: string, b: string): boolean {
   return cut(a) === cut(b)
 }
 
+function normaliseShapes(value: unknown): AdSlotShapes | null {
+  if (!value || typeof value !== 'object') return null
+  const shapes = value as Partial<AdSlotShapes>
+  const verdicts: Record<string, AdSlotShape> = {}
+  for (const [slot, v] of Object.entries(shapes.verdicts || {})) {
+    if (!v || typeof v !== 'object') continue
+    verdicts[slot] = {
+      chars: Number((v as AdSlotShape).chars) || 0,
+      scripts: Number((v as AdSlotShape).scripts) || 0,
+      runs: Boolean((v as AdSlotShape).runs),
+      filled: Boolean((v as AdSlotShape).filled),
+      kind: String((v as AdSlotShape).kind || ''),
+    }
+  }
+  return {
+    filled: Array.isArray(shapes.filled) ? shapes.filled : [],
+    live: Array.isArray(shapes.live) ? shapes.live : [],
+    verdicts,
+  }
+}
+
 /** Absent, malformed or from an older Worker → null. Never a guess. */
 function normaliseReceipt(value: unknown): AdSaveReceipt | null {
   if (!value || typeof value !== 'object') return null
@@ -298,6 +333,7 @@ function normaliseSettings(raw: unknown): AdminSettings {
     updatedAt: Number(source.updatedAt) || null,
     adsUpdatedAt: Number(source.adsUpdatedAt) || null,
     adsReceipt: normaliseReceipt(source.adsReceipt),
+    adsServe: normaliseShapes(source.adsServe),
     adsLog: Array.isArray(source.adsLog)
       ? source.adsLog
           .filter((entry) => entry && typeof entry === 'object')

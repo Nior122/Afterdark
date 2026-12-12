@@ -1343,6 +1343,10 @@ async function handleSettings(env, request) {
       || Number(await env.VIDEOS.get('cfg:ads:at').catch(() => null)) || null,
     adsReceipt,
     adsLog,
+    // The same slots as pure numbers — characters, scripts, iframes, and whether any of it can run.
+    // Not decoration: a diagnosing reader that mangles tag-shaped text (mine did, for a day, and it
+    // is how I came to tell you that live ad code was missing) still cannot mangle an integer.
+    adsServe: adSlotState(ads),
     // Which deployment answered, by name. A Worker can be deployed twice — under two names, or
     // behind a custom domain — and then "my dashboard says it saved" plus "the address you gave me
     // says empty" are both true, about two different places. This settles that in one look.
@@ -1638,7 +1642,12 @@ function describeAdCode(code) {
   return { filled: true, runs: true, kind: 'live', chars: trimmed.length, ...parts, note: what.join(', ') }
 }
 
-/** Slots that hold something, and slots whose something actually runs. */
+/**
+ * Slots that hold something, and slots whose something actually runs. This is also the only honest
+ * way to describe an ad slot to a machine that is not a browser: `describeAdCode` counts, and a
+ * count survives every copy, paste, log line, cache layer and text reader between here and there —
+ * while a pasted `<script>` tag does not. Half of this investigation was lost to exactly that.
+ */
 function adSlotState(ads) {
   const verdicts = {}
   for (const slot of AD_SLOTS) verdicts[slot] = describeAdCode(ads[slot])
@@ -2759,6 +2768,7 @@ async function settingsSnapshot(env, request) {
     adsUpdatedAt: adsState.at || adsReceipt?.at || Number(await env.VIDEOS.get('cfg:ads:at')) || null,
     adsReceipt,
     adsLog,
+    adsServe: adSlotState(ads),
     funnelUpdatedAt: Number(await env.VIDEOS.get(`${FUNNEL_KEY}:at`)) || null,
     funnelDefault: DEFAULT_FUNNEL_URL,
     github: Boolean(env.GITHUB_TOKEN && env.GITHUB_REPO),

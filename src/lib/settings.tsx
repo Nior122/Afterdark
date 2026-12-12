@@ -263,6 +263,12 @@ export interface SettingsProbe {
   state: 'ok' | 'cors' | 'stale' | 'unreachable' | 'unset'
   /** What the Worker called itself, when the body could be read. */
   build: string
+  /**
+   * The hostname that answered, as the Worker saw its own URL. A build stamp cannot tell two
+   * deployments apart when both run the same code — one of them holding the ad code and one of
+   * them empty, which is precisely the situation this whole investigation died on.
+   */
+  host: string
   message: string
   /**
    * The ad decisions a visitor's page actually received, read from the public route — NOT
@@ -298,6 +304,7 @@ export async function probePublicSettings(fetchImpl: typeof fetch = fetch): Prom
     return {
       state: 'unset',
       build: '',
+      host: '',
       message: 'this site build has no Worker URL (VITE_TELEGRAM_FEED_URL), so pages read no settings at all',
       ads: null,
     }
@@ -312,19 +319,21 @@ export async function probePublicSettings(fetchImpl: typeof fetch = fetch): Prom
       return {
         state: 'unreachable',
         build: '',
+        host: '',
         message: `the Worker answered ${response.status} for /api/settings`,
         ads: null,
       }
     }
-    const body = (await response.json()) as { mode?: unknown; ads?: unknown; build?: unknown }
+    const body = (await response.json()) as { mode?: unknown; ads?: unknown; build?: unknown; host?: unknown }
     if (typeof body?.mode !== 'string') {
-      return { state: 'unreachable', build: '', message: 'the settings answer carried no mode', ads: null }
+      return { state: 'unreachable', build: '', host: '', message: 'the settings answer carried no mode', ads: null }
     }
     const build = typeof body.build === 'string' ? body.build : ''
     if (!body.ads || typeof body.ads !== 'object') {
       return {
         state: 'stale',
         build,
+        host: typeof body.host === 'string' ? body.host : '',
         message: 'the Worker answers /api/settings, but its reply carries no ad slots',
         ads: null,
       }
@@ -335,6 +344,7 @@ export async function probePublicSettings(fetchImpl: typeof fetch = fetch): Prom
     return {
       state: 'ok',
       build: build || 'unknown (this Worker predates the build stamp on the settings route)',
+      host: typeof body.host === 'string' ? body.host : '',
       message: '',
       ads: {
         enabled: delivered.enabled,
@@ -353,6 +363,7 @@ export async function probePublicSettings(fetchImpl: typeof fetch = fetch): Prom
       return {
         state: 'cors',
         build: '',
+        host: '',
         message: 'the Worker answered, but this browser is not allowed to read the body: '
           + 'that route is missing Access-Control-Allow-Origin',
         ads: null,
@@ -361,6 +372,7 @@ export async function probePublicSettings(fetchImpl: typeof fetch = fetch): Prom
       return {
         state: 'unreachable',
         build: '',
+        host: '',
         message: `nothing at ${base} answered this browser for /api/settings`,
         ads: null,
       }
