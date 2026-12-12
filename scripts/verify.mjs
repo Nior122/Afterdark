@@ -2550,6 +2550,28 @@ console.log('— the funnel link is a setting, and ads.txt is parseable')
       runClient("atOptions = { 'key' : 'abc' };").kind === 'raw-js' &&
       /loader/.test(runClient("atOptions = { 'key' : 'abc' };").note),
     JSON.stringify(runClient ? runClient("atOptions = { 'key' : 'abc' };") : null))
+  // Told in words, drawn in code: the guard has to be in the component that writes the slot,
+  // reading the shared classifier — not re-derived locally, and not only reported.
+  const adSlotSrc = await readFile(join(root, 'src/components/AdSlot.tsx'), 'utf8')
+  // Both guards are matched as their whole declaration, not as a variable name: an earlier
+  // draft of this rule only asked that `pasteable` appear near the popunder ternary, and
+  // `const pasteable = true` satisfied it. A guard that reads as a name guards nothing.
+  const RAW_JS_GUARD = "!raw || describeAdCode(raw).kind !== 'raw-js'"
+  const RAW_JS_GUARD_VIS = "!hasCode || describeAdCode(raw).kind !== 'raw-js'"
+  check('the visible slots drop a paste that is JavaScript without its script',
+    adSlotSrc.includes(RAW_JS_GUARD_VIS) &&
+      adSlotSrc.includes("import { describeAdCode } from '../lib/adcode'") &&
+      /const code = !preview && active && pasteable \? raw : ''/.test(adSlotSrc),
+    'innerHTML paints plain text: an empty box is a missing ad, printed source code is a broken site')
+  check('and so does the global script, which appends to document.body',
+    adSlotSrc.includes(RAW_JS_GUARD) &&
+      /const raw = String\(ads\.popunder \|\| ''\)\.trim\(\)/.test(adSlotSrc) &&
+      /ads\.slotsOn\.popunder && pasteable \? raw : ''/.test(adSlotSrc),
+    'a half-pasted popunder used to land at the bottom of every page on the site, not in one box')
+  check('preview mode names that state instead of drawing an empty outline',
+    /js without its script/.test(adSlotSrc),
+    'the owner decides from the preview; "on" against a slot that cannot run is the lie we just had')
+
   check('the dashboard shows the verdict per slot and one summary line',
     adminPage.includes('describeAdCode(') && adminPage.includes('data-ad-verdict') &&
       adminPage.includes('data-ads-summary'),

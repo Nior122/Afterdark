@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useSiteSettings, type AdSlotName } from '../lib/settings'
+import { describeAdCode } from '../lib/adcode'
 
 /** Reserved height per slot, so an ad never shifts the layout when it arrives. */
 const RESERVED_HEIGHT: Record<Exclude<AdSlotName, 'popunder'>, string> = {
@@ -31,10 +32,17 @@ interface Props {
  */
 export default function AdSlot({ slot, className = '' }: Props) {
   const { ads } = useSiteSettings()
+  const raw = String(ads[slot] || '').trim()
+  const hasCode = raw.length > 0
+  // A network's config object pasted on its own — `atOptions = {…};` with no `<script>`
+  // wrapper — is not an advertisement. Injected, it becomes a paragraph of JavaScript printed
+  // inside the reserved box, which reads to a visitor as a broken site and to a network's
+  // quality review as a screenshot. So the mistake is dropped instead of shown, and named in
+  // the dashboard and by `/ads`, where the owner can actually do something about it.
+  const pasteable = !hasCode || describeAdCode(raw).kind !== 'raw-js'
   const active = ads.enabled && ads.slotsOn[slot]
-  const hasCode = String(ads[slot] || '').trim().length > 0
   const preview = ads.preview
-  const code = !preview && active ? String(ads[slot] || '').trim() : ''
+  const code = !preview && active && pasteable ? raw : ''
   const host = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -68,7 +76,7 @@ export default function AdSlot({ slot, className = '' }: Props) {
         aria-label={`Ad slot preview: ${slot}`}
       >
         <span className="rounded-full bg-amber-400/95 px-2.5 py-1 text-[10.5px] font-bold uppercase tracking-wide text-black">
-          Ad slot · {slot} · {hasCode ? (active ? 'on' : 'off') : 'empty'}
+          Ad slot · {slot} · {hasCode ? (active ? (pasteable ? 'on' : 'js without its script') : 'off') : 'empty'}
         </span>
       </div>
     )
@@ -141,8 +149,12 @@ function armKeyFor(popArm: string, pathname: string): string {
 export function GlobalAdScript() {
   const { ads } = useSiteSettings()
   const location = useLocation()
-  const code =
-    !ads.preview && ads.enabled && ads.slotsOn.popunder ? String(ads.popunder || '').trim() : ''
+  const raw = String(ads.popunder || '').trim()
+  // Same rule as the visible slots, and it matters more here: this one is appended to
+  // document.body, so a bare `atOptions` paste lands at the bottom of every page on the site
+  // rather than inside one labelled box.
+  const pasteable = !raw || describeAdCode(raw).kind !== 'raw-js'
+  const code = !ads.preview && ads.enabled && ads.slotsOn.popunder && pasteable ? raw : ''
   const armKey = armKeyFor(ads.popArm, location.pathname)
 
   useEffect(() => {
