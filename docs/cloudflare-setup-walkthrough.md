@@ -343,7 +343,7 @@ and the Search Console property you have to create.
 > thumb. The visitor never sees the source URL — it is proxied — and that fallback
 > is the one part that needs the current Worker deployed.
 >
-> The home page's own card uses `public/og-cover.jpg` (1200×630 JPG, 61 kB today, full 4:4:4 chroma so the
+> The home page's own card uses `public/og-cover.jpg` (1200×630 JPG, ~77 kB today, full 4:4:4 chroma so the
 > wordmark keeps no JPEG seam).
 > It is in the repository rather than generated during the build so that a host
 > without the dev toolchain still ships a card. To change it:

@@ -15,6 +15,7 @@
     "verify:middleware": "node scripts/verify-middleware.mjs",
     "verify:domain": "node scripts/check-domain.mjs",
     "og-cover": "node scripts/make-og-cover.mjs",
+    "logo-assets": "node scripts/make-logo-assets.mjs",
     "og-cover:svg": "python3 scripts/og-cover-svg.py"
   },
   "dependencies": {

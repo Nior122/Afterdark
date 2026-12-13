@@ -478,6 +478,32 @@ const scenarios = [
       },
     })),
   {
+    // The brand artwork, in the bundle that actually ships. verify-dom.cjs checks the same properties
+    // on the dev-built bundle; what only this harness can prove is that the built file — after
+    // minification, after Vite rewrites base: './' — still asks for /logo.png and /logo-mark.png
+    // through the deploy base rather than a hard-coded root, which is what breaks an asset when the
+    // site is served from a sub-path.
+    name: 'the header brand is the owner\u2019s artwork, both variants, addressed under the deploy base',
+    path: '/',
+    fetch: okWorker('public'),
+    accepted: true,
+    expect: (text) => text.includes(BRAND),
+    probes: (w) => {
+      const header = w.document.querySelector('header')
+      const art = [...(header?.querySelectorAll('img') || [])]
+      const srcs = art.map((img) => new URL(img.getAttribute('src') || '', w.location.href).pathname)
+      return [
+        [`the header renders two images (${srcs.join(', ')})`, art.length === 2],
+        ['one is the banner, one is the mark',
+          srcs.some((src) => src.endsWith('/logo.png')) && srcs.some((src) => src.endsWith('/logo-mark.png'))],
+        [`and both sit under the deploy base (${basePath || '/'})`,
+          srcs.every((src) => src.startsWith(basePath === './' ? '/' : basePath))],
+        ['the artwork carries the site name as its alt text',
+          art.every((img) => img.getAttribute('alt') === BRAND), art.map((i) => i.getAttribute('alt')).join(' | ')],
+      ]
+    },
+  },
+  {
     name: 'the dashboard carries no Telegram button — the header is visitor chrome',
     path: '/admin/',
     accepted: true,
@@ -486,6 +512,7 @@ const scenarios = [
     probes: (w) => [
       ['no header button on /admin/', !w.document.querySelector('a[data-header-cta]')],
       ['because there is no visitor header to put it in', !w.document.querySelector('header')],
+      ['and no visitor brand artwork either', !w.document.querySelector('img[src*="logo"]')],
     ],
   },
   {
