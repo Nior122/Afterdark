@@ -75,7 +75,23 @@ your edit. The review card prints the description and the tag line it is about t
 and `🏷 Tags` re-asks them without touching the caption.
 
 The hashtag list is capped (10) and filtered against a fixed vocabulary — the
-site categories plus `Vertical Video`, `Landscape Video`, `Short Clip`,
-`Long Clip`, `HD`, `Full HD`, `Telegram` — so a model hallucinating a tag can't
-sprawl tags across the site; the caption itself (≤ 280 chars) carries any
-specific detail, and `#tags` in it are normalised back into the tag list.
+site categories plus `Landscape Video`, `Long Clip`, `HD`, `Full HD`,
+`Telegram` — so a model hallucinating a tag can't sprawl tags across the site;
+the caption itself (≤ 280 chars) carries any specific detail, and `#tags` in it
+are normalised back into the tag list.
+
+**`Vertical Video` and `Short Clip` were retired on the owner's request**
+(`2026-12-12.7`): *"I don't need this #Vertical_Video #Short_Clip on the videos
+again … everything else stays but those should go."* They were generated from the
+file's own metadata, so on a catalogue of vertical phone clips they were true of
+every video and filtered nothing. Three places had to change — the vocabulary the
+model picks from, the example inside the prompt (a model copies an example), and
+`baselineHashtags` — and orientation/length still get named when they are the
+exception (`Landscape Video`, `Long Clip`). The retirement is enforced in
+`uniqueHashtags`, the one function every tag list on the Worker passes through, so
+a `#Vertical_Video` typed into a caption is dropped as reliably as one proposed by
+the model. Clips published while they were on are cleaned **on the way out** of
+`/api/videos` and the dashboard — tag list and the `#hashtag` line inside the
+description — so nothing had to be republished; `src/data/seed.ts` holds the same
+list for the site, because the feed is edge-cached and the live Worker is whatever
+was pasted last. `scripts/verify.mjs` fails if the two lists ever disagree.
