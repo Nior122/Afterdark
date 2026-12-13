@@ -46,8 +46,8 @@ subdomain and protocol forever, and needs nothing from the site.
    into `public/` — everything in `public/` ships to the site root, so it
    resolves at `https://yourdomain.com/google1234abc.html`. Commit; the deploy
    handles the rest.
-3. **Google Analytics / Tag Manager** — only if you use one (this site ships
-   without them by design).
+3. **Google Tag Manager** — the container is already installed on every page,
+   so verifying through it works and needs no token at all. See §2b.
 
 **Bing Webmaster Tools** verifies the same way, and its token is already in this
 repo — deliberately **not** as a build variable, because a token that lives in a
@@ -85,6 +85,49 @@ Bing does not have to wait for your sitemap at all: it reads the shared **IndexN
 which this site's bot already posts to on every publish, rename and delete. Nothing to do in
 the dashboard — but the whole mechanism depends on one file the build publishes at the host
 root, so read [bing-indexnow.md](bing-indexnow.md) before rotating a key or moving a domain.
+
+## 2b · The Google Tag (Tag Manager container)
+
+`index.html` loads the site's one third-party script, the container pasted from Google:
+
+```html
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-W6T6FPK6"></script>
+```
+
+It sits in the template rather than in a page or a build variable for the same reason the Bing token
+does: `applyHead()` in `scripts/seo.mjs` copies this head into every document `scripts/prerender.mjs`
+writes and into the live heads `functions/_middleware.ts` builds for clips published after the last
+deploy, and removes only the title and robots tags. One paste, every page, exactly once — home, watch,
+browse, 404, admin, and any URL Google reaches before the next build.
+
+`scripts/verify.mjs` is what keeps it that way:
+
+| check | the failure it catches |
+|---|---|
+| every document loads the tag exactly once | a second paste (in the app, in a Pages inject field) double-counting every pageview |
+| the template loads it once, with one `dataLayer` bootstrap | two bootstraps wearing one name |
+| the container is pasted in exactly one file | the id copied into a component as well as the template |
+| a head injected at request time keeps the container singular | the live path counting two while the built pages count one |
+| the only off-site script the template declares is the analytics container | an ad tag riding in through the exception; the site's standing rule is still no off-site executable, so the exception is one exact URL, not a host |
+
+Two consequences of putting analytics in a template, worth knowing rather than discovering:
+
+- **It runs before the 18+ gate is answered.** The gate is a client-side page, so no tag order fixes
+  that; what matters is what you publish *into* the container. Google's policy on adult traffic is the
+  one to read before wiring Analytics or conversion tags here.
+- **Anything published from the container reaches every page with no rebuild and no review from this
+  repository.** That is the point of Tag Manager and the reason the checks above count copies: the
+  build can no longer see what runs on its own pages, so it insists on exactly one door.
+
+- **The dashboard gets pageviews too.** `/admin/` is built from the same shell, so your own editing
+  sessions are counted. It is `noindex` and linked from nowhere, but it is not invisible to analytics;
+  filter on the path in whatever you publish into the container, or drop the tag from the admin
+  document in `scripts/prerender.mjs` (the shell is written once there, at the admin page).
+
+To change or remove the container, edit that one line in `index.html` and rebuild. Verify in
+GTM's own Preview mode, or `curl -s https://amateurbae.com/ | grep -c gtm.js` → `1`.
+
+---
 
 ## 3 · Submit the sitemap
 

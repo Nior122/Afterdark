@@ -2,6 +2,35 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!--
+      Google Tag — Tag Manager container GTM-W6T6FPK6. Pasted here rather than into any page for the
+      same reason the Bing token below is here: applyHead() in scripts/seo.mjs copies this file's head
+      into every document the build writes, and removes only the title tag and the robots tag. One
+      paste therefore reaches the home page, every watch page, every category page, the 404 and admin
+      shells, and the live heads functions/_middleware.ts builds for clips published after a build —
+      exactly once per document, whichever URL a crawler or a visitor opens.
+
+      Google asks for it immediately after the head start tag. The only line ahead of it is the charset
+      declaration, which the HTML spec wants inside the first 1024 bytes; applyHead() also inserts a
+      base tag before both, which changes nothing because this src is an absolute URL.
+
+      This is the first third-party script this site has ever carried — until now the only code that
+      ran was the bundle it built. Two things follow, and neither is a reason to skip the tag:
+        · it runs before the 18+ gate is answered. Read Google's policy on adult traffic before wiring
+          Analytics or conversion tags into this container; the consent question is yours to decide, not
+          something a build can infer.
+        · anything published from the container reaches every page with no rebuild and no review here.
+          scripts/verify.mjs counts one container per document, so a second paste — in the app, in a
+          Pages header field, in a theme — fails the build instead of quietly double-counting.
+      Comments in this file must still contain no literal angle-bracket tag: applyHead()'s two removals
+      are plain regexes and do not know about comments.
+    -->
+    <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-W6T6FPK6"></script>
+    <script>
+      window.dataLayer = window.dataLayer || []
+      function gtag() { dataLayer.push(arguments) }
+      gtag('js', new Date())
+    </script>
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#e11d48" />

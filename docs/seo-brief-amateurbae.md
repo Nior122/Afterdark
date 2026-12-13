@@ -372,6 +372,18 @@ every page, WebSite/Organization/VideoObject/ItemList/BreadcrumbList JSON-LD inc
 `loading="lazy"` and alt text on cards — all of it already shipped; see §1's corrections. `logo.png`
 does not exist and `/og-cover.jpg` was used instead.
 
+**The analytics container (added after this brief was written).** `index.html` now loads Google Tag
+Manager `GTM-W6T6FPK6` — the site's first third-party script. It lives in the template because
+`applyHead()` copies that head into every document the build writes and into the live heads
+`functions/_middleware.ts` builds, so one paste covers home, watch, browse, 404, admin and any clip
+published between builds. `verify.mjs` counts one container per document, one `dataLayer` bootstrap,
+one file carrying the id, and singleness through a request-time head injection; the standing rule that
+no built page loads an off-site script now has exactly one named exception — that URL, not a host, so an
+ad tag still fails the build. Details and the two consequences (it fires before the 18+ gate; anything
+published from the container reaches every page without a rebuild) are in
+[docs/google-search-console.md](google-search-console.md) §2b. None of it is an SEO gain — it is the
+measurement, which is what the rest of this brief was blind about.
+
 **Still open, honestly:** WebP conversion of the thumbnails (needs `sharp` in CI or a build-time
 conversion the prerender can do — nothing here changes the JPEGs today), a `public/_headers` file,
 everything in Batch 4's Lighthouse targets, and all of Batch 7 (off-page), which is yours: accounts,
