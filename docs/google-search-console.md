@@ -46,8 +46,10 @@ subdomain and protocol forever, and needs nothing from the site.
    into `public/` — everything in `public/` ships to the site root, so it
    resolves at `https://yourdomain.com/google1234abc.html`. Commit; the deploy
    handles the rest.
-3. **Google Tag Manager** — the container is already installed on every page,
-   so verifying through it works and needs no token at all. See §2b.
+3. ~~Google Tag Manager~~ — **not available on this site.** The container loads
+   only after the 18+ answer (see §2b), so Google's checker, which loads the page
+   without clicking anything, never sees it. Use option 1 or 2; DNS is better than
+   both and takes two minutes.
 
 **Bing Webmaster Tools** verifies the same way, and its token is already in this
 repo — deliberately **not** as a build variable, because a token that lives in a
@@ -86,46 +88,54 @@ which this site's bot already posts to on every publish, rename and delete. Noth
 the dashboard — but the whole mechanism depends on one file the build publishes at the host
 root, so read [bing-indexnow.md](bing-indexnow.md) before rotating a key or moving a domain.
 
-## 2b · The Google Tag (Tag Manager container)
+## 2b · The Google Tag (Tag Manager container) — loaded after the 18+ answer
 
-`index.html` loads the site's one third-party script, the container pasted from Google:
+`index.html` contains **no** third-party script. The container is inserted at runtime by
+`src/lib/analytics.ts`, from the age gate's own effect in `src/components/AgeGate.tsx`:
 
-```html
-<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-W6T6FPK6"></script>
+```ts
+export const GTM_CONTAINER_ID = 'GTM-W6T6FPK6'
+export const TRACK_BEFORE_AGE_GATE = false   // flip only if you accept tracking on the gate page
 ```
 
-It sits in the template rather than in a page or a build variable for the same reason the Bing token
-does: `applyHead()` in `scripts/seo.mjs` copies this head into every document `scripts/prerender.mjs`
-writes and into the live heads `functions/_middleware.ts` builds for clips published after the last
-deploy, and removes only the title and robots tags. One paste, every page, exactly once — home, watch,
-browse, 404, admin, and any URL Google reaches before the next build.
+Three rules, all of them checked:
 
-`scripts/verify.mjs` is what keeps it that way:
+- **Nobody is tracked while they are still reading the adult-visibility question.** A tag in the head
+  fires on top of the gate, so Google would receive a pageview from somebody about to click "I am under
+  18 — leave". The gate's answer is a browser flag, so the load hangs off that flag instead.
+- **`/admin/` never loads it.** The dashboard is built from the same shell and the owner is an accepted
+  visitor, so an age rule alone would still count every editing session as a pageview. `isDashboard()`
+  resolves the path the way `src/Root.tsx` resolves its route kind.
+- **One container per document, enforced in code.** The loader is single-flight and refuses to insert a
+  second one when the document already holds a `gtm.js` — so a stray paste in the template, or a second
+  caller, stays one load. `scripts/verify.mjs` additionally asserts no built page ships an off-site
+  script at all, which keeps the site's standing anti-ad-tag rule intact: the container is app code, and
+  a pasted popunder still fails the build.
 
-| check | the failure it catches |
-|---|---|
-| every document loads the tag exactly once | a second paste (in the app, in a Pages inject field) double-counting every pageview |
-| the template loads it once, with one `dataLayer` bootstrap | two bootstraps wearing one name |
-| the container is pasted in exactly one file | the id copied into a component as well as the template |
-| a head injected at request time keeps the container singular | the live path counting two while the built pages count one |
-| the only off-site script the template declares is the analytics container | an ad tag riding in through the exception; the site's standing rule is still no off-site executable, so the exception is one exact URL, not a host |
+### Why Google says "Your Google tag wasn't detected"
 
-Two consequences of putting analytics in a template, worth knowing rather than discovering:
+Expect this message, twice, for different reasons:
 
-- **It runs before the 18+ gate is answered.** The gate is a client-side page, so no tag order fixes
-  that; what matters is what you publish *into* the container. Google's policy on adult traffic is the
-  one to read before wiring Analytics or conversion tags here.
-- **Anything published from the container reaches every page with no rebuild and no review from this
-  repository.** That is the point of Tag Manager and the reason the checks above count copies: the
-  build can no longer see what runs on its own pages, so it insists on exactly one door.
+1. **Until the branch is deployed**, the live HTML genuinely has no tag. Merge, let Pages build, and the
+   tag still only appears in a browser that has answered the gate.
+2. **After that too**, because the detector loads the page and does not click "I am 18 or older". With
+   the gate in place there is no version of this site where that tick turns green. It is cosmetic: the
+   container works for every real visitor who enters the site, which is precisely the population you
+   want measuring.
 
-- **The dashboard gets pageviews too.** `/admin/` is built from the same shell, so your own editing
-  sessions are counted. It is `noindex` and linked from nowhere, but it is not invisible to analytics;
-  filter on the path in whatever you publish into the container, or drop the tag from the admin
-  document in `scripts/prerender.mjs` (the shell is written once there, at the admin page).
+**Verify the property with DNS instead** — §2, option 1: add the `TXT` record Google shows you at your
+registrar (or Cloudflare DNS if you moved nameservers there). It covers every subdomain and protocol,
+survives any future change to the site, and needs nothing from the page.
 
-To change or remove the container, edit that one line in `index.html` and rebuild. Verify in
-GTM's own Preview mode, or `curl -s https://amateurbae.com/ | grep -c gtm.js` → `1`.
+### What this costs in data
+
+A visit is counted only when all of these hold: the visitor clicked into the site, no blocker stopped
+`googletagmanager.com`, and the browser allowed the request. So expect fewer pageviews than the Worker
+sees (`/api/videos` reads) — that gap is the honest size of the loss, and you can compare the two at any
+time: Search Console's clicks for the site vs Analytics' pageviews vs `cfg:` counters in the dashboard.
+
+If you ever want the pre-gate numbers back, set `TRACK_BEFORE_AGE_GATE = true` and rebuild — the checks
+that fail are the ones asserting the opposite, which is deliberate.
 
 ---
 

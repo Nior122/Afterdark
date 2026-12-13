@@ -372,17 +372,16 @@ every page, WebSite/Organization/VideoObject/ItemList/BreadcrumbList JSON-LD inc
 `loading="lazy"` and alt text on cards — all of it already shipped; see §1's corrections. `logo.png`
 does not exist and `/og-cover.jpg` was used instead.
 
-**The analytics container (added after this brief was written).** `index.html` now loads Google Tag
-Manager `GTM-W6T6FPK6` — the site's first third-party script. It lives in the template because
-`applyHead()` copies that head into every document the build writes and into the live heads
-`functions/_middleware.ts` builds, so one paste covers home, watch, browse, 404, admin and any clip
-published between builds. `verify.mjs` counts one container per document, one `dataLayer` bootstrap,
-one file carrying the id, and singleness through a request-time head injection; the standing rule that
-no built page loads an off-site script now has exactly one named exception — that URL, not a host, so an
-ad tag still fails the build. Details and the two consequences (it fires before the 18+ gate; anything
-published from the container reaches every page without a rebuild) are in
-[docs/google-search-console.md](google-search-console.md) §2b. None of it is an SEO gain — it is the
-measurement, which is what the rest of this brief was blind about.
+**The analytics container (added after this brief was written, then gated).** Google Tag Manager
+`GTM-W6T6FPK6` is loaded by `src/lib/analytics.ts` from the age gate's effect, not from `index.html` —
+so nobody is measured while they are still reading the adult-visibility question, `/admin/` never counts
+as a pageview, and no built page ships an off-site script at all (the site's standing anti-ad-tag rule,
+kept whole). `verify.mjs` asserts those properties and that the container id lives in one file with one
+call site; `verify-bundle` exercises them in a real DOM: tag absent on the gate, exactly one after the
+answer, none on the dashboard. Consequence to expect: Google's "test installation" reports *not
+detected*, because its checker never clicks the gate — verify the property with a DNS `TXT` record
+instead ([docs/google-search-console.md](google-search-console.md) §2 and §2b). None of it is an SEO
+gain; it is the measurement the rest of this brief was blind about.
 
 **Still open, honestly:** WebP conversion of the thumbnails (needs `sharp` in CI or a build-time
 conversion the prerender can do — nothing here changes the JPEGs today), a `public/_headers` file,

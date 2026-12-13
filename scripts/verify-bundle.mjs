@@ -1541,6 +1541,69 @@ const scenarios = [
       ],
     }
   })(),
+  // Three scenarios from one reader: spread into the array, because the harness treats each entry as a
+  // scenario object and this block needs the same DOM reader in all three.
+  ...(() => {
+    let state = { tag: -1, bootstrap: -1 }
+    const read = (window) => {
+      state.tag = [...window.document.querySelectorAll('script[src]')]
+        .filter((node) => (node.getAttribute('src') || '').includes('googletagmanager.com/gtm.js')).length
+      state.bootstrap = [...window.document.querySelectorAll('script:not([src])')]
+        .filter((node) => (node.textContent || '').includes('window.dataLayer')).length
+    }
+    return [
+      {
+        // The whole reason the tag moved out of the document head: nobody is tracked while they are
+        // still reading the adult-visibility question. Asserted against the mounted app, because a
+        // static file can no longer show this either way.
+        name: 'a visitor standing on the age gate loads no analytics',
+        path: '/',
+        fetch: okWorker('public'),
+        expect: (text) => /18\+ only/i.test(text),
+        poke: async (window) => {
+          await wait(700)
+          read(window)
+        },
+        probe: () => [
+          [`no container script before the answer (found ${state.tag})`, state.tag === 0],
+          [`no dataLayer bootstrap either (found ${state.bootstrap})`, state.bootstrap === 0],
+        ],
+      },
+      {
+        name: 'answering the gate loads the container exactly once',
+        path: '/',
+        accepted: true,
+        fetch: okWorker('public'),
+        expect: (text) => /Latest videos|Popular categories/i.test(text),
+        poke: async (window) => {
+          await wait(900) // the effect runs after mount, and the bundle parses slowly in jsdom
+          read(window)
+          window.__tick && window.__tick()
+          await wait(300)
+          read(window)
+        },
+        probe: () => [
+          [`the container loaded once (found ${state.tag})`, state.tag === 1],
+          [`with exactly one dataLayer bootstrap (found ${state.bootstrap})`, state.bootstrap === 1],
+        ],
+      },
+      {
+        // The dashboard is built from the same shell, and the owner IS an accepted visitor — their
+        // browser holds the 18+ flag — so the age rule alone would let their editing sessions count as
+        // pageviews. The loader has to refuse the path itself, the way Root.tsx resolves its route kind.
+        name: 'the dashboard loads no analytics, even for an owner who passed the gate',
+        path: '/admin/',
+        accepted: true,
+        fetch: okWorker('public'),
+        expect: () => true,
+        poke: async (window) => {
+          await wait(900)
+          read(window)
+        },
+        probe: () => [[`no container script on the dashboard (found ${state.tag})`, state.tag === 0]],
+      },
+    ]
+  })(),
   (() => {
     // `src/content/home.json` reaches the page through a JavaScript import, so every static check in
     // this repo can pass while the bundle fails to resolve it and the content block never mounts.

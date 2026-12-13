@@ -3,6 +3,7 @@ import { ShieldCheck } from 'lucide-react'
 import BrandLogo from './BrandLogo'
 import ThemeToggle from './ThemeToggle'
 import { useAgeVerification } from '../lib/age'
+import { loadGoogleTag } from '../lib/analytics'
 
 /**
  * Interstitial that covers the whole site until the visitor confirms they are
@@ -27,6 +28,17 @@ export default function AgeGate({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!accepted) enterRef.current?.focus()
   }, [accepted, declined])
+
+  /*
+   * The Google Tag loads HERE, not from the document head, so it never fires while the age gate is on
+   * screen: a head-pasted container reports a pageview for an adult page from somebody still reading
+   * "I am under 18 — leave". This effect runs on mount for a returning visitor, on the tap for a new
+   * one, and again if another tab answers the gate (src/lib/age.ts listens for it); loadGoogleTag()
+   * is single-flight and refuses the dashboard, so none of those paths can double-count or leak.
+   */
+  useEffect(() => {
+    if (accepted) loadGoogleTag()
+  }, [accepted])
 
   if (accepted) return <>{children}</>
 

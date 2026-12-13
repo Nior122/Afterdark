@@ -151,10 +151,9 @@ console.log('— shared SEO module (functions/_middleware.ts imports the same)')
       // Search-engine ownership tokens: exactly one, or a crawler reads a
       // verification page that names somebody else's property (see below).
       (html.match(/name="msvalidate\.01"/g) || []).length,
-      // And the analytics container: two Google tags on one page double-counts every
-      // visit, and the duplicate is invisible in the report — the numbers simply look
-      // higher. Counted per document rather than once, because the documents are built
-      // by three different writers (prerender, the admin/404 shells, _middleware.ts).
+      // No off-site executable belongs in a served page at all. The analytics container is loaded by
+      // the app after the 18+ answer (src/lib/analytics.ts), so a hit here means somebody pasted it
+      // back into the template — which tracks visitors standing on the age gate.
       (html.match(/googletagmanager\.com\/gtm\.js/g) || []).length,
     ])
   }
@@ -163,89 +162,89 @@ console.log('— shared SEO module (functions/_middleware.ts imports the same)')
     JSON.stringify(counts.filter(([, , canonical]) => canonical > 1)))
   check('every document declares the Bing ownership token exactly once',
     counts.every(([, , , owned]) => owned === 1), JSON.stringify(counts.filter(([, , , owned]) => owned !== 1)))
-  check('every document loads the Google tag exactly once',
-    counts.every(([, , , , tracked]) => tracked === 1),
-    JSON.stringify(counts.filter(([, , , , tracked]) => tracked !== 1).map(([n, , , , t]) => `${n}:${t}`)))
+  check('no document ships the analytics tag in its markup',
+    counts.every(([, , , , tracked]) => tracked === 0),
+    JSON.stringify(counts.filter(([, , , , tracked]) => tracked !== 0).map(([n, , , , t]) => `${n}:${t}`)))
 }
 
 /*
- * The Google Tag (Tag Manager container), pasted into index.html the same way the Bing token was,
- * for the same reason: applyHead() carries this file's head into every document the build writes and
- * into the live heads _middleware.ts builds, so one paste covers every page — and only one paste does.
+ * The Google Tag (Tag Manager container). It used to be pasted in index.html, the way the Bing token
+ * is; it is now loaded by `src/lib/analytics.ts` once the visitor has answered the 18+ gate, because a
+ * tag in the head fires while that gate is still on screen — Google would count a pageview for an adult
+ * page from somebody about to click "I am under 18 — leave". The dashboard is refused as well, so the
+ * owner's own editing sessions are not pageviews.
  *
- * What would otherwise slip through: a second copy added inside the app (a React <Script> in
- * Root.tsx, a Pages "inject" field, an admin-only analytics component). Two containers both write to
- * the same dataLayer, every pageview is counted twice, and no report says so. The checks below are
- * therefore about singleness and placement, not about the tag working — that is visible in GTM's own
- * preview, which is the owner's to run.
+ * What a static build can therefore prove is the inverse of what it proved before: the SHIPPED HTML
+ * must contain no copy of the tag at all (that is the site's standing rule, and it is why an ad tag
+ * cannot ride in beside it), and the runtime loader must be the only door. Its actual behaviour — fires
+ * after acceptance, once, never on /admin — is exercised in the browser by scripts/verify-bundle.mjs.
  */
 {
   const template = await readFile(join(root, 'index.html'), 'utf8')
-  const container = (/gtm\.js\?id=([A-Z0-9-]+)/.exec(template) || [])[1] || ''
-  check('the template names one well-formed container', /^GTM-[A-Z0-9]{4,}$/.test(container), container || 'none in index.html')
-  check('the template loads it once, with one dataLayer bootstrap',
-    (template.match(/googletagmanager\.com\/gtm\.js/g) || []).length === 1
-      && (template.match(/window\.dataLayer\s*=/g) || []).length === 1
-      && (template.match(/gtag\(\x27js\x27,\s*new Date\(\)/g) || []).length === 1,
-    'two bootstraps is two tags wearing one name')
-  check('and it is async, so the tag never blocks the first paint',
-    /<script[^>]*async[^>]*googletagmanager\.com\/gtm\.js/.test(template), 'a sync script here delays the page for every visitor')
+  check('no page is shipped with an off-site script in it',
+    !/googletagmanager\.com/.test(template),
+    'the container loads at runtime after the age answer; a paste here would track people on the gate')
+  const builtHome = await read('index.html')
+  check('and no built document carries it either',
+    (builtHome.match(/googletagmanager\.com/g) || []).length === 0,
+    `${(builtHome.match(/googletagmanager\.com/g) || []).length} copy(ies) in dist/index.html`)
 
-  // Nowhere else. The container id is a public string, so a second paste is easy to do by accident
-  // and impossible to see in the traffic.
-  const strays = []
-  const walkForTag = async (dir, prefix = '') => {
+  const loader = await readFile(join(root, 'src', 'lib', 'analytics.ts'), 'utf8')
+  const container = (/GTM_CONTAINER_ID = '([A-Z0-9-]+)'/.exec(loader) || [])[1] || ''
+  check('one well-formed container id, declared once in the app',
+    /^GTM-[A-Z0-9]{4,}$/.test(container) && !/googletagmanager\.com/gi.test(template),
+    container || 'no GTM_CONTAINER_ID in src/lib/analytics.ts')
+
+  // The three properties the owner asked for, asserted against the code that has to hold them.
+  check('the tag waits for the 18+ answer',
+    /export const TRACK_BEFORE_AGE_GATE = false/.test(loader) &&
+      /return hasAcceptedAge\(\)/.test(loader),
+    'TRACK_BEFORE_AGE_GATE=true would track visitors on the gate page itself')
+  check('the dashboard never reports a pageview',
+    /if \(isDashboard\(\)\) return false/.test(loader) &&
+      /relative === 'admin' \|\| relative\.startsWith\('admin\/'\)/.test(loader),
+    'resolved the way src/Root.tsx resolves its own route kind, so a sub-path deploy cannot slip through')
+  check('it cannot be inserted twice',
+    /if \(requested \|\| !analyticsAllowed\(\)\) return false/.test(loader) &&
+      /if \(already\) return false/.test(loader) &&
+      /querySelectorAll\('script\[src\]'\)/.test(loader),
+    'single-flight plus a scan of the document: a second paste or a second caller stays one load')
+  check('the bootstrap exists before gtm.js runs, and the container is loaded async',
+    /window\.dataLayer=window\.dataLayer\|\|\[\]/.test(loader) &&
+      /\.async = true/.test(loader) &&
+      /appendChildren|appendChild\(bootstrap\)[\s\S]*appendChild\(tag\)/.test(loader),
+    'gtm.js with no dataLayer already defined reads an empty one and reports nothing')
+
+  // One call site, on the answer. Two call sites is how a tag ends up firing before the gate after all.
+  const callers = []
+  for (const file of await readdir(join(root, 'src'))) void file
+  const walkCallers = async (dir, prefix = '') => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
-      if (entry.name === 'node_modules' || entry.name === '.git') continue
+      if (entry.name === 'node_modules') continue
       const rel = `${prefix}${entry.name}`
-      if (entry.isDirectory()) await walkForTag(join(dir, entry.name), `${rel}/`)
-      else if (/\.(ts|tsx|mjs|cjs|js)$/.test(entry.name) && !/test_local|verify/.test(entry.name)) {
+      if (entry.isDirectory()) await walkCallers(join(dir, entry.name), `${rel}/`)
+      else if (/\.tsx?$/.test(entry.name) && !rel.endsWith('lib/analytics.ts')) {
         const body = await readFile(join(dir, entry.name), 'utf8')
-        if (body.includes('googletagmanager.com') || (container && body.includes(container))) strays.push(rel)
+        if (/loadGoogleTag\s*\(/.test(body)) callers.push(rel)
       }
     }
   }
-  await walkForTag(join(root, 'src'))
-  await walkForTag(join(root, 'functions'))
-  const scriptsDir = (await readdir(join(root, 'scripts'))).filter((n) => n.endsWith('.mjs'))
-  for (const name of scriptsDir) {
-    const body = await readFile(join(root, 'scripts', name), 'utf8')
-    if (name !== 'verify.mjs' && (body.includes('googletagmanager.com') || (container && body.includes(container)))) {
-      strays.push(`scripts/${name}`)
-    }
-  }
-  check('the container is pasted in exactly one file',
-    strays.length === 0, strays.join(' · ') || 'index.html alone; scripts/verify.mjs reads it to check')
+  await walkCallers(join(root, 'src'))
+  check('only the age gate loads it',
+    callers.length === 1 && callers[0] === 'components/AgeGate.tsx',
+    callers.join(' · ') || 'no caller found — the tag would never load at all')
+  const gate = await readFile(join(root, 'src', 'components', 'AgeGate.tsx'), 'utf8')
+  check('and only once the answer is yes',
+    /if \(accepted\) loadGoogleTag\(\)/.test(gate),
+    'the effect must be conditional; the gate mounts before anybody answers')
 
-  // The per-page head builders must add no tag of their own — same rule as the ownership token, and
-  // the same failure mode: _middleware.ts runs buildHead() over the built shell, so a copy here means
-  // every clip published after a deploy ships two.
-  const { buildHead } = await import('./seo.mjs')
-  const liveHead = buildHead('https://x.test', { id: 'a', title: 'T', thumbnail: '', videoUrl: 'https://x.test/a.mp4' }, {})
-  check('the per-page head adds no analytics script of its own',
-    !/googletagmanager|dataLayer|gtag\(/.test(liveHead), liveHead.slice(0, 80))
-
-  // Placement, on a built page: before the app bundle, inside the head. Google asks for the top of
-  // the head because a tag that loads after the page does not see the visit.
-  const builtHome = await read('index.html')
-  const at = builtHome.indexOf('googletagmanager.com/gtm.js')
-  const headEnd = builtHome.indexOf('</head>')
-  const bundleAt = builtHome.indexOf('assets/index-')
-  check('the tag is in the head and ahead of the app bundle',
-    at > 0 && at < headEnd && (bundleAt < 0 || at < bundleAt),
-    `gtm at ${at}, head closes at ${headEnd}, bundle at ${bundleAt}`)
-
-  // The path a clip published AFTER this deploy takes: functions/_middleware.ts reads the built
-  // document and runs applyHead() over it, which strips the title and robots tags and appends the
-  // video's own head before the head close. The container is neither of the two tags it removes, so it
-  // has to survive exactly once. Two would be the bad shape: the prerendered pages counting one
-  // pageview each and the live pages counting two, in the same property, quietly.
-  const { applyHead } = await import('./seo.mjs')
-  const live = applyHead(builtHome, buildHead('https://x.test', { id: 'a', title: 'T', videoUrl: 'https://x.test/a.mp4' }, {}), {})
-  check('a head injected at request time keeps the container singular',
-    (live.match(/googletagmanager\.com\/gtm\.js/g) || []).length === 1
-      && (live.match(/window\.dataLayer\s*=/g) || []).length === 1,
-    `${(live.match(/googletagmanager\.com\/gtm\.js/g) || []).length} copy(ies) after applyHead()`)
+  // The shipped bundle has to contain the loader, or all of the above describes code that never runs.
+  const bundleFiles = (await readdir(join(dist, 'assets'))).filter((name) => name.endsWith('.js'))
+  const bundles = await Promise.all(bundleFiles.map(async (name) => await readFile(join(dist, 'assets', name), 'utf8')))
+  check('the shipped bundle carries the container and the refusal rules',
+    bundles.some((code) => code.includes('googletagmanager.com/gtm.js') && code.includes(container)) &&
+      bundles.some((code) => code.includes('admin')),
+    'src/lib/analytics.ts is not in any chunk')
 }
 
 // Bing (and every other webmaster tool) verifies a hostname from a meta tag, and
@@ -2671,24 +2670,14 @@ console.log('— no advert ships that the owner did not paste')
   check('every built HTML page was reachable for this scan', htmlFiles.length >= 3, `${htmlFiles.length} files`)
 
   // 1. Off-site executable references. `./assets/index-*.js`, `/favicon.svg` and the site's
-  //    own canonical origin are the acceptable forms — an ad tag in a served page would
+  //    own canonical origin are the only acceptable forms — an ad tag in a served page would
   //    run before React mounts and before the owner's OFF switch could say otherwise.
   //
-  //    ONE exception is declared, and it is declared by the template rather than by this file: the
-  //    analytics container in index.html. The reason for rule 1 still applies to it — a tag in a
-  //    served page runs before anything in the app can object — which is why the exception is not a
-  //    host pattern. It is the exact URL the template pastes, and it has to be a gtm.js container URL
-  //    to count, so a second off-site script (an ad tag, a popunder, a "free" analytics widget) still
-  //    fails here the way it always did. `scripts/verify.mjs` also requires that URL to appear exactly
-  //    once per document, above, because two containers double-count every pageview silently.
+  //    There is no exception. The site's one third-party script (the analytics container) is loaded
+  //    by the app after the 18+ answer, from src/lib/analytics.ts, so a served page still contains no
+  //    off-site executable at all and this rule still stops on a dime at a pasted ad tag — the
+  //    original reason for it. scripts/verify.mjs asserts that history in the block above.
   const origin = String(siteUrl || '').replace(/\/+$/, '')
-  const templateMarkup = await readFile(join(root, 'index.html'), 'utf8')
-  const TAG_HOST = /^https:\/\/www\.googletagmanager\.com\/gtm\.js\?id=GTM-[A-Z0-9]+$/
-  const declaredTags = [...templateMarkup.matchAll(/<script\b[^>]*?\bsrc="(https:\/\/[^"]*)"/gi)]
-    .map((match) => match[1])
-  check('the only off-site script the template declares is the analytics container',
-    declaredTags.length <= 1 && declaredTags.every((url) => TAG_HOST.test(url)),
-    declaredTags.filter((url) => !TAG_HOST.test(url)).join(' · ') || declaredTags[0] || 'none declared')
   const offsite = []
   for (const file of htmlFiles) {
     const body = await readFile(file, 'utf8')
@@ -2697,8 +2686,7 @@ console.log('— no advert ships that the owner did not paste')
       const url = match[2]
       if (!/^https?:\/\//i.test(url)) continue
       const ours = url === origin || url.startsWith(`${origin}/`)
-      const declared = declaredTags.includes(url) && TAG_HOST.test(url)
-      if (!ours && !declared) offsite.push(`${name}: <${match[1].toLowerCase()} src="${url}">`)
+      if (!ours) offsite.push(`${name}: <${match[1].toLowerCase()} src="${url}">`)
     }
   }
   check('no built page loads a script or frame from another origin',
@@ -2772,6 +2760,10 @@ console.log('— no advert ships that the owner did not paste')
   const KNOWN_ORIGINS = {
     't.me': 'Telegram links, the CTA button and the post embed',
     'www.google.com': 'the age gate sends an under-18 visitor away, to a neutral page',
+    // The Google Tag container. Loaded only after the 18+ answer and never on /admin, by
+    // src/lib/analytics.ts — see the block that asserts those three properties, and
+    // docs/google-search-console.md section 2b for what it collects.
+    'www.googletagmanager.com': 'the analytics container, loaded by src/lib/analytics.ts after the visitor confirms they are 18+',
     'api.microlink.io': 'metadata for a pasted link, fetched from the browser',
     'noembed.com': 'oEmbed lookup in the Create dialog',
     'player.vimeo.com': 'Vimeo embed provider',
