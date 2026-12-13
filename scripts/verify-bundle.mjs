@@ -54,6 +54,16 @@ if (!FUNNEL_DEFAULT) {
   process.exit(1)
 }
 
+// Same rule for the Telegram channel: the header button and the button under every clip are one
+// link declared once, so this harness reads it from that declaration instead of typing it again.
+const TELEGRAM_URL = (/export const TELEGRAM_CTA_URL = '([^']+)'/.exec(
+  readFileSync(join(root, 'src', 'components', 'TelegramCta.tsx'), 'utf8'),
+) || [])[1]
+if (!TELEGRAM_URL) {
+  console.error('✗ verify-bundle: TELEGRAM_CTA_URL was not found in src/components/TelegramCta.tsx')
+  process.exit(1)
+}
+
 /**
  * The path the app actually wrote, relative to the deploy root.
  *
@@ -421,6 +431,7 @@ const scenarios = [
     noAnchors: true,
     probes: (w) => [
       ['CTA present on the direct-mode page', Boolean(w.document.querySelector('a[data-cta="telegram"][href="https://t.me/instagrammake"]'))],
+      ['and no header button is smuggled onto this chrome-free page', !w.document.querySelector('a[data-header-cta]')],
       ['CTA renders outside the description (before it, under the video)', (() => {
         const cta = w.document.querySelector('a[data-cta]')
         const desc = Array.from(w.document.querySelectorAll('p')).find((p) => (p.textContent || '').trim().length > 0)
@@ -443,6 +454,39 @@ const scenarios = [
     accepted: true,
     expect: (text) => /Vertical Clip/.test(text) && !/Watch Full Video/.test(text),
     probes: (w) => [['no CTA anchor anywhere on the grid', !w.document.querySelector('a[data-cta]')]],
+  },
+  // Three claims the request makes and a screenshot cannot prove: the button is on the LIST pages
+    // (not just under a clip), it is inside the fixed bar rather than in the scrolling body, and it
+    // points at the same channel as the button under the videos. `expect` matches the wordmark, so a
+    // scenario that never mounted reports as a missing header instead of passing on an empty page.
+    ...['/', '/browse/pov/', '/results'].map((path) => ({
+      name: `the Telegram button rides in the header on ${path === '/' ? 'the home page' : path}`,
+      path,
+      fetch: okWorker('public'),
+      accepted: true,
+      expect: (text) => text.includes(BRAND),
+      probes: (w) => {
+        const buttons = [...w.document.querySelectorAll('a[data-header-cta="telegram"]')]
+        const bar = w.document.querySelector('header')
+        return [
+          [`one button, not two (found ${buttons.length})`, buttons.length === 1],
+          [`it lives in the bar, not the page (in header: ${buttons[0]?.closest('header') === bar})`,
+            buttons[0]?.closest('header') === bar],
+          [`and it goes where the under-video button goes (${buttons[0]?.getAttribute('href')})`,
+            buttons[0]?.getAttribute('href') === TELEGRAM_URL],
+        ]
+      },
+    })),
+  {
+    name: 'the dashboard carries no Telegram button — the header is visitor chrome',
+    path: '/admin/',
+    accepted: true,
+    fetch: okWorker('public'),
+    expect: () => true,
+    probes: (w) => [
+      ['no header button on /admin/', !w.document.querySelector('a[data-header-cta]')],
+      ['because there is no visitor header to put it in', !w.document.querySelector('header')],
+    ],
   },
   {
     name: 'dashboard: the daily views card counts the Lagos day and shows the week',

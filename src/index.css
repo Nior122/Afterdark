@@ -157,8 +157,24 @@ select:focus {
     filter: brightness(1.13);
   }
 }
+/* The header's Telegram button. It gets a slow expanding ring rather than the
+   under-video sheen: two permanently animated buttons on one screen is noise, and
+   the ring works at 40px with no label next to it, which the sheen does not. */
+.tg-header-cta {
+  animation: tg-header-ring 3.6s ease-out infinite;
+}
+@keyframes tg-header-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(34, 158, 217, 0.42);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 9px rgba(34, 158, 217, 0);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .tg-cta,
+  .tg-header-cta,
   .tg-cta-label,
   .tg-cta-plane {
     animation: none;

@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { Menu, Search, SlidersHorizontal } from 'lucide-react'
 import BrandLogo from './BrandLogo'
 import ThemeToggle from './ThemeToggle'
+import TelegramHeaderCta from './TelegramHeaderCta'
 
 interface HeaderProps {
   onToggleSidebar: () => void
@@ -85,6 +86,10 @@ export default function Header({ onToggleSidebar }: HeaderProps) {
       </div>
 
       <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
+        {/* Owner's channel link, on every page of the catalogue and in the one strip that is
+            always on screen. The header is `fixed`, so this survives scrolling — which is the
+            point: the button under a clip only exists while that clip is open. */}
+        <TelegramHeaderCta />
         <ThemeToggle />
 
       </div>

@@ -61,6 +61,17 @@ on grid cards. It links to the owner's bot (`https://t.me/instagrammake`, consta
 future videos alike. The label sheens, the plane nudges every few seconds and the pill breathes — all
 motion stops under `prefers-reduced-motion`, and the link opens in a new tab with `noopener noreferrer`.
 
+**Telegram in the corner:** the same link is repeated in the header's top-right, beside the theme toggle
+(`src/components/TelegramHeaderCta.tsx`), and because the header is `fixed` it is on every page of the
+catalogue without anybody scrolling to the bottom of a clip to find the channel. It imports
+`TELEGRAM_CTA_URL` rather than repeating it, so one edit moves both buttons — `verify.mjs` fails the build
+if the URL is ever typed a second time. Below `sm` it is the plane in a 40px circle, from `sm` up a
+labelled pill; a slow expanding ring draws the eye and stops under `prefers-reduced-motion`. It is marked
+`data-header-cta`, **not** `data-cta`, and it is absent from the standalone `/v/…` page (a dead end for
+everything but its own clip) and from the dashboard — the checks that hold those three promises are
+`the header mounts the button once, and nowhere else mounts it` in `verify.mjs`, the `header:` block in
+`verify-dom.cjs`, and four scenarios in `verify-bundle.mjs`.
+
 **WhatsApp CTA + play gate:** directly under the Telegram button sits its twin, a WhatsApp-green
 *Text WhatsApp* button, and every playable video gets a transparent play-button overlay: nothing
 autoplays — the first press opens the owner's funnel link, the second press dissolves the overlay
