@@ -372,16 +372,31 @@ every page, WebSite/Organization/VideoObject/ItemList/BreadcrumbList JSON-LD inc
 `loading="lazy"` and alt text on cards — all of it already shipped; see §1's corrections. `logo.png`
 does not exist and `/og-cover.jpg` was used instead.
 
-**The analytics container (added after this brief was written, then gated).** Google Tag Manager
-`GTM-W6T6FPK6` is loaded by `src/lib/analytics.ts` from the age gate's effect, not from `index.html` —
-so nobody is measured while they are still reading the adult-visibility question, `/admin/` never counts
-as a pageview, and no built page ships an off-site script at all (the site's standing anti-ad-tag rule,
-kept whole). `verify.mjs` asserts those properties and that the container id lives in one file with one
-call site; `verify-bundle` exercises them in a real DOM: tag absent on the gate, exactly one after the
-answer, none on the dashboard. Consequence to expect: Google's "test installation" reports *not
-detected*, because its checker never clicks the gate — verify the property with a DNS `TXT` record
-instead ([docs/google-search-console.md](google-search-console.md) §2 and §2b). None of it is an SEO
-gain; it is the measurement the rest of this brief was blind about.
+**The analytics container (added after this brief was written).** Google Tag Manager
+`GTM-W6T6FPK6` is pasted at the top of `<head>` in `index.html`, exactly where Google's own snippet
+tells you to put it — inside `<!-- google-tag:begin -->` / `<!-- google-tag:end -->` markers, so
+`applyHead()` carries it into every built page and every page the middleware fills in at request time.
+Nobody is measured for it, though, until they answer the 18+ question: the paste itself sets
+`gtag('consent', 'default', { analytics_storage: 'denied', ad_storage: 'denied' })`, and the only code
+that lifts it is `grantAnalyticsConsent()` in `src/lib/analytics.ts`, called from one place —
+`src/components/AgeGate.tsx`, inside `if (accepted)`. Loading a script and measuring a person are two
+different requests to Google; the paste satisfies the first, consent mode is the gate on the second.
+The dashboard is a different problem again and gets a structural answer: `scripts/prerender.mjs` deletes
+the marked block while writing `dist/admin/index.html`, so the owner's editing sessions were never a
+pageview to grant (an empty container, in any case, measures nothing until a tag is published in it).
+
+`verify.mjs` asserts all of it on the built pages — one container on every visitor document including
+after `applyHead()`, zero on the dashboard, the default denied in the template and granted only by
+`src/lib/analytics.ts`, one call site, and no *other* off-site script anywhere, which keeps the site's
+standing anti-ad-tag rule whole; the exception is read from the paste rather than hard-coded, so a
+second tag fails the build. `verify-bundle.mjs` exercises the same promises in a real DOM: zero consent
+updates while the gate is up, exactly one after the answer and none on a heartbeat, none on the
+dashboard. Consequence of the older design, now fixed and worth remembering: while the container was
+loaded from JavaScript, Search Console's *"test installation"* reported **tag not detected**, because
+its checker fetches markup and never clicks a gate. Verify the property with a DNS `TXT` record if you
+have not — it does not depend on any of this ([docs/google-search-console.md](google-search-console.md)
+§2 and §2b). None of it is an SEO gain; it is the measurement the rest of this brief was blind about,
+under-counted by blockers in a way §11's numbers should be read against.
 
 **Still open, honestly:** WebP conversion of the thumbnails (needs `sharp` in CI or a build-time
 conversion the prerender can do — nothing here changes the JPEGs today), a `public/_headers` file,

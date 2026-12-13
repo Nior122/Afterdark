@@ -3,20 +3,38 @@
   <head>
     <meta charset="UTF-8" />
     <!--
-      The Google Tag (Tag Manager container) is NOT here. It is loaded by src/lib/analytics.ts once the
-      visitor has answered the 18+ gate, from src/components/AgeGate.tsx, because a tag in this head
-      fires while the gate is still on screen — Google would receive a pageview for an adult page from
-      somebody about to leave it. The dashboard is refused there too, so the owner's own editing
-      sessions are not counted. scripts/verify.mjs keeps this file free of any off-site script, which is
-      the site's standing rule, and src/lib/analytics.ts refuses to insert a second container into a
-      document that already has one.
-      Consequences of gating rather than pasting, both deliberate: a crawler that runs no JavaScript
-      never sees the tag, and Google's own "test installation" check loads the page without clicking
-      the gate, so it reports the tag as undetected. Verify the property with a DNS TXT record instead
-      — docs/google-search-console.md, section 2.
+      Google Tag — Tag Manager container GTM-W6T6FPK6.
+
+      It is pasted here, at the top of the head, because that is the only shape Google's own
+      "test installation" check can see: the detector loads the document and never clicks anything, so a
+      tag that waits for a click — as this one did in the previous revision — is invisible to it, and to any tool
+      that reads HTML without running it. applyHead() in scripts/seo.mjs carries this head into every
+      document the build writes and into the live heads functions/_middleware.ts builds, so one paste
+      reaches the home page, every watch and category page, the 404 shell, and clips published after the
+      last build — exactly once per document.
+
+      The adult-visibility problem the paste reopens is handled one layer down instead of by hiding the
+      tag: the consent default below denies analytics storage, so nothing is measured or cookie-stitched
+      until src/lib/analytics.ts raises it — which happens only after the visitor answers the 18+ gate.
+      The container loading is a request to Google; the pageview is a decision made inside the container,
+      and the consent state is what gates that.
+
+      And the dashboard is not an audience: scripts/prerender.mjs deletes the block between the two
+      marker comments when it writes the admin document, so the owner's editing sessions never count.
+      Do not remove or rename those markers — verify.mjs asserts they are there, in order, once each.
+
       Comments in this file must contain no literal angle-bracket markup: applyHead()'s title and robots
       removals are plain regexes and do not know about comments.
     -->
+    <!-- google-tag:begin -->
+    <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-W6T6FPK6"></script>
+    <script>
+      window.dataLayer = window.dataLayer || []
+      function gtag() { dataLayer.push(arguments) }
+      gtag('js', new Date())
+      gtag('consent', 'default', { analytics_storage: 'denied', ad_storage: 'denied' })
+    </script>
+    <!-- google-tag:end -->
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#e11d48" />

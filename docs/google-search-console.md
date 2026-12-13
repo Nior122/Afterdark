@@ -46,10 +46,10 @@ subdomain and protocol forever, and needs nothing from the site.
    into `public/` — everything in `public/` ships to the site root, so it
    resolves at `https://yourdomain.com/google1234abc.html`. Commit; the deploy
    handles the rest.
-3. ~~Google Tag Manager~~ — **not available on this site.** The container loads
-   only after the 18+ answer (see §2b), so Google's checker, which loads the page
-   without clicking anything, never sees it. Use option 1 or 2; DNS is better than
-   both and takes two minutes.
+3. **Google Tag Manager** — works, but only after you have published a tag inside the
+   container (§2b). The container itself ships in the HTML of every visitor page, so
+   Google's checker can see it without executing anything; what it cannot see is a tag
+   that is still a draft in your GTM account. Option 1 or DNS is quicker.
 
 **Bing Webmaster Tools** verifies the same way, and its token is already in this
 repo — deliberately **not** as a build variable, because a token that lives in a
@@ -88,54 +88,75 @@ which this site's bot already posts to on every publish, rename and delete. Noth
 the dashboard — but the whole mechanism depends on one file the build publishes at the host
 root, so read [bing-indexnow.md](bing-indexnow.md) before rotating a key or moving a domain.
 
-## 2b · The Google Tag (Tag Manager container) — loaded after the 18+ answer
+## 2b · The Google Tag (Tag Manager container) — pasted, and denied until the 18+ answer
 
-`index.html` contains **no** third-party script. The container is inserted at runtime by
-`src/lib/analytics.ts`, from the age gate's own effect in `src/components/AgeGate.tsx`:
+The container lives where Google tells you to paste it: at the top of `<head>` in
+`index.html`, inside `<!-- google-tag:begin -->` / `<!-- google-tag:end -->` markers.
 
-```ts
-export const GTM_CONTAINER_ID = 'GTM-W6T6FPK6'
-export const TRACK_BEFORE_AGE_GATE = false   // flip only if you accept tracking on the gate page
+```html
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-W6T6FPK6"></script>
+<script>
+  window.dataLayer = window.dataLayer || []
+  function gtag() { dataLayer.push(arguments) }
+  gtag('js', new Date())
+  gtag('consent', 'default', { analytics_storage: 'denied', ad_storage: 'denied' })
+</script>
 ```
 
-Three rules, all of them checked:
+Loading the script and measuring a person are two different requests to Google, and the
+design separates them:
 
-- **Nobody is tracked while they are still reading the adult-visibility question.** A tag in the head
-  fires on top of the gate, so Google would receive a pageview from somebody about to click "I am under
-  18 — leave". The gate's answer is a browser flag, so the load hangs off that flag instead.
-- **`/admin/` never loads it.** The dashboard is built from the same shell and the owner is an accepted
-  visitor, so an age rule alone would still count every editing session as a pageview. `isDashboard()`
-  resolves the path the way `src/Root.tsx` resolves its route kind.
-- **One container per document, enforced in code.** The loader is single-flight and refuses to insert a
-  second one when the document already holds a `gtm.js` — so a stray paste in the template, or a second
-  caller, stays one load. `scripts/verify.mjs` additionally asserts no built page ships an off-site
-  script at all, which keeps the site's standing anti-ad-tag rule intact: the container is app code, and
-  a pasted popunder still fails the build.
+- **The tag is in the delivered HTML**, so Search Console's checker — which fetches the page and
+  reads markup, and never clicks the gate — finds it. An earlier version of this site loaded the
+  container from JavaScript after the age answer; that was unimpeachable on privacy and completely
+  invisible to Google's detector, which is why it kept saying *"Your Google tag wasn't detected"*.
+- **Measurement is switched off by the consent default**, not by whether a script exists.
+  `analytics_storage: 'denied'` is set in the paste itself, before the container downloads, so the
+  gate page — the one somebody reads before deciding — produces no pageview and no cookie stitching.
+  GA4 then also backfills nothing for that hit.
+- **The 18+ answer is what grants it.** `src/lib/analytics.ts` exports `grantAnalyticsConsent()` and
+  its only caller is `src/components/AgeGate.tsx`, inside `if (accepted)`. It calls
+  `gtag('consent','update',{analytics_storage:'granted'})` — the same thing a CMP's button does — and
+  if an extension blocked the paste itself, it pushes the same pair straight onto `dataLayer`, which
+  is the queue `gtm.js` drains when it does arrive.
+- **`/admin/` has no tag at all.** `scripts/prerender.mjs` deletes the marked block while writing the
+  dashboard document, because the owner is an accepted visitor and would otherwise spend the working
+  day generating pageviews of their own dashboard. `dropGoogleTag` throws rather than writing a
+  dashboard it cannot strip.
+- **One container per document, asserted twice.** Google's own instruction is *"Don't add more than
+  one Google tag to each page"*, so `verify.mjs` counts the tag URL in every built document, and
+  `scripts/prerender.mjs` will not ship a page where the count is wrong. `applyHead()` copies the
+  template head into each page it writes and leaves the block untouched, so clips published after the
+  last build inherit it too.
+- **The site's standing anti-ad-tag rule survives.** `verify.mjs` still fails on any off-site script
+  it cannot account for; the only exception is now derived from the template — the exact URL the paste
+  declares — instead of a hard-coded host list, so a pasted popunder or ad tag fails the build the
+  moment it appears.
 
-### Why Google says "Your Google tag wasn't detected"
+### Before this ships
 
-Expect this message, twice, for different reasons:
+The container `GTM-W6T6FPK6` is empty until you publish a Google tag inside it (GTM → *Tags* →
+*New* → *Google tag* → trigger *Always* or *All Pages*). An empty container loads and measures nothing.
+Inside it, configure the tag's **Google Analytics: GA4 property** and, under *Settings → Google Signals*,
+leave it **off**: consent mode plus Google Ads personalisation is not something an adult site should be
+switching on.
 
-1. **Until the branch is deployed**, the live HTML genuinely has no tag. Merge, let Pages build, and the
-   tag still only appears in a browser that has answered the gate.
-2. **After that too**, because the detector loads the page and does not click "I am 18 or older". With
-   the gate in place there is no version of this site where that tick turns green. It is cosmetic: the
-   container works for every real visitor who enters the site, which is precisely the population you
-   want measuring.
+**Do not put an Ads, conversion or remarketing tag in this container.** Google Ads prohibits adult
+content outright, and `ad_storage: 'denied'` would only make the traffic look organic while the
+landing pages still get crawled against the policy. Analytics tells you where visitors come from, which
+is what the numbers in this brief were blind about; it does not make buying this traffic legal.
 
-**Verify the property with DNS instead** — §2, option 1: add the `TXT` record Google shows you at your
-registrar (or Cloudflare DNS if you moved nameservers there). It covers every subdomain and protocol,
-survives any future change to the site, and needs nothing from the page.
+### What to expect in the numbers
 
-### What this costs in data
-
-A visit is counted only when all of these hold: the visitor clicked into the site, no blocker stopped
-`googletagmanager.com`, and the browser allowed the request. So expect fewer pageviews than the Worker
-sees (`/api/videos` reads) — that gap is the honest size of the loss, and you can compare the two at any
-time: Search Console's clicks for the site vs Analytics' pageviews vs `cfg:` counters in the dashboard.
-
-If you ever want the pre-gate numbers back, set `TRACK_BEFORE_AGE_GATE = true` and rebuild — the checks
-that fail are the ones asserting the opposite, which is deliberate.
+A visit shows up only when the visitor clicked into the site *and* their browser allowed
+`www.googletagmanager.com`. Browser blockers — uBlock Origin and AdGuard via the EasyPrivacy list,
+Brave Shields, Firefox's Enhanced Tracking Protection on Strict, Safari's *Prevent cross-site tracking*
+— and DNS-level blockers (Pi-hole, AdGuard Home, NextDNS, some mobile carriers) drop the request, and
+the page looks untouched while it does. Roughly a quarter to a third of desktop hits on sites like
+this, more on Android Chrome. The bias matters more than the total: desktop, Firefox/Brave/Safari and
+privacy-minded Western traffic is under-counted, while data-constrained Android Chrome in Lagos or
+Johannesburg is over-represented. Treat Analytics as shape, not size, and measure the gap against
+Search Console's clicks and the Worker's `cfg:` counters in the dashboard.
 
 ---
 

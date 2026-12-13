@@ -149,7 +149,9 @@ header). Both settings routes also report the running `build` since `2026-12-11.
 tab makes that same cross-origin request itself: a red line naming the reason, or a green line
 confirming visitors can read it, with **Re-check now** so a redeploy is verified in one press. Each slot **reserves its height**, so ads
 never shift the layout, and with ads off (the default) nothing at all is rendered. The dashboard
-stays ad-free so you always have a page that loads without third-party scripts. Ads are limited
+stays ad-free **and carries no analytics tag at all** — the build deletes the Google Tag block from
+the dashboard document, so it is the one page that loads with no third-party script of any kind
+([docs/google-search-console.md](docs/google-search-console.md) §2b). Ads are limited
 to 20 KB per slot and shown in video pages in both modes.
 
 **Saved is not the same as running.** A slot that holds whitespace counts as holding code, which is

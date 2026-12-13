@@ -1541,66 +1541,74 @@ const scenarios = [
       ],
     }
   })(),
-  // Three scenarios from one reader: spread into the array, because the harness treats each entry as a
-  // scenario object and this block needs the same DOM reader in all three.
+  // Three runtime scenarios from one reader. The tag now lives in the document head (so Google's
+  // detector, which never clicks the gate, can find it), which means the interesting property is not
+  // whether a script element exists — it always does — but whether anything was GRANTED. The paste
+  // denies by default and only the age gate lifts that, so these read the consent updates out of
+  // dataLayer. Note this harness builds the window with `new JSDOM(shell, …)` and no runScripts, so
+  // the paste's own inline bootstrap does not execute here: a grant can only ever arrive through the
+  // app, which is exactly the signal being asserted. The default itself is asserted statically by
+  // scripts/verify.mjs, where it is read straight off the template.
   ...(() => {
-    let state = { tag: -1, bootstrap: -1 }
-    const read = (window) => {
-      state.tag = [...window.document.querySelectorAll('script[src]')]
-        .filter((node) => (node.getAttribute('src') || '').includes('googletagmanager.com/gtm.js')).length
-      state.bootstrap = [...window.document.querySelectorAll('script:not([src])')]
-        .filter((node) => (node.textContent || '').includes('window.dataLayer')).length
-    }
+    const grants = (window) => (window.dataLayer || []).filter((entry) => {
+      const row = Array.isArray(entry) ? entry : Object.values(entry || {})
+      return row[0] === 'consent' && row[1] === 'update'
+    }).length
+    const tags = (window) => [...window.document.querySelectorAll('script[src]')]
+      .filter((node) => (node.getAttribute('src') || '').includes('googletagmanager.com/gtm.js')).length
+    let state = {}
+    const once = (window) => { state = { tags: tags(window), grants: grants(window) } }
     return [
       {
-        // The whole reason the tag moved out of the document head: nobody is tracked while they are
-        // still reading the adult-visibility question. Asserted against the mounted app, because a
-        // static file can no longer show this either way.
-        name: 'a visitor standing on the age gate loads no analytics',
+        name: 'a visitor standing on the age gate is not measured',
         path: '/',
+        accepted: false, // the harness pre-answers the gate unless told otherwise; here that is the whole test
         fetch: okWorker('public'),
         expect: (text) => /18\+ only/i.test(text),
-        poke: async (window) => {
-          await wait(700)
-          read(window)
-        },
+        poke: async (window) => { await wait(700); once(window) },
         probe: () => [
-          [`no container script before the answer (found ${state.tag})`, state.tag === 0],
-          [`no dataLayer bootstrap either (found ${state.bootstrap})`, state.bootstrap === 0],
+          // the container is in the delivered document, so Google can find it…
+          [`the tag ships on the gate page, exactly once (found ${state.tags})`, state.tags === 1],
+          // …and nothing has been switched on for the person looking at it
+          [`nothing granted before the answer (grants=${state.grants})`, state.grants === 0],
         ],
       },
       {
-        name: 'answering the gate loads the container exactly once',
+        name: 'answering the gate grants measurement exactly once',
         path: '/',
         accepted: true,
         fetch: okWorker('public'),
         expect: (text) => /Latest videos|Popular categories/i.test(text),
         poke: async (window) => {
-          await wait(900) // the effect runs after mount, and the bundle parses slowly in jsdom
-          read(window)
+          await wait(900) // the effect runs after mount, and jsdom parses the bundle slowly
+          once(window)
+          state.granted = JSON.stringify(window.dataLayer || []).includes('granted')
           window.__tick && window.__tick()
           await wait(300)
-          read(window)
+          state.after = grants(window)
         },
         probe: () => [
-          [`the container loaded once (found ${state.tag})`, state.tag === 1],
-          [`with exactly one dataLayer bootstrap (found ${state.bootstrap})`, state.bootstrap === 1],
+          [`one container, not two (found ${state.tags})`, state.tags === 1],
+          [`the answer pushed exactly one consent update (grants=${state.grants})`, state.grants === 1 && state.granted],
+          [`and a heartbeat does not push another (grants=${state.after})`, state.after === 1],
         ],
       },
       {
-        // The dashboard is built from the same shell, and the owner IS an accepted visitor — their
-        // browser holds the 18+ flag — so the age rule alone would let their editing sessions count as
-        // pageviews. The loader has to refuse the path itself, the way Root.tsx resolves its route kind.
-        name: 'the dashboard loads no analytics, even for an owner who passed the gate',
+        // The dashboard's guarantee is structural and belongs to the build: scripts/prerender.mjs
+        // deletes the tag block from dist/admin/index.html, so that document holds no container at all
+        // (verify.mjs proves that on the real pages). This harness mounts the home shell, so what it can
+        // prove is the app-side half: the admin route never grants consent, even for someone whose
+        // localStorage says they already passed the gate.
+        name: 'the dashboard never grants measurement',
         path: '/admin/',
         accepted: true,
         fetch: okWorker('public'),
         expect: () => true,
-        poke: async (window) => {
-          await wait(900)
-          read(window)
-        },
-        probe: () => [[`no container script on the dashboard (found ${state.tag})`, state.tag === 0]],
+        poke: async (window) => { await wait(900); once(window) },
+        probe: () => [
+          [`guard: the shell really carries the paste (tags=${state.tags})`, state.tags === 1],
+          [`no consent update from the dashboard (grants=${state.grants})`, state.grants === 0],
+        ],
       },
     ]
   })(),
