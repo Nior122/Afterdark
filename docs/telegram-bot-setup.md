@@ -127,7 +127,10 @@ automatically (give it up to a minute for caches).
 Every opened video page on the site also carries an animated **Watch Full Video** button that sends
 viewers to `https://t.me/instagrammake` — visitors one tap away from the bot that publishes the site.
 The link is a one-line constant (`TELEGRAM_CTA_URL` in `src/components/TelegramCta.tsx`); it covers
-every existing and future video automatically and needs nothing from the Worker.
+every existing and future video automatically and needs nothing from the Worker. The same constant also
+drives the button in the **top-right of the header**, so a visitor who has not opened a clip yet still
+sees the channel on every page of the catalogue — change `TELEGRAM_CTA_URL` once and both move together
+(a build check fails if the address is ever typed a second time).
 
 Directly under it sits the **Text WhatsApp** button, and every playable video is covered by a
 transparent **play gate**: nothing autoplays — the viewer's first press on the play overlay opens

@@ -264,6 +264,78 @@ const applyHeadForCheck = (shellHtml) =>
     `${(adminBuilt.match(/googletagmanager\.com/g) || []).length} copy(ies) in dist/admin/index.html`)
 }
 
+// The Telegram button in the top-right of the header. None of this is about whether the button
+// renders — verify-bundle.mjs proves that in a real DOM — it is about the four ways a second button
+// silently breaks later: the channel link getting copied instead of shared, the component getting
+// mounted somewhere the anchor-free invariants do not expect, an outbound tab that leaks the referrer,
+// and an animation that ignores the visitor's motion setting.
+{
+  const [header, button, cta, css] = await Promise.all([
+    readFile(join(root, 'src', 'components', 'Header.tsx'), 'utf8'),
+    readFile(join(root, 'src', 'components', 'TelegramHeaderCta.tsx'), 'utf8'),
+    readFile(join(root, 'src', 'components', 'TelegramCta.tsx'), 'utf8'),
+    readFile(join(root, 'src', 'index.css'), 'utf8'),
+  ])
+  const channel = (/export const TELEGRAM_CTA_URL = '([^']+)'/.exec(cta) || [])[1] || ''
+
+  // One channel, one declaration. The header button and the button under every clip must go to the
+  // same place, and a pasted copy of the URL is how they end up going to two places the day one is
+  // edited. Counted across all of src/, not searched for: half a migration still renders.
+  const srcFiles = []
+  const walk = async (dir, prefix = '') => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const rel = `${prefix}${entry.name}`
+      if (entry.isDirectory()) await walk(join(dir, entry.name), `${rel}/`)
+      else if (/\.tsx?$/.test(entry.name)) srcFiles.push(rel)
+    }
+  }
+  await walk(join(root, 'src'))
+  const literals = []
+  const mountSites = []
+  for (const file of srcFiles) {
+    const body = await readFile(join(root, 'src', ...file.split('/')), 'utf8')
+    if (channel && body.split(channel).length - 1 > 0) literals.push(`${file}:${body.split(channel).length - 1}`)
+    if (/<TelegramHeaderCta\s*\/>/.test(body)) mountSites.push(file)
+  }
+  check('the Telegram channel is declared exactly once in the app',
+    /^https:\/\/t\.me\/[A-Za-z0-9_]+/.test(channel) && literals.join() === 'components/TelegramCta.tsx:1',
+    `${channel || 'no constant'} · literal found in ${literals.join(', ') || 'nowhere'}`)
+  check('so the header button shares the link instead of repeating it',
+    /href=\{TELEGRAM_CTA_URL\}/.test(button) && !button.includes(channel),
+    'it must import the constant — a second copy of the URL would outlive the first edit')
+
+  // Mounted once, and only in the chrome. The standalone /v/ page and the dashboard import no header
+  // at all, which is what keeps that page free of navigation; a mount site added there would put a
+  // link back into a document that is deliberately a dead end for everything but the clip.
+  check('the header mounts the button once, and nowhere else mounts it',
+    (header.match(/<TelegramHeaderCta\s*\/>/g) || []).length === 1 &&
+      mountSites.length === 1 && mountSites[0] === 'components/Header.tsx',
+    `header: ${(header.match(/<TelegramHeaderCta\s*\/>/g) || []).length} · mount sites: ${mountSites.join(', ') || 'none'}`)
+
+  // The attribute contract: `data-cta` is the under-video button, and three invariants key off it
+  // (cards never carry it, the standalone page allows exactly it, the anchor-free count excludes it).
+  // Chrome wearing the same attribute would quietly redefine what those checks mean.
+  check('it is marked as chrome, not as the under-video CTA',
+    /data-header-cta="telegram"/.test(button) && !/data-cta=/.test(button),
+    'reuse of data-cta would make the "cards never carry the CTA" rule false')
+
+  check('it opens a referrer-safe background tab',
+    /target="_blank"/.test(button) && /rel="noopener noreferrer"/.test(button),
+    'an adult site that hands its referrer to the channel it links is a leak in both directions')
+
+  // Shape: the label only from sm up, and the button never allowed to shrink the wordmark away.
+  check('it is a circle on a phone and a labelled pill from sm up',
+    /hidden sm:inline/.test(button) && /shrink-0/.test(button) && /h-10/.test(button),
+    'a labelled pill at 360px pushes the brand out of the header row')
+
+  // Motion: the ring is the button's only animation, and it must stop when the visitor asks.
+  const reduced = css.slice(css.lastIndexOf('@media (prefers-reduced-motion: reduce)'))
+  check('the header ring obeys prefers-reduced-motion',
+    /\.tg-header-cta\s*\{/.test(css) && /@keyframes tg-header-ring/.test(css) &&
+      reduced.includes('.tg-header-cta'),
+    'an animated control that ignores the motion preference is a accessibility failure, not a style')
+}
+
 // Bing (and every other webmaster tool) verifies a hostname from a meta tag, and
 // this site publishes ~30 documents, so the placement has to be structural: one
 // tag in index.html, which applyHead() carries into every page it writes. Listing
@@ -2786,10 +2858,11 @@ console.log('— no advert ships that the owner did not paste')
   //    own reach, and it is short enough that every entry has to justify itself. Only string
   //    literals count, so a URL in a comment cannot widen it.
   const KNOWN_ORIGINS = {
-    't.me': 'Telegram links, the CTA button and the post embed',
+    't.me': 'Telegram links: the button under each clip, the one in the header, and the post embed',
     'www.google.com': 'the age gate sends an under-18 visitor away, to a neutral page',
-    // The Google Tag container. Loaded only after the 18+ answer and never on /admin, by
-    // src/lib/analytics.ts — see the block that asserts those three properties, and
+    // The Google Tag container, pasted in index.html so Google's detector can find it. It measures
+    // nothing until src/lib/analytics.ts grants consent after the 18+ answer, and scripts/prerender.mjs
+    // deletes the whole block from the dashboard — see the block that asserts those properties, and
     // docs/google-search-console.md section 2b for what it collects.
     'www.googletagmanager.com': 'the analytics container, loaded by src/lib/analytics.ts after the visitor confirms they are 18+',
     'api.microlink.io': 'metadata for a pasted link, fetched from the browser',

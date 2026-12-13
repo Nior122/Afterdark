@@ -386,6 +386,37 @@ async function run() {
         cta[1].getAttribute('href') === FUNNEL_DEFAULT &&
         cta[1].getAttribute('target') === '_blank' && /noopener/.test(cta[1].getAttribute('rel') || ''),
       JSON.stringify([...cta].map((a) => a.getAttribute('href'))))
+
+    // ---- the Telegram button in the fixed header (src/components/TelegramHeaderCta.tsx) ----
+    // The ask is "top-right corner, on every page, the link that is under the videos". Three of
+    // those four words are checkable here: it exists, it is in the bar that stays on screen, and it
+    // is the SAME destination as the button below the player. "Every page" is the bundle harness's
+    // job, because only it mounts the router at more than one path.
+    const headerBar = guardDom.window.document.querySelector('header')
+    const headerCtas = [...guardDom.window.document.querySelectorAll('a[data-header-cta="telegram"]')]
+    const headerCta = headerCtas[0]
+    check('header: exactly one Telegram button, in the bar, not in the page body',
+      headerCtas.length === 1 && Boolean(headerCta?.closest('header')),
+      `${headerCtas.length} button(s), inside header: ${Boolean(headerCta?.closest('header'))}`)
+    check('header: it is in the bar that is fixed to the top, which is what makes it "on every page"',
+      /fixed/.test(headerBar?.className || '') && /top-0/.test(headerBar?.className || ''),
+      headerBar?.className?.slice(0, 60))
+    check('header: same destination as the button under the video',
+      Boolean(headerCta) && headerCta.getAttribute('href') === cta[0]?.getAttribute('href'),
+      JSON.stringify({ header: headerCta?.getAttribute('href'), under: cta[0]?.getAttribute('href') }))
+    check('header: opens a referrer-safe background tab',
+      headerCta?.getAttribute('target') === '_blank' &&
+        /noopener/.test(headerCta.getAttribute('rel') || '') &&
+        /noreferrer/.test(headerCta.getAttribute('rel') || ''))
+    const brand = guardDom.window.document.querySelector('header a[href$="/"], header [aria-label] a, header a')
+    check('header: it sits right of the wordmark, in the corner the eye lands in',
+      Boolean(brand && headerCta) &&
+        (brand.compareDocumentPosition(headerCta) & Node.DOCUMENT_POSITION_FOLLOWING) > 0,
+      'the button must come after the logo in the header row')
+    check('header: it names itself to a screen reader instead of relying on the plane glyph',
+      /Telegram/i.test(headerCta?.getAttribute('aria-label') || '') &&
+        headerCta.querySelector('[aria-hidden="true"]') !== null,
+      headerCta?.getAttribute('aria-label'))
     check('gate: the bare video element carries no autoplay', gateVideoEl && !gateVideoEl.hasAttribute('autoplay'))
     const opened = []
     guardDom.window.open = (url) => { opened.push(url); return null }
