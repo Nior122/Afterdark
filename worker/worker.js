@@ -159,7 +159,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-12.7'
+const WORKER_BUILD = '2026-12-12.8'
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -259,7 +259,9 @@ const HASHTAG_AGENT_MAX_TAGS = 10
 const CAPTION_AGENT_MAX_POSTER_BYTES = 1024 * 1024
 const HASHTAG_AGENT_VOCABULARY = [...new Set([
   ...CATEGORIES,
-  'Telegram',
+  // 'Telegram' retired too (the owner, 2026-12-13): where a clip came from is already in the
+  // record as `kind: 'telegram'` and in the site's provenance column, so as a hashtag it was
+  // decoration on every clip. It is in RETIRED_HASHTAGS below, which is what actually refuses it.
   // 'Vertical Video' and 'Short Clip' removed on the owner's instruction (2026-12-13): the
   // catalogue IS vertical shorts, so the two tags described every clip and therefore no clip.
   'Landscape Video',
@@ -3719,8 +3721,9 @@ function parseCaption(caption, fileName) {
     .filter((t) => t.toLowerCase() !== category.toLowerCase()))]
   const tags = structured && ownerTags.length
     // The owner named the tags, so those are the tags: the category is still first (the browse
-    // rows key on it) and 'Telegram' still marks the source, but nothing else is appended.
-    ? uniqueHashtags([category, ...ownerTags, 'Telegram'])
+    // rows key on it), and nothing else is appended — not even a source tag. Provenance lives in
+    // the record's `kind`, where it can be filtered on, not in a hashtag on every video.
+    ? uniqueHashtags([category, ...ownerTags])
     : [...userHashtags]
   if (!tags.some((t) => t.toLowerCase() === category.toLowerCase())) tags.unshift(category)
   const fromFile = file
@@ -3734,8 +3737,9 @@ function parseCaption(caption, fileName) {
     category,
     categoryExplicit,
     // uniqueHashtags rather than a bare Set, so the retired tags are refused here too — this is
-    // the line that used to hand a caption's '#Vertical_Video' straight back to the record.
-    tags: uniqueHashtags([...tags, 'Telegram']),
+    // the line that used to hand a caption's '#Vertical_Video' straight back to the record, and it
+    // used to append the source hashtag to every upload.
+    tags: uniqueHashtags(tags),
     userHashtags,
     hasUserHashtags: hashtags.length > 0,
     // What came off the sheet, so the caller lets the owner outrank the caption agent instead
@@ -3903,7 +3907,9 @@ async function runCaptionAgent(env, record, caption, parsed) {
 
 /** Tags that need no model and are true from Telegram's video metadata alone. */
 function baselineHashtags(record) {
-  const tags = [record.category || DEFAULT_CATEGORY, 'Telegram']
+  // The category only. 'Telegram' used to ride along here, which put #Telegram on every clip the
+  // bot ever published; the record still says kind: 'telegram', and that is the real signal.
+  const tags = [record.category || DEFAULT_CATEGORY]
   const width = Number(record.width) || 0
   const height = Number(record.height) || 0
   const duration = Number(record.durationSec) || 0
@@ -4063,7 +4069,7 @@ function canonicalHashtag(value) {
  * So they are refused at the one choke point every tag list on this Worker passes through, and
  * removed from published description text on the way out (see dropRetiredHashtagsFromText).
  */
-const RETIRED_HASHTAGS = [ 'vertical video', 'short clip' ]
+const RETIRED_HASHTAGS = [ 'vertical video', 'short clip', 'telegram' ]
 
 /** '  #Vertical_Video ' -> 'vertical video': case, a leading # and any separator forgiven. */
 function hashtagKey(value) {
@@ -4975,7 +4981,10 @@ function collectTags(...sources) {
       if (tag.length >= 2 && tag.length <= 28 && !tags.includes(tag)) tags.push(tag)
     }
   }
-  return tags.slice(0, 10)
+  // Scraped keyword lists are somebody else's metadata, and a page can carry 'Telegram' or
+  // 'Vertical Video' in one. This path does not run through uniqueHashtags, so the retired names
+  // are refused here as well — otherwise the rule would have a door left open behind it.
+  return dropRetiredHashtags(tags).slice(0, 10)
 }
 
 /**
@@ -5806,7 +5815,7 @@ async function askIntake(env, chatId, userId, draft) {
     return send(env, chatId,
       `🏷 What tags should "${truncate(draft.title, 70)}" carry?\n\n` +
       'Send them as words or #hashtags, separated by spaces or commas. Your list replaces mine; ' +
-      'the category and Telegram always stay on it.\n\n' +
+      'the category always stays first on it.\n\n' +
       `I would have used: ${draftTagLine(draft)}\n\n/cancel to keep those.`)
   }
   return sendDraftCard(env, chatId, draft)
@@ -6263,7 +6272,7 @@ function applyCaptionReply(draft, text) {
   return draft
 }
 
-/** Tags the owner typed win outright; the category (and Telegram) still ride along. */
+/** Tags the owner typed win outright; the category still rides along first. */
 function applyTagsReply(draft, text) {
   const given = uniqueHashtags(
     String(text || '')
@@ -6275,7 +6284,7 @@ function applyTagsReply(draft, text) {
   draft.needsTags = false
   draft.updatedAt = Date.now()
   if (!given.length) return draft
-  const keep = [draft.category, ...(draft.kind === 'telegram' ? ['Telegram'] : [])].filter(Boolean)
+  const keep = [draft.category].filter(Boolean)
   draft.tags = uniqueHashtags([
     ...keep,
     ...given.filter((tag) => !keep.some((k) => k.toLowerCase() === tag.toLowerCase())),
