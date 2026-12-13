@@ -292,7 +292,7 @@ the card appears:
 
 📝 Rooftop at night
 🏷 POV · ⏱ 1:14 · 5.0 MB
-🎏 #POV #Big_Ass #Telegram
+🎏 #POV #Big_Ass
 id: tg-25843dfea83a
 ```
 
@@ -300,7 +300,7 @@ id: tg-25843dfea83a
 | --- | --- |
 | **✅ Publish** | Writes the record and lists it, then replies with the clip's page link (`/watch/<id>/<slug>/`) so there is nothing to type. The id does not change, so a `/v/<id>/` link written down before the review still resolves |
 | **✏️ Caption** | The same one-message mapping: line 1 title, later lines description, `#hashtags` tags |
-| **🏷 Tags** | Replace the tag list — words or `#hashtags`, spaces or commas. The category and `Telegram` stay on it |
+| **🏷 Tags** | Replace the tag list — words or `#hashtags`, spaces or commas. The category stays first on it |
 | **📂 Category** | Move it to another category |
 | **❌ Discard** | Delete the draft and every trace of it |
 

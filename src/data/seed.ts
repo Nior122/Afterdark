@@ -325,13 +325,17 @@ export const CATEGORIES = [
 
 /**
  * Tags the owner retired on 2026-12-13: "I don't need this #Vertical_Video #Short_Clip on the
- * videos again … everything else stays but those should go." They were generated from the file's
- * own metadata, so every clip on the site carried them — a tag that is true of everything filters
- * nothing. Kept here as well as in the Worker because the feed is cached at the edge and an older
- * Worker can still be serving records written before the rule, and neither of those is a reason
- * to print the tag on a page. `scripts/verify.mjs` fails if the Worker's list and this one drift.
+ * videos again … everything else stays but those should go", and then "also remove the #telegram
+ * too". The first two were generated from the file's own metadata, so every clip carried them — a
+ * tag that is true of everything filters nothing. `Telegram` is retired for the same reason plus a
+ * better one: it was the site printing where its files came from on every page, while the record
+ * already holds `kind: 'telegram'` — a field you can filter on instead of a hashtag.
+ *
+ * Kept here as well as in the Worker because the feed is cached at the edge and an older Worker can
+ * still be serving records written before the rule, and neither is a reason to print the tag on a
+ * page. `scripts/verify.mjs` fails if the Worker's list and this one drift.
  */
-export const RETIRED_TAGS = ['Vertical Video', 'Short Clip'] as const
+export const RETIRED_TAGS = ['Vertical Video', 'Short Clip', 'Telegram'] as const
 
 /** 'Vertical_Video', 'vertical video', '#Short Clip' → the same key. */
 export function tagKey(tag: string): string {
@@ -588,7 +592,7 @@ export const SEED_VIDEOS: Video[] = [
     category: 'Homemade',
     videoUrl: 'https://t.me/leakedvideospage/2269',
     description: 'Homemade · 0:54.',
-    tags: ['Homemade', 'Twerking', 'Aunty', 'Telegram'],
+    tags: ['Homemade', 'Twerking', 'Aunty'],
     protectedEmbed: true,
   },
   {

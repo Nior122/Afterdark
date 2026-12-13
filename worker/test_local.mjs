@@ -842,7 +842,7 @@ async function main() {
     check("the owner's own paste files the clip where they said, on the draft that will publish",
       ownerDraft && ownerDraft.category === 'Masturbation' &&
         ownerDraft.title === 'Cute lady showing of her riding skill' &&
-        JSON.stringify(ownerDraft.tags) === JSON.stringify(['Masturbation', 'Homemade', 'OnlyFans', 'Telegram']),
+        JSON.stringify(ownerDraft.tags) === JSON.stringify(['Masturbation', 'Homemade', 'OnlyFans']),
       JSON.stringify({ c: ownerDraft?.category, t: ownerDraft?.title, tg: ownerDraft?.tags }))
     check('and it does not ask for tags a second time',
       ownerDraft && ownerDraft.needsTags === false && !/What tags should/.test(sentMessages.join('\n')),
@@ -907,7 +907,7 @@ async function main() {
       JSON.stringify(four.clip.description))
     check('line 3 is the category', four.clip.category === 'Big Tits', JSON.stringify(four.clip.category))
     check('line 4 becomes the tags — comma-separated, title-cased, de-duplicated',
-      JSON.stringify(four.clip.tags) === JSON.stringify(['Big Tits', 'Nylon', 'Secretary', 'Lagos', 'Telegram']),
+      JSON.stringify(four.clip.tags) === JSON.stringify(['Big Tits', 'Nylon', 'Secretary', 'Lagos']),
       JSON.stringify(four.clip.tags))
     check('and the reply says which fields were kept from the sheet',
       /Kept your description \+ 3 tags/.test(four.reply), four.reply.replace(/\n/g, ' | ').slice(-120))
@@ -1336,7 +1336,11 @@ async function main() {
   check('feed has 1 video', feed.length === 1)
   check('title from caption', v.title === 'My Clip', JSON.stringify(v))
   check('category from hashtag', v.category === 'POV')
-  check('tags parsed', v.tags?.includes('Big Ass') && v.tags?.includes('Telegram'), JSON.stringify(v.tags))
+  check('tags parsed', v.tags?.includes('Big Ass') && v.category === 'POV', JSON.stringify(v.tags))
+  // 'Telegram' used to be appended to every upload. The owner retired it: `kind` in the record
+  // is the provenance, and a hashtag naming where the file came from was page furniture.
+  check('and no #Telegram on a clip published after the retirement',
+    !v.tags?.includes('Telegram'), JSON.stringify(v.tags))
   check('stream/thumb urls', v.streamUrl?.endsWith('/stream.mp4') && v.thumbUrl?.endsWith('/thumb.jpg'))
   check('no token/file_id in feed', !JSON.stringify(feed).includes(TOKEN) && !('fileId' in v))
 
@@ -1385,10 +1389,12 @@ async function main() {
       !(await env.VIDEOS.get('v:tg-legacy')) && !JSON.parse(env.VIDEOS.map.get('idx')).includes('tg-legacy'))
   }
 
-  console.log('— retired tags: no #Vertical_Video and no #Short_Clip anywhere')
+  console.log('— retired tags: no #Vertical_Video, no #Short_Clip and no #Telegram anywhere')
   {
     // The owner's words: "I don't need this #Vertical_Video #Short_Clip on the videos again, it
     // keeps adding them to the description. Everything else stays but those two should go."
+    // one message later: "Also remove the #telegram too." Three names now, each refused in
+    // uniqueHashtags and each pruned from the records published while they were still on.
     // They came from baselineHashtags (true of every clip: this catalogue IS vertical shorts)
     // and were then printed into the description as the hashtag line. Three things had to change:
     // stop generating them, refuse them at the one tag choke point, and prune what is already
@@ -1406,12 +1412,12 @@ async function main() {
     await tenv.VIDEOS.put('v:tg-retired', JSON.stringify(legacy))
     await tenv.VIDEOS.put('idx', JSON.stringify(['tg-retired']))
     const oldFeed = (await feedOf(tenv)).find((v) => v.id === 'tg-retired')
-    check('a clip published before the decision stops carrying the two tags, without a republish',
-      oldFeed && !/vertical video|short clip/i.test(JSON.stringify(oldFeed.tags)) &&
-        oldFeed.tags.includes('POV') && oldFeed.tags.includes('Telegram'),
+    check('a clip published before the decisions stops carrying the retired tags, without a republish',
+      oldFeed && !/vertical video|short clip|telegram/i.test(JSON.stringify(oldFeed.tags)) &&
+        oldFeed.tags.includes('POV') && oldFeed.tags.includes('HD'),
       JSON.stringify(oldFeed?.tags))
-    check('and the same clip\'s description loses #Vertical_Video #Short_Clip but keeps the rest',
-      oldFeed && !/#\s*(Vertical_Video|Vertical Video|Short_Clip|Short Clip)/i.test(oldFeed.description) &&
+    check('and the same clip\'s description loses the retired hashtags but keeps the rest',
+      oldFeed && !/#\s*(Vertical_Video|Vertical Video|Short_Clip|Short Clip|Telegram)/i.test(oldFeed.description) &&
         /#POV/.test(oldFeed.description) && /#HD/.test(oldFeed.description) &&
         oldFeed.description.startsWith('🎬 New POV clip'),
       JSON.stringify(oldFeed?.description))
@@ -1431,8 +1437,8 @@ async function main() {
       JSON.stringify(tall?.tags))
     check('and its description carries no #Vertical_Video line',
       tall && !/Vertical_Video|Short_Clip/i.test(tall.description), JSON.stringify(tall?.description))
-    check('everything else stayed: the category and the source are still on it',
-      tall && tall.tags.includes('POV') && tall.tags.includes('Telegram') && tall.tags.includes('Big Ass'),
+    check('everything else stayed: the category and the other tags are still on it',
+      tall && tall.tags.includes('POV') && tall.tags.includes('Big Ass') && !tall.tags.includes('Telegram'),
       JSON.stringify(tall?.tags))
 
     await webhook(tenv, msg(111, {
@@ -1459,8 +1465,8 @@ async function main() {
     }))
     const habit = (await feedOf(tenv)).find((v) => v.title === 'Old habit')
     check('a caption typed with the retired hashtags still does not bring them back',
-      habit && !/vertical video|short clip/i.test(JSON.stringify(habit.tags)) &&
-        habit.tags.includes('POV') && habit.tags.includes('Telegram'),
+      habit && !/vertical video|short clip|telegram/i.test(JSON.stringify(habit.tags)) &&
+        habit.tags.includes('POV'),
       JSON.stringify(habit?.tags))
 
   }
@@ -3517,8 +3523,9 @@ async function main() {
     check('typed tags replace the suggestions',
       tagged.tags?.includes('Verified') && tagged.tags?.includes('Couple') && !tagged.tags?.includes('Big Ass'),
       JSON.stringify(tagged.tags))
-    check('the category and Telegram ride along',
-      tagged.tags?.includes(tagged.category) && tagged.tags?.includes('Telegram'), JSON.stringify(tagged.tags))
+    check('the category rides along first, and the retired source tag does not',
+      tagged.tags?.[0] === tagged.category && !tagged.tags?.includes('Telegram'),
+      JSON.stringify(tagged.tags))
     check('and the tag provenance becomes manual', tagged.hashtagAgent?.source === 'manual', JSON.stringify(tagged.hashtagAgent))
 
     // 7) The tap. Same id as the draft, so any link written down before review still resolves.

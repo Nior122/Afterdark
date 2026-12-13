@@ -958,9 +958,11 @@ async function run() {
     tdom.window.close()
   }
 
-  // — the retired tags. The owner asked for #Vertical_Video and #Short_Clip off their videos;
-  //   the Worker prunes them, and this is the site's own copy of the rule, checked against a feed
-  //   that still carries them (an edge-cached response, or a Worker not yet re-pasted).
+  // — the retired tags. The owner asked for #Vertical_Video and #Short_Clip off their videos, then
+  //   for #Telegram too. The Worker prunes all three; this is the site's own copy of the rule,
+  //   checked against a feed that still carries them (an edge-cached response, or a Worker that has
+  //   not been re-pasted yet). #Telegram is asserted on the chips and the caption rather than on the
+  //   whole page, because the site's own chrome genuinely talks about Telegram.
   {
     feedVideos = [{
       id: 'tg-retired-1', title: 'Retired Tag Clip', category: 'POV',
@@ -973,15 +975,24 @@ async function run() {
     const rdom = mountApp('/watch/tg-retired-1/', 'public')
     await wait(700)
     const rtext = (rdom.window.document.body.textContent || '').replace(/\s+/g, ' ')
-    check('the watch page prints neither retired tag, whatever the feed said',
-      !/Vertical_Video|Vertical Video|Short_Clip|Short Clip/i.test(rtext),
-      rtext.slice(0, 240))
-    check('and the clip itself is still there, caption and other tags intact',
-      /Retired Tag Clip/.test(rtext) && /Filmed at home, one take/.test(rtext) && /POV/.test(rtext),
-      rtext.slice(0, 160))
-    const chips = Array.from(rdom.window.document.querySelectorAll('[aria-label="Tags"] a')).map((a) => a.textContent)
+    const chipEls = Array.from(rdom.window.document.querySelectorAll('[aria-label="Tags"] a'))
+    const chips = chipEls.map((a) => (a.textContent || '').trim())
+    const caption = (rdom.window.document.querySelector('[class*="whitespace-pre-line"]')?.textContent || '')
+    check('the watch page prints no retired tag, whatever the feed said',
+      !/Vertical_Video|Vertical Video|Short_Clip|Short Clip/i.test(rtext) &&
+        !chips.some((tag) => /telegram/i.test(tag)) &&
+        !/#\s*Telegram/i.test(caption),
+      JSON.stringify({ chips, caption: caption.slice(0, 60) }))
+    check('and the clip itself is still there, caption and remaining tags intact',
+      /Retired Tag Clip/.test(rtext) && /Filmed at home, one take/.test(caption) &&
+        chips.includes('POV'),
+      JSON.stringify({ chips, caption: caption.slice(0, 60) }))
     check('the tag chips are the surviving ones, in order',
-      JSON.stringify(chips) === JSON.stringify(['POV', 'Telegram']), JSON.stringify(chips))
+      JSON.stringify(chips) === JSON.stringify(['POV']), JSON.stringify(chips))
+    check('the retired words are gone from the caption but the caption is not gone',
+      caption.startsWith('Filmed at home, one take.') && /#POV/.test(caption) &&
+        !/#(Telegram|Vertical_Video|Short_Clip)/i.test(caption),
+      JSON.stringify(caption))
   }
 
   console.log(failures ? `\n${failures} check(s) failed` : '\nall DOM checks passed')

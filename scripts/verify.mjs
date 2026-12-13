@@ -962,9 +962,9 @@ console.log('— category pages (the indexable ones)')
   // The sheet is read by what each line SAYS. Position-based parsing is what threw away a real
   // paste: a caption typed as title / category / tags put the tags on the category's slot, the
   // whole sheet was rejected, and the clip went to whichever row was emptiest.
-  // Retired tags. The owner asked for #Vertical_Video and #Short_Clip off the videos; a rule that
-  // exists on one side only means the site keeps printing them from a cached feed, or the Worker
-  // keeps writing them into new records.
+  // Retired tags: #Vertical_Video, #Short_Clip and, one message later, #Telegram. A rule that exists
+  // on one side only means the site keeps printing them from a cached feed, or the Worker keeps
+  // writing them into new records.
   const retiredFrom = (source, marker) => {
     const at = source.indexOf(marker)
     if (at < 0) return []
@@ -982,10 +982,10 @@ console.log('— category pages (the indexable ones)')
   const siteSource = await readFile(join(root, 'src', 'data', 'seed.ts'), 'utf8')
   const workerRetired = retiredFrom(workerSource, 'const RETIRED_HASHTAGS')
   const siteRetired = retiredFrom(siteSource, 'export const RETIRED_TAGS')
-  check('the retired-tag rule is the same list on both sides, and it is the two the owner named',
-    workerRetired.length === 2 && siteRetired.length === 2 &&
-      JSON.stringify(workerRetired) === JSON.stringify(siteRetired) &&
-      workerRetired.includes('vertical video') && workerRetired.includes('short clip'),
+  const NAMED_RETIRED = [ 'short clip', 'telegram', 'vertical video' ] // sorted, as retiredFrom returns it
+  check('the retired-tag rule is the same list on both sides, and it is the three the owner named',
+    JSON.stringify(workerRetired) === JSON.stringify(NAMED_RETIRED) &&
+      JSON.stringify(siteRetired) === JSON.stringify(NAMED_RETIRED),
     `worker: ${workerRetired.join(', ') || 'none'} · site: ${siteRetired.join(', ') || 'none'}`)
   // Not "does the file mention them" — the comments do. The three places they could still be
   // produced are the agent's allowed vocabulary (a JSON enum the model must pick from), the
@@ -1002,16 +1002,28 @@ console.log('— category pages (the indexable ones)')
   const vocabulary = codeOnly(between(workerSource, 'const HASHTAG_AGENT_VOCABULARY', '])]'))
   const promptExample = codeOnly(between(workerSource, 'Return only JSON shaped like', '\n    },'))
   const baseline = codeOnly(between(workerSource, 'function baselineHashtags', '\n}\n\n/** Neutral caption'))
-  const retiredNamed = (chunk) => /'(Vertical Video|Short Clip)'/.test(chunk)
+  const retiredNamed = (chunk) => /'(Vertical Video|Short Clip|Telegram)'/.test(chunk)
   check('the caption agent cannot be asked for a retired tag: the enum excludes them',
     vocabulary.includes('...CATEGORIES') && !retiredNamed(vocabulary), vocabulary.slice(0, 70))
   check('the prompt teaches no retired tag: the example is clean',
     promptExample.includes('hashtags') && !retiredNamed(promptExample), promptExample.slice(0, 80))
+  // The source tag was the third name, and the only one with a job: it must not come back as the way
+  // to tell where a clip came from. `kind` is that way — a field you can filter on, not a hashtag.
+  check('provenance survives the source tag: kind says it, not a hashtag on every clip',
+    /kind: 'telegram'/.test(workerSource) && !baseline.includes("'Telegram'") &&
+      !vocabulary.includes("'Telegram'"),
+    `${baseline.includes("'Telegram'") ? 'baseline appends it' : 'baseline clean'} · ` +
+      `${vocabulary.includes("'Telegram'") ? 'enum offers it' : 'enum clean'}`)
   check('and the deterministic baseline stops generating them while keeping the exception tags',
     baseline.includes('tags.push') && !retiredNamed(baseline) &&
       baseline.includes("'Landscape Video'") && baseline.includes("'Long Clip'") &&
       baseline.includes("'Full HD'"),
     `${retiredNamed(baseline) ? 'still generates one' : 'clean'} · ${baseline.slice(0, 40)}`)
+  // uniqueHashtags is the choke point for every list built here, but the scraper's own tag picker
+  // does not use it, and a page's keyword list is somebody else's metadata.
+  check('the scraper refuses the retired names too, so no path is left open',
+    /return dropRetiredHashtags\(tags\)\.slice/.test(workerSource),
+    'collectTags returns its own list, bypassing uniqueHashtags')
   check('the site filters the feed itself, instead of trusting the response it got',
     /filterRetiredTags\(v\.tags/.test(await readFile(join(root, 'src', 'lib', 'telegramFeed.ts'), 'utf8')),
     'the feed is edge-cached and the Worker is whatever was pasted last')
