@@ -60,6 +60,16 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const FUNNEL_DEFAULT = (/export const DEFAULT_FUNNEL_URL = '([^']+)'/.exec(
   readFileSync(path.join(root, 'src', 'lib', 'settings.tsx'), 'utf8'),
 ) || [])[1]
+
+// Same rule for the brand name: the logo's alt text is the site's own name, taken from the file that
+// defines it rather than typed here, so the harness cannot pass on a stale string.
+const BRAND = (/export const SITE_NAME = '([^']+)'/.exec(
+  readFileSync(path.join(root, 'src', 'lib', 'site.ts'), 'utf8'),
+) || [])[1]
+if (!BRAND) {
+  console.error('✗ verify-dom: SITE_NAME was not found in src/lib/site.ts')
+  process.exit(1)
+}
 if (!FUNNEL_DEFAULT) {
   console.error('✗ verify-dom: DEFAULT_FUNNEL_URL was not found in src/lib/settings.tsx')
   process.exit(1)
@@ -239,12 +249,57 @@ async function run() {
   await wait(700)
   text = dom.window.document.body.textContent
   check('first visit: age gate renders (no blank page)', /18\+ only/i.test(text), text.slice(0, 120))
+  {
+    // The gate is the first thing every visitor sees, so the brand on it has to be the real artwork.
+    const dialog = dom.window.document.querySelector('[role="dialog"]')
+    const gateArt = dialog && dialog.querySelector('img[alt]')
+    // Note the gate sits *inside* the router (Root renders <BrowserRouter><CatalogueRoot>, and
+    // CatalogueRoot returns <AgeGate><App/></AgeGate>), so this artwork is a link home. The invariant
+    // that actually matters — the component surviving a render with no router around it, which once
+    // blanked the page — is asserted against the source by scripts/verify.mjs, because nothing in this
+    // harness mounts the gate that way any more.
+    check('the age gate shows the brand artwork, named for the site',
+      Boolean(gateArt) && gateArt.getAttribute('alt') === BRAND &&
+        /\/logo\.png$/.test(gateArt.getAttribute('src') || ''),
+      JSON.stringify({ src: gateArt?.getAttribute('src'), alt: gateArt?.getAttribute('alt') }))
+    check('and it is on the dark plate, so white lettering is not painted onto a white card',
+      /bg-black/.test(gateArt?.parentElement?.className || ''), gateArt?.parentElement?.className)
+  }
 
   dom = mountApp('/', 'public')
   await wait(700)
   text = dom.window.document.body.textContent
   check('public mode: catalogue renders', /Latest videos|Popular categories/i.test(text), text.slice(0, 200))
   check('public mode: has internal links', dom.window.document.querySelectorAll('a').length > 0)
+  {
+    // The header logo is the brand at its smallest and most repeated: one banner for the wide bar,
+    // one square mark for the narrow one, and never a third thing. `compact` decides which file loads,
+    // so a regression here is either two banners side by side or a phone showing a 900px-wide image
+    // at 36px tall — both of which look like a bug to the visitor and neither of which any other
+    // check in this file would notice.
+    const header = dom.window.document.querySelector('header')
+    const art = [...(header?.querySelectorAll('img[alt]') || [])]
+    const wide = art.find((img) => /\/logo\.png$/.test(img.getAttribute('src') || ''))
+    const mark = art.find((img) => /\/logo-mark\.png$/.test(img.getAttribute('src') || ''))
+    check('header: the brand artwork is there, both responsive variants, nothing else',
+      art.length === 2 && Boolean(wide) && Boolean(mark),
+      `${art.length} image(s): ${art.map((i) => i.getAttribute('src')).join(' ')}`)
+    check('header: each is named for the site and drawn on a plate',
+      art.every((img) => img.getAttribute('alt') === BRAND && /bg-black/.test(img.parentElement?.className || '')),
+      art.map((img) => img.parentElement?.className).join(' | ').slice(0, 90))
+    check('header: the banner is the one for wide bars and the mark for narrow ones',
+      /lg:block/.test(wide?.closest('.hidden, [class*="lg\\:block"]')?.className || '') &&
+        /lg:hidden/.test(mark?.closest('[class*="lg\\:hidden"]')?.className || ''),
+      `${wide?.closest('div')?.className} || ${mark?.closest('div')?.className}`)
+    check('header: the sizes are declared, so the row does not jump when the art arrives',
+      Number(wide?.getAttribute('width')) === 900 && Number(wide?.getAttribute('height')) === 280 &&
+        Number(mark?.getAttribute('width')) === 320 && Number(mark?.getAttribute('height')) === 320,
+      JSON.stringify(art.map((i) => [i.getAttribute('width'), i.getAttribute('height')])))
+    check('header: the artwork is a link home, and only one of them is a link per breakpoint',
+      art.filter((img) => img.closest('a')).length === 2 &&
+        art.every((img) => (img.closest('a')?.getAttribute('aria-label') || '').startsWith(BRAND)),
+      art.map((img) => img.closest('a')?.getAttribute('aria-label')).join(' | '))
+  }
 
     // The owner asked for two categories on the site. A category the bot can file a clip under
     // but the site cannot browse is worse than neither: the clip exists and nobody can find it.

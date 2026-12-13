@@ -35,7 +35,17 @@
       gtag('consent', 'default', { analytics_storage: 'denied', ad_storage: 'denied' })
     </script>
     <!-- google-tag:end -->
-    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <!--
+      The site icon and the home-screen icon, cut from the brand artwork by
+      scripts/make-logo-assets.mjs. They are PNGs on a black tile rather than the old SVG mark for
+      two reasons: the artwork is a raster, and a tab icon is drawn on a background we do not control
+      — half of them light — so the dark field the white letters need has to be baked in. The old
+      ./favicon.svg file is still published, so a bookmark or a tool that asks for it gets a 200, but
+      nothing links it: when both an SVG and a PNG icon are declared, browsers pick the SVG, and the
+      tab would keep showing the mark this replaced.
+    -->
+    <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#e11d48" />
     <meta name="rating" content="adult" />

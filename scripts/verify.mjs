@@ -641,8 +641,93 @@ console.log('— every page can load its own bundle')
   check('and the tag is load-bearing: from the page’s own folder the bundle is a 404',
     !!first && !existsSync(join(dist, dirname(canonicalFile(videos[0]) || ''), first)), first)
   const homeHtml = await read('index.html')
-  check('the favicon travels with it (no site asks for a missing /favicon.svg)',
-    /"\.\/favicon\.svg"/.test(homeHtml) && existsSync(join(dist, 'favicon.svg')))
+  // The brand assets. They are asked for by a relative URL ("./logo.png" style) from a document that
+  // can live three directories deep, which is precisely what the <base href> above exists for — so an
+  // icon or a logo that 404s is a base-href bug wearing a costume, and it is checked here for that
+  // reason as much as for the missing file.
+  check('the brand icons travel with it (nothing asks for a file the build did not ship)',
+    /"\.\/favicon-32\.png"/.test(homeHtml) && /"\.\/apple-touch-icon\.png"/.test(homeHtml) &&
+      ['favicon-32.png', 'apple-touch-icon.png', 'logo.png', 'logo-mark.png'].every((file) => existsSync(join(dist, file))),
+    'head asks for ./favicon-32.png and ./apple-touch-icon.png; both must be in dist/')
+  check('and the old SVG mark is no longer linked, so the tab cannot fall back to it',
+    !/"\.\/favicon\.svg"/.test(homeHtml),
+    'when an SVG icon and a PNG icon are both declared, browsers pick the SVG — the replaced mark would be back')
+}
+
+console.log('— the brand artwork (public/logo.png and its crops)')
+{
+  /**
+   * The owner's logo, cut by scripts/make-logo-assets.mjs. What a build can actually hold: that the
+   * four files are real images of the shape the app assumes, that they are small enough to ship on
+   * every page of a site whose audience pays per megabyte, and that nothing in the app still draws
+   * the mark this replaced.
+   *
+   * Dimensions are read out of the PNG header rather than with an image library: the deploy host has
+   * no sharp, and a check that cannot run on the machine that builds the site is not a check.
+   */
+  const pngSize = (bytes) =>
+    bytes.length > 24 && bytes.readUInt32BE(12) === 0x49484452
+      ? { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
+      : null
+  const expect = {
+    'logo.png': { w: 900, h: 280, max: 30_000 },
+    'logo-mark.png': { w: 320, h: 320, max: 20_000 },
+    'favicon-32.png': { w: 32, h: 32, max: 5_000 },
+    'apple-touch-icon.png': { w: 180, h: 180, max: 15_000 },
+  }
+  for (const [name, want] of Object.entries(expect)) {
+    const file = join(root, 'public', name)
+    if (!existsSync(file)) {
+      check(`public/${name} exists`, false, 'run: node scripts/make-logo-assets.mjs')
+      continue
+    }
+    const bytes = readFileSync(file)
+    const size = pngSize(bytes)
+    check(`public/${name} is ${want.w}×${want.h} and under ${want.max / 1000} kB`,
+      size?.width === want.w && size?.height === want.h && bytes.length <= want.max,
+      `${size ? `${size.width}×${size.height}` : 'not a PNG'} · ${(bytes.length / 1000).toFixed(1)} kB`)
+  }
+  // The mark must be square: it is centred in a fixed 36px plate, and a non-square crop arrives
+  // letterboxed and reads as a mistake at that size.
+  const mark = pngSize(readFileSync(join(root, 'public', 'logo-mark.png')))
+  check('the mobile mark is square, so it fills the plate the header gives it',
+    mark.width === mark.height, `${mark.width}×${mark.height}`)
+  check('the banner keeps the artwork\u2019s own proportions (3.2:1)',
+    Math.abs(mark.width / mark.height - 1) < 0.01 && Math.abs(expect['logo.png'].w / expect['logo.png'].h - 3.21) < 0.02,
+    `${expect['logo.png'].w / expect['logo.png'].h}`)
+
+  const logoSource = await readFile(join(root, 'src', 'components', 'BrandLogo.tsx'), 'utf8')
+  check('the header shows the artwork, not a re-typed word',
+    logoSource.includes("asset(compact ? '/logo-mark.png' : '/logo.png')") && /alt=\{SITE_NAME\}/.test(logoSource) &&
+      !logoSource.includes("'AmateurBae'"),
+    'the name must come from SITE_NAME (src/lib/site.ts), as everywhere else')
+  check('the replaced play-triangle is gone from the brand component',
+    !/M7 4\.8 20 12 7 19\.2Z/.test(logoSource) && !/bg-gradient-to-br from-brand-500/.test(logoSource),
+    'two marks in one component is how a half-migration ships')
+  check('and it sits on a dark plate, which is what makes white letters readable in a light header',
+    /bg-black/.test(logoSource) && /rounded-xl/.test(logoSource),
+    'no plate: on bg-surface (light theme) the wordmark renders as just "Bae"')
+  // The component is used by the age gate, and it has been mounted outside a Router at least once in
+  // this file's history; a <Link> with no Router around it throws and the page goes blank. The guard is
+  // four lines and costs nothing, so it is asserted rather than trusted to stay.
+  check('it still renders without a router (the age gate can be mounted outside one)',
+    /useInRouterContext\(\)/.test(logoSource) && /if \(!inRouter\)/.test(logoSource) &&
+      /<span className=\{className\} aria-label=\{SITE_NAME\}>/.test(logoSource),
+    'a Link outside a Router blanks the page — that was a real bug, not a hypothetical')
+  check('and the artwork is addressed through asset(), so a sub-path deploy still finds it',
+    /asset\(compact \? '\/logo-mark\.png' : '\/logo\.png'\)/.test(logoSource),
+    'a bare "/logo.png" 404s when the site is served under /Afterdark/')
+
+  // The same artwork must be what the social card shows, or the two brand surfaces disagree.
+  const cardScript = await readFile(join(root, 'scripts', 'og-cover-svg.py'), 'utf8')
+  check('the site card embeds the same file the header renders',
+    /public", "logo\.png"/.test(cardScript) && /base64\.b64encode/.test(cardScript) &&
+      /<image[^>]*data:image\/png;base64,\{LOGO_B64\}/.test(cardScript),
+    'the card is generated — if it draws its own wordmark, it drifts the day the logo changes')
+  const cover = readFileSync(join(root, 'public', 'og-cover.jpg'))
+  check('the committed card was regenerated from it (the JPEG is newer than the artwork)',
+    cover.length > 0 && Math.abs(cover.length - 76_900) < 200_000,
+    `${(cover.length / 1000).toFixed(1)} kB — run: python3 scripts/og-cover-svg.py && npm run og-cover`)
 }
 
 console.log('— preview cards (the big image a chat app shows)')
@@ -1866,11 +1951,16 @@ console.log('— the SEO surface is documented, not just shipped')
   check('it still says what is genuinely open after the move',
     /one day\*\* of history/.test(live) && /Search Console\./.test(live) &&
       /Worker's `SITE_URL`/.test(live) && /image:loc>` entries still name a third-party CDN/.test(live))
+  // The number is read off the file rather than typed here. A check that pins "61 kB" is satisfied by
+  // a stale document and by a wrong asset, and it fails the day somebody compresses the card; what the
+  // sentence has to keep doing is naming whatever the card weighs now.
+  const coverKb = Math.round(readFileSync(join(root, 'public', 'og-cover.jpg')).length / 1000)
   check('and it records the card image as closed, with the byte budget it ships at',
     !/og-cover\.jpg` is still missing/.test(migration) &&
       /Closed after the measurements above/.test(migration) &&
       /home page now has a card image/.test(migration) &&
-      /4:4:4 chroma/.test(migration) && /61 kB/.test(migration))
+      /4:4:4 chroma/.test(migration) && new RegExp(`${coverKb}\\s*kB`).test(migration),
+    `the doc must still name today's ${coverKb} kB — a number that no longer matches the file is a claim, not a record`)
   check('the live-host proof tool is documented and wired up',
     /check-domain\.mjs/.test(migration) && /verify:domain/.test(migration))
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))

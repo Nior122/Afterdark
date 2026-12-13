@@ -356,7 +356,7 @@ Asked on 2026-12-13, answered the same day. The work in §4 follows these.
 | watch-page browser title suffix | `· AfterDark` | `· ${SITE_NAME}` (`src/lib/hooks.ts`) |
 | Worker `/health`, bot greeting, caption signature | `AfterDark` | `${SITE_BRAND}` |
 | stored descriptions | `… Added to AfterDark.` | rewritten at read time by `rebrandText()` in the Worker (feed + dashboard) and `brandText()` in the browser; KV records untouched |
-| README, `docs/telegram-bot-setup.md`, `docs/ai-caption-agent.md`, `docs/domain-migration.md`, OG cover | old brand | `AmateurBae`; `public/og-cover.jpg` regenerated (wordmark at 96 px so it clears the tile wall) |
+| README, `docs/telegram-bot-setup.md`, `docs/ai-caption-agent.md`, `docs/domain-migration.md`, OG cover | old brand | `AmateurBae`; `public/og-cover.jpg` regenerated (wordmark at 96 px so it clears the tile wall). Superseded later: the card now embeds the owner's artwork (`scripts/brand/amateurbae-logo.png`), so the drawn wordmark and the brand tile are gone |
 
 **Batch 2 — the content block.** `src/content/home.json`: an `<h1>` of 43 characters
 (`AmateurBae — Premium Amateur Videos & Clips`), a 144-character meta description, a 52-word lead and

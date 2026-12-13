@@ -570,7 +570,7 @@ Two things the table could not fix on its own, both shipped since:
 
 * **The home page now has a card image.** It arrived with `"image": null` for one reason:
   `public/og-cover.jpg` did not exist, and the build only advertises an image it can find. It
-  is 1200×630, 61 kB, encoded with full 4:4:4 chroma (at the usual 4:2:0 a seam cuts through
+  is 1200×630, 77 kB today, encoded with full 4:4:4 chroma (at the usual 4:2:0 a seam cuts through
   the wordmark's letters), and it lives in the repository rather than being generated during
   the build, so a host without the dev toolchain still ships it. Regenerate with
   `python3 scripts/og-cover-svg.py && npm run og-cover`. The head also carries

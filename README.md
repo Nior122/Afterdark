@@ -72,6 +72,16 @@ everything but its own clip) and from the dashboard — the checks that hold tho
 `the header mounts the button once, and nowhere else mounts it` in `verify.mjs`, the `header:` block in
 `verify-dom.cjs`, and four scenarios in `verify-bundle.mjs`.
 
+**Brand artwork:** the header, the age gate and the site card all show the owner's logo
+(`scripts/brand/amateurbae-logo.png`), cut into four committed files by `npm run logo-assets`. It is a
+raster of white and magenta on transparency, so `src/components/BrandLogo.tsx` puts it on a black
+plate: the site follows the visitor's OS theme, and on a light header the word "Amateur" and the
+".com" would otherwise be white-on-white. Phones get `logo-mark.png` — the figure alone, cropped before
+the lettering — because a 3.2:1 banner does not fit beside the menu button at 360px. The card is not
+family-safe any more: it carries the same artwork, and that is the owner's call, recorded in
+`scripts/og-cover-svg.py`. What it still does not show is a clip — no frame, no face, nothing scraped
+from a video.
+
 **WhatsApp CTA + play gate:** directly under the Telegram button sits its twin, a WhatsApp-green
 *Text WhatsApp* button, and every playable video gets a transparent play-button overlay: nothing
 autoplays — the first press opens the owner's funnel link, the second press dissolves the overlay
@@ -512,7 +522,13 @@ stored unattributed in your own browser.
 public/
   avatars/       channel avatars (SVG)
   thumbnails/    seeded video thumbnails
-  favicon.svg
+  logo.png       the owner's brand banner, on transparency (header, age gate, site card)
+  logo-mark.png  the figure alone, square — the header at phone width
+  favicon-32.png apple-touch-icon.png  the figure on a black tile, for tabs and home screens
+  favicon.svg    the previous mark; still published so an old bookmark resolves, but nothing links it
+  og-cover.jpg   the card a chat app shows for the home page (embeds logo.png)
+scripts/brand/
+  amateurbae-logo.png  the master artwork the four files above are cut from (npm run logo-assets)
 src/
   components/    Header, Sidebar, CategoryBar, VideoCard/Grid/Row, CreateModal, AgeGate, ThemeToggle, KebabMenu…
   data/seed.ts   POV Central (attribution metadata only), the 13-video catalogue, adult categories (ad arrays are empty)
@@ -640,6 +656,7 @@ is dark and `<div id="root">` is empty. Check, in this order:
 | `npm run verify:dom` | jsdom check of the mode gate, the video page and the dashboard sign-in |
 | `npm run verify:bundle` | runs the **built** bundle in jsdom: first visit, returning visitor, direct mode, unreachable/silent Worker, video page standalone in direct + its view POST + its mode-following hop when the site goes public, watch page never printing the Worker's own stream URL, dashboard (sign-in, a stalled Worker surfacing the timeout message instead of "Checking…", the signed-in videos table with views, and surviving an old Worker's settings shape), ad injection incl. per-slot switches and preview outlines. Build first with `VITE_TELEGRAM_FEED_URL=https://worker.test` — the scenarios impersonate that Worker |
 | `npm run verify:domain` | Ask a **live host** the same questions (one hostname across canonicals, `<loc>`, `robots.txt`, the dashboard, the home page's card image byte-for-byte, the `301` off `--old`, the Worker's own `SITE_URL`/build stamp via `--worker`, and that the IndexNow key file answers `200` at the root with exactly the key — pass `--indexnow-key <key>` for a rotated one you have not committed). Needs the internet, so it is never in CI: `node scripts/check-domain.mjs https://yourdomain.com --old https://old.host --worker https://bot.workers.dev` |
+| `npm run logo-assets` | Cut `scripts/brand/amateurbae-logo.png` into `public/logo.png`, `logo-mark.png`, `favicon-32.png` and `apple-touch-icon.png` (dev-only `sharp`). Refuses to write any of them over its byte budget, and `npm run verify` asserts the sizes, the shape and that the head still asks for them |
 | `npm run og-cover` | Rasterise `scripts/og-cover.svg` into `public/og-cover.jpg` — the image a chat app shows for the home page. Fails rather than shipping a card that is not 1200×630 or is over the byte budget |
 | `npm run og-cover:svg` | Regenerate that SVG from the site's own Inter font (`pip install fonttools brotli`); the type is stored as outlines so no build host needs fonts |
 | `npm run verify:middleware` | drives `functions/_middleware.ts`: which URLs 302, which never do, new-video fallback, the dashboard served with a redirect-free `200` (even offline), and that a hung Worker is cut off instead of hanging the navigation |
