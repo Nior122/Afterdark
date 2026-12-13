@@ -46,8 +46,10 @@ subdomain and protocol forever, and needs nothing from the site.
    into `public/` — everything in `public/` ships to the site root, so it
    resolves at `https://yourdomain.com/google1234abc.html`. Commit; the deploy
    handles the rest.
-3. **Google Analytics / Tag Manager** — only if you use one (this site ships
-   without them by design).
+3. ~~Google Tag Manager~~ — **not available on this site.** The container loads
+   only after the 18+ answer (see §2b), so Google's checker, which loads the page
+   without clicking anything, never sees it. Use option 1 or 2; DNS is better than
+   both and takes two minutes.
 
 **Bing Webmaster Tools** verifies the same way, and its token is already in this
 repo — deliberately **not** as a build variable, because a token that lives in a
@@ -85,6 +87,57 @@ Bing does not have to wait for your sitemap at all: it reads the shared **IndexN
 which this site's bot already posts to on every publish, rename and delete. Nothing to do in
 the dashboard — but the whole mechanism depends on one file the build publishes at the host
 root, so read [bing-indexnow.md](bing-indexnow.md) before rotating a key or moving a domain.
+
+## 2b · The Google Tag (Tag Manager container) — loaded after the 18+ answer
+
+`index.html` contains **no** third-party script. The container is inserted at runtime by
+`src/lib/analytics.ts`, from the age gate's own effect in `src/components/AgeGate.tsx`:
+
+```ts
+export const GTM_CONTAINER_ID = 'GTM-W6T6FPK6'
+export const TRACK_BEFORE_AGE_GATE = false   // flip only if you accept tracking on the gate page
+```
+
+Three rules, all of them checked:
+
+- **Nobody is tracked while they are still reading the adult-visibility question.** A tag in the head
+  fires on top of the gate, so Google would receive a pageview from somebody about to click "I am under
+  18 — leave". The gate's answer is a browser flag, so the load hangs off that flag instead.
+- **`/admin/` never loads it.** The dashboard is built from the same shell and the owner is an accepted
+  visitor, so an age rule alone would still count every editing session as a pageview. `isDashboard()`
+  resolves the path the way `src/Root.tsx` resolves its route kind.
+- **One container per document, enforced in code.** The loader is single-flight and refuses to insert a
+  second one when the document already holds a `gtm.js` — so a stray paste in the template, or a second
+  caller, stays one load. `scripts/verify.mjs` additionally asserts no built page ships an off-site
+  script at all, which keeps the site's standing anti-ad-tag rule intact: the container is app code, and
+  a pasted popunder still fails the build.
+
+### Why Google says "Your Google tag wasn't detected"
+
+Expect this message, twice, for different reasons:
+
+1. **Until the branch is deployed**, the live HTML genuinely has no tag. Merge, let Pages build, and the
+   tag still only appears in a browser that has answered the gate.
+2. **After that too**, because the detector loads the page and does not click "I am 18 or older". With
+   the gate in place there is no version of this site where that tick turns green. It is cosmetic: the
+   container works for every real visitor who enters the site, which is precisely the population you
+   want measuring.
+
+**Verify the property with DNS instead** — §2, option 1: add the `TXT` record Google shows you at your
+registrar (or Cloudflare DNS if you moved nameservers there). It covers every subdomain and protocol,
+survives any future change to the site, and needs nothing from the page.
+
+### What this costs in data
+
+A visit is counted only when all of these hold: the visitor clicked into the site, no blocker stopped
+`googletagmanager.com`, and the browser allowed the request. So expect fewer pageviews than the Worker
+sees (`/api/videos` reads) — that gap is the honest size of the loss, and you can compare the two at any
+time: Search Console's clicks for the site vs Analytics' pageviews vs `cfg:` counters in the dashboard.
+
+If you ever want the pre-gate numbers back, set `TRACK_BEFORE_AGE_GATE = true` and rebuild — the checks
+that fail are the ones asserting the opposite, which is deliberate.
+
+---
 
 ## 3 · Submit the sitemap
 

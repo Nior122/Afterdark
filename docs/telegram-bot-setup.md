@@ -1,4 +1,4 @@
-# Telegram bot setup — post videos to AfterDark by forwarding them to a bot
+# Telegram bot setup — post videos to AmateurBae by forwarding them to a bot
 
 Once set up, publishing a video is just this: **forward (or send) the video to
 your Telegram bot → it appears on the website** with its real thumbnail, the
@@ -26,7 +26,7 @@ How it works, in one line:
 ## Step 1 — Create the bot (Telegram)
 
 1. Open Telegram and chat with **@BotFather**.
-2. Send `/newbot`, pick a display name (e.g. `AfterDark Publisher`) and a
+2. Send `/newbot`, pick a display name (e.g. `AmateurBae Publisher`) and a
    username ending in `bot` (e.g. `afterdark_publisher_bot`).
 3. BotFather replies with a **token** like `123456789:AAH...`. Keep it handy
    for Step 4. Don't share it with anyone.

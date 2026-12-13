@@ -1,7 +1,7 @@
 import { BrowserRouter } from 'react-router-dom'
 
 /**
- * Deployment note: AfterDark uses clean paths (`/watch/<id>/<slug>/`), so the
+ * Deployment note: AmateurBae uses clean paths (`/watch/<id>/<slug>/`), so the
  * host has to answer a path it has no file for with the app shell. That is what
  * this repo ships for:
  *

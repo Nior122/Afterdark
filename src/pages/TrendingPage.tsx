@@ -1,4 +1,5 @@
 import { Flame } from 'lucide-react'
+import { SITE_NAME } from '../lib/site'
 import PageHeading from '../components/PageHeading'
 import VideoGrid from '../components/VideoGrid'
 import { usePageTitle } from '../lib/hooks'
@@ -23,7 +24,7 @@ export default function TrendingPage() {
         subtitle={
           anyCounts
             ? 'The adult videos with the most measured views right now.'
-            : `The newest adult videos on AfterDark — view counting is off, so nothing here is ranked by an invented number.`
+            : `The newest adult videos on ${SITE_NAME} — view counting is off, so nothing here is ranked by an invented number.`
         }
         action={
           <span className="flex h-9 items-center gap-2 rounded-full bg-brand-100 px-3.5 text-[12.5px] font-semibold text-brand-700">

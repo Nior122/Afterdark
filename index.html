@@ -2,6 +2,21 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!--
+      The Google Tag (Tag Manager container) is NOT here. It is loaded by src/lib/analytics.ts once the
+      visitor has answered the 18+ gate, from src/components/AgeGate.tsx, because a tag in this head
+      fires while the gate is still on screen — Google would receive a pageview for an adult page from
+      somebody about to leave it. The dashboard is refused there too, so the owner's own editing
+      sessions are not counted. scripts/verify.mjs keeps this file free of any off-site script, which is
+      the site's standing rule, and src/lib/analytics.ts refuses to insert a second container into a
+      document that already has one.
+      Consequences of gating rather than pasting, both deliberate: a crawler that runs no JavaScript
+      never sees the tag, and Google's own "test installation" check loads the page without clicking
+      the gate, so it reports the tag as undetected. Verify the property with a DNS TXT record instead
+      — docs/google-search-console.md, section 2.
+      Comments in this file must contain no literal angle-bracket markup: applyHead()'s title and robots
+      removals are plain regexes and do not know about comments.
+    -->
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#e11d48" />
@@ -36,7 +51,7 @@
       reads two disagreeing tags as noindex.
     -->
     <meta name="robots" content="noindex, nofollow" />
-    <title>AfterDark</title>
+    <title>AmateurBae</title>
     <script>
       // Apply the stored (or OS) theme before first paint so switching to dark
       // mode never flashes a white page on reload. Keep the key in sync with

@@ -1,0 +1,164 @@
+{
+  "_comment": "Home page content. ONE source of two renderings: src/components/HomeCopy.tsx prints it for the app, and scripts/seo.mjs (homeCopyHtml) prints the same markup into the prerendered dist/index.html so a crawler that never runs JavaScript reads it too. scripts/verify.mjs asserts both sides carry the same H1, the same H2s and every link, and that each href is a route this app actually has. Write only what is true here: there are no accounts, no uploads from visitors, no comments and no ratings, and the clip counts change every day, so no number belongs in this text.",
+  "h1": "AmateurBae — Premium Amateur Videos & Clips",
+  "description": "AmateurBae is a free adult site of short amateur clips — POV, MILF, OnlyFans, Homemade, Big Tits — each one its own page with its own thumbnail.",
+  "lead": "AmateurBae is a catalogue of amateur video clips — real people, usually filmed on a phone, published by one person who runs the whole site. Every clip gets its own page, with its own title, thumbnail and caption, so a clip you like has an address you can keep or send to someone.",
+  "sections": [
+    {
+      "h2": "Browse by category",
+      "lead": "The category bar along the top of every page is the whole site structure. Pick one and you are on a listing of everything filed there, newest first.",
+      "items": [
+        {
+          "h3": "POV",
+          "p": "Point-of-view clips, shot from where one person is standing, so the camera is their eyes rather than a third person watching. The largest part of what gets added here, and the reason most cards are tall.",
+          "href": "/browse/pov/",
+          "anchor": "Browse POV clips"
+        },
+        {
+          "h3": "Amateur",
+          "p": "Not studio material. Nobody is performing to a crew, the lighting is whatever the room had, and the camera is a phone. If you came for polish you are on the wrong site.",
+          "href": "/browse/amateur/",
+          "anchor": "Browse amateur clips"
+        },
+        {
+          "h3": "Homemade",
+          "p": "Filmed at home, in the ordinary rooms the clips were shot in, with no set and no editing beyond trimming the ends.",
+          "href": "/browse/homemade/",
+          "anchor": "Browse homemade clips"
+        },
+        {
+          "h3": "MILF",
+          "p": "Older performers, and the row most people searching for amateur content type first. Listed here so it is easy to find rather than buried.",
+          "href": "/browse/milf/",
+          "anchor": "Browse MILF clips"
+        },
+        {
+          "h3": "OnlyFans",
+          "p": "Clips from creators who publish on subscription platforms. What is here plays free in your browser; nothing sends you to a paywall to watch the clip on this page.",
+          "href": "/browse/onlyfans/",
+          "anchor": "Browse OnlyFans clips"
+        },
+        {
+          "h3": "Masturbation",
+          "p": "Solo clips — one performer, one camera, no partner. Its own row because it is one of the most searched things in amateur video.",
+          "href": "/browse/masturbation/",
+          "anchor": "Browse masturbation clips"
+        },
+        {
+          "h3": "Big Tits and Big Ass",
+          "p": "Body-type rows, because that is how people look for clips. Each lists everything filed under it, newest first.",
+          "href": "/browse/big-tits/",
+          "anchor": "Browse big tits clips"
+        },
+        {
+          "h3": "4K Ultra HD",
+          "p": "The higher-resolution end of the catalogue. Resolution is recorded per clip, so this row is only as deep as the files actually uploaded in it.",
+          "href": "/browse/4k-ultra-hd/",
+          "anchor": "Browse 4K clips"
+        }
+      ]
+    },
+    {
+      "h2": "Every clip has its own page",
+      "lead": "The site is not an endless wall of thumbnails with the video only reachable from the front page. One clip, one address.",
+      "items": [
+        {
+          "h3": "A title, a thumbnail and a caption",
+          "p": "A clip's page carries its title, how long it is, who uploaded it and what it is about. The caption is the owner's own text when one was typed, and the upload's description otherwise — not a sentence copied from a file name.",
+          "href": "/explore",
+          "anchor": "Open the category page"
+        },
+        {
+          "h3": "A link you can send",
+          "p": "The address in the bar while you watch is the clip's real address, so pasting it into a chat works. It unfurls with the clip's own title and thumbnail instead of a bare domain.",
+          "href": "/shorts",
+          "anchor": "Watch Shorts"
+        },
+        {
+          "h3": "Nothing behind a wall",
+          "p": "No sign-up, no login, no download, no player to install, no trial that asks for a card. You confirm you are eighteen, and the clip plays here.",
+          "href": "/trending",
+          "anchor": "See what is trending"
+        }
+      ]
+    },
+    {
+      "h2": "What kind of content this is",
+      "lead": "Amateur means someone without a crew made it. That is the whole promise, and it is worth being specific about.",
+      "items": [
+        {
+          "h3": "Real people, not a set",
+          "p": "Nobody here is credited as a contracted performer; there is no crew, lighting rig or script. What you are watching is somebody's own recording, published by whoever made it or whoever was sent it.",
+          "href": "/browse/homemade/",
+          "anchor": "Browse homemade clips"
+        },
+        {
+          "h3": "Mostly short, mostly vertical",
+          "p": "Most of the catalogue is clips under a couple of minutes, shot upright on a phone — which is why the cards are tall and why the very short ones get their own row.",
+          "href": "/shorts",
+          "anchor": "Watch Shorts"
+        },
+        {
+          "h3": "Added by one person",
+          "p": "There is no editorial team and no upload queue from the public. Clips arrive from the owner's Telegram posts and from links they add, and nothing goes live until they approve it — the catalogue is small on purpose.",
+          "href": "/browse/amateur/",
+          "anchor": "Browse amateur clips"
+        }
+      ]
+    },
+    {
+      "h2": "Watching here",
+      "lead": "Four ways in, and none of them needs an account.",
+      "items": [
+        {
+          "h3": "The category rows",
+          "p": "The bar across the top of the page, or the tiles on Explore to see the whole list at once.",
+          "href": "/explore",
+          "anchor": "Open the category page"
+        },
+        {
+          "h3": "Shorts and the long stuff",
+          "p": "Clips under a minute get a swipeable Shorts wall; everything longer stays in the ordinary grid, so a two-minute video is not squeezed into a card built for fifteen seconds.",
+          "href": "/shorts",
+          "anchor": "Watch Shorts"
+        },
+        {
+          "h3": "Newest and most watched",
+          "p": "Trending is ordered by what people actually opened. Where view counting is off the page says so and falls back to newest-first, instead of printing a number nobody measured.",
+          "href": "/trending",
+          "anchor": "See what is trending"
+        },
+        {
+          "h3": "Search",
+          "p": "The search box matches titles, tags and categories. Results are the clips themselves, each one linking to its own page.",
+          "href": "/results?q=amateur",
+          "anchor": "Search the catalogue"
+        }
+      ]
+    },
+    {
+      "h2": "Your privacy and the age gate",
+      "lead": "The site asks one question, remembers the answer where you answered it, and asks for nothing else.",
+      "items": [
+        {
+          "h3": "The 18+ answer stays in your browser",
+          "p": "Your age-gate answer is saved in this browser and nowhere else — no account, no sign-up, nothing sent to a server. Clear your site data and it asks again.",
+          "href": "/library",
+          "anchor": "Your library"
+        },
+        {
+          "h3": "No account, so nothing to breach",
+          "p": "There is no password to steal and no email to sell, because there is nowhere to create one. Watch history and the videos you keep live on your own device.",
+          "href": "/history",
+          "anchor": "Your history"
+        },
+        {
+          "h3": "Adults only",
+          "p": "Everything here is explicit sexual material for adults, for people eighteen or older and old enough where they live. The pages carry the site's RTA label so filtering tools can read them.",
+          "href": "/browse/amateur/",
+          "anchor": "Browse amateur clips"
+        }
+      ]
+    }
+  ]
+}

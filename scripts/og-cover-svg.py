@@ -153,8 +153,10 @@ def fmt(n):
 #
 sh = Shaper(load_font(800))
 M = 84                      # left margin
-WORDS = "AfterDark"
-WORDMARK = 104
+WORDS = "AmateurBae"
+# 104 px fitted "AfterDark" (9 glyphs) to the same left column; the new word is 10 glyphs, so at
+# 104 the final "e" lands on the tile wall at x=700. 96 px keeps the wordmark clear of it.
+WORDMARK = 96
 TRACK = -0.035
 
 word_w = sh.width(WORDS, WORDMARK, TRACK)

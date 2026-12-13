@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import { SITE_NAME } from '../lib/site'
 import { Clock3, History, PlaySquare, ThumbsUp } from 'lucide-react'
 import PageHeading from '../components/PageHeading'
 import Section from '../components/Section'
@@ -46,7 +47,7 @@ export default function LibraryPage() {
           <EmptyState
             icon={<PlaySquare size={24} />}
             title="No videos added yet"
-            description="Paste a video URL to publish it instantly. No database or storage is involved — AfterDark only remembers the link."
+            description={`Paste a video URL to publish it instantly. No database or storage is involved — ${SITE_NAME} only remembers the link.`}
           />
         )}
       </Section>

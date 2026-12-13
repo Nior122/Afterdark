@@ -287,7 +287,7 @@ console.log('— live SEO head for videos published after the last build')
   const page = await run('/v/w-fresh-clip/', { settings, missing: ['/v/w-fresh-clip/'], feed })
   const html = await page.text()
   check('unbuilt video page answers 200', page.status === 200, `${page.status}`)
-  check('live page gets the video title', /<title>Fresh Clip — AfterDark<\/title>/.test(html), html.slice(0, 300))
+  check('live page gets the video title', /<title>Fresh Clip — AmateurBae<\/title>/.test(html), html.slice(0, 300))
   check('live page is indexable', /content="index, follow/.test(html), html.slice(0, 400))
   check('the noindex header is gone on a real video page', !page.headers.get('x-robots-tag'))
   // The canonical is the titled watch URL, not the address that happened to be

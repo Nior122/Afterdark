@@ -1,5 +1,5 @@
 /**
- * AfterDark Telegram Bot — Cloudflare Worker (single file, no build step)
+ * AmateurBae Telegram Bot — Cloudflare Worker (single file, no build step)
  * =======================================================================
  *
  * What it does
@@ -159,7 +159,26 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-12.8'
+const WORKER_BUILD = '2026-12-12.9'
+
+/**
+ * The site's visible name. It used to be AfterDark, which is what the domain amateurbae.com is short
+ * for; the rename happened on 2026-12-13. `LEGACY_BRANDS` exists because of what the rename cannot
+ * reach: every clip published before it has "Added to AfterDark." written into its description in
+ * KV, and those records are not migrated — the sentence is corrected on the way out of `/api/videos`
+ * and the dashboard instead, exactly like the retired hashtags above. The Worker name (`afterdark-bot`)
+ * and the request User-Agents stay as they are: renaming the Worker moves the hostname that is baked
+ * into Pages, into the Telegram webhook and into every /v/<id>/ link already sent in a chat.
+ */
+const SITE_BRAND = 'AmateurBae'
+const LEGACY_BRANDS = ['AfterDark']
+
+/** Old brand names out, current brand in. Idempotent, and safe on text that never carried one. */
+function rebrandText(value) {
+  let out = String(value || '')
+  for (const legacy of LEGACY_BRANDS) out = out.split(legacy).join(SITE_BRAND)
+  return out
+}
 
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
@@ -369,7 +388,7 @@ async function routeRequest(request, env, ctx, url, pathname) {
         nowLine = 'indexnow unchecked'
       }
       return new Response(
-        `AfterDark Telegram bot worker: ok · build ${WORKER_BUILD} · site ${site} · ${nowLine}`,
+        `${SITE_BRAND} Telegram bot worker: ok · build ${WORKER_BUILD} · site ${site} · ${nowLine}`,
         { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } },
       )
     }
@@ -947,7 +966,7 @@ async function handleFeed(env, origin, request, ctx) {
         // Public feed text never carries links: descriptions published by an
         // older Worker (or edited to include one) are stripped per response —
         // retroactive, with no republish and no rebuild.
-        description: dropRetiredHashtagsFromText(stripCaptionLinks(v.description || '')),
+        description: rebrandText(dropRetiredHashtagsFromText(stripCaptionLinks(v.description || ''))),
         site: v.site || '',
         // 'ai' / 'owner' / 'fallback' / … — informational only; description
         // and tags above are always the values the site should render.
@@ -2509,7 +2528,7 @@ async function handleAdmin(request, env, url) {
             ? `${url.origin}/api/videos/${video.id}/thumb.jpg`
             : null,
           streamUrl: mediaStreamUrl(video, url.origin),
-          description: dropRetiredHashtagsFromText(video.description || ''),
+          description: rebrandText(dropRetiredHashtagsFromText(video.description || '')),
           site: video.site || '',
           captionSource: video.captionAgent?.source || 'legacy',
           hashtagSource: video.hashtagAgent?.source || 'legacy',
@@ -3103,7 +3122,7 @@ async function processMessage(msg, env) {
       return send(env, chatId,
         (command === '/start' && owner.claimedNow
           ? '✅ You are now the owner of this bot — only you can publish videos.\n\n'
-          : '👋 AfterDark publisher bot.\n\n') +
+          : `👋 ${SITE_BRAND} publisher bot.\n\n`) +
         helpText())
     }
     if (command === '/id') {
@@ -3935,7 +3954,7 @@ function fallbackCaption(record) {
   const lead = [`🎬 New ${record.category || DEFAULT_CATEGORY} clip`, duration !== '0:00' ? duration : null, shape]
     .filter(Boolean)
     .join(' · ')
-  return `${lead}. Added to AfterDark.`.slice(0, CAPTION_AGENT_MAX_CHARS)
+  return `${lead}. Added to ${SITE_BRAND}.`.slice(0, CAPTION_AGENT_MAX_CHARS)
 }
 
 /**

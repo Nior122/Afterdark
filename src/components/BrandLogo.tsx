@@ -1,4 +1,5 @@
 import { Link, useInRouterContext } from 'react-router-dom'
+import { SITE_NAME } from '../lib/site'
 
 /**
  * The wordmark. It is a link home, but it is also used by the age gate, which
@@ -18,7 +19,7 @@ export default function BrandLogo({ compact = false }: { compact?: boolean }) {
       </span>
       {!compact && (
         <span className="flex items-center gap-2 text-[22px] font-extrabold leading-none tracking-[-0.035em] text-ink">
-          AfterDark
+          {SITE_NAME}
           <span className="rounded-md bg-brand-600 px-1.5 py-1 text-[10px] font-extrabold leading-none tracking-normal text-white">
             18+
           </span>
@@ -31,14 +32,14 @@ export default function BrandLogo({ compact = false }: { compact?: boolean }) {
     // No router yet (age gate): a plain, non-clickable wordmark is correct —
     // there is nowhere to navigate to before the gate is passed.
     return (
-      <span className={className} aria-label="AfterDark">
+      <span className={className} aria-label={SITE_NAME}>
         {content}
       </span>
     )
   }
 
   return (
-    <Link to="/" className={className} aria-label="AfterDark home">
+    <Link to="/" className={className} aria-label={`${SITE_NAME} home`}>
       {content}
     </Link>
   )

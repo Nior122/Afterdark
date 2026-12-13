@@ -1,4 +1,5 @@
 import { CATEGORIES, filterRetiredTags, stripRetiredHashtagsFromText, type Video } from '../data/seed'
+import { brandText } from './site'
 import { asset } from './asset'
 import { channelForVideo } from './uploader'
 import { formatViews, timeAgo } from './video'
@@ -150,7 +151,7 @@ export function mapFeedVideo(v: FeedVideo, thumbs: Set<string> | null = null): V
     // is cached at the edge and the live Worker is whatever was pasted last, so a retired tag can
     // still arrive here — and that is no reason to print it on a page. The caption agent used to
     // write them into the description text too, so the text is cleaned as well as the list.
-    description: stripRetiredHashtagsFromText(description),
+    description: brandText(stripRetiredHashtagsFromText(description)),
     tags: filterRetiredTags(v.tags?.length ? v.tags : [category]),
     // Link videos are third-party pages/players: keep them click-shielded so a
     // viewer cannot be navigated off the site by the embedded player.

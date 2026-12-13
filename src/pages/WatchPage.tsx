@@ -24,7 +24,7 @@ import { useCaptureShield, videoGuardProps } from '../lib/anticapture'
 import { avatarFallbackFor } from '../lib/avatars'
 import { channelForVideo, faceForVideo } from '../lib/uploader'
 import { usePageTitle } from '../lib/hooks'
-import { shareUrl, watchPath } from '../lib/site'
+import { SITE_HASHTAG, shareUrl, watchPath } from '../lib/site'
 import { applyVideoMeta } from '../lib/meta'
 import { useStore } from '../lib/store'
 import { reportVideoView } from '../lib/views'
@@ -160,7 +160,9 @@ export default function WatchPage() {
           ? `More from ${channel.name} in this category.`
           : `More like this in ${video.category}.`,
       '',
-      `#${video.category.toLowerCase().replace(/[^a-z0-9]/g, '')} #afterdark${
+      // The brand hashtag read from SITE_NAME, so a rename cannot leave a stale #afterdark on
+      // every clip page — this string is what the share/copy-text produces.
+      `#${video.category.toLowerCase().replace(/[^a-z0-9]/g, '')} #${SITE_HASHTAG}${
         channel ? ` #${channel.name.toLowerCase().replace(/[^a-z0-9]/g, '')}` : ''
       }`,
     ].join('\n')

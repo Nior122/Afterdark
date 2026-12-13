@@ -1,4 +1,4 @@
-# AfterDark
+# AmateurBae
 
 An adult (18+) video platform UI built with **React 19 + TypeScript + Vite + Tailwind CSS v4** — browse videos by POV, amateur, MILF, Latina, hardcore and other adult categories.
 
@@ -32,7 +32,7 @@ Click **Create** in the header (or "Add a video" on the Library page) and paste 
 | Any other page | The import first digs a media file out of the page — `og:video` meta, `<video>`/`<source>`/`<iframe>` tags, and JS player configs (`sources:[{file:"…mp4"}]`, the Fluid-player shape WordPress blogs use). Found → plays natively; genuinely nothing playable on the page → shows the thumbnail with an "Open original" button |
 
 **Click-shielded embeds:** generic `/embed/…` players render through `EmbedPlayer` with no text over
-the video — a clean poster/play facade loads the iframe only from AfterDark's own button, the hardened
+the video — a clean poster/play facade loads the iframe only from AmateurBae's own button, the hardened
 `sandbox` omits `allow-top-navigation*`/`allow-popups*` so player links and popunders cannot redirect
 this page or open the source site, the iframe is shifted up so the source player's title/credit strip is
 cropped out of view, an invisible shield covers that area, and a hover lock icon can make the whole

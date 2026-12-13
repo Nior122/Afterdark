@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Link, NavLink } from 'react-router-dom'
+import { SITE_NAME } from '../lib/site'
 import {
   AudioLines,
   Camera,
@@ -218,7 +219,7 @@ export default function Sidebar({ open, onClose }: SidebarProps) {
             <br />
             Content removal · Contact
             <br />
-            <span className="mt-2 inline-block text-[11px] text-faint">© 2026 AfterDark</span>
+            <span className="mt-2 inline-block text-[11px] text-faint">© 2026 {SITE_NAME}</span>
           </p>
         </div>
       </aside>

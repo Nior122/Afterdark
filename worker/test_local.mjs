@@ -1471,6 +1471,62 @@ async function main() {
 
   }
 
+  const readFileBrandSource = async () =>
+    await (await import('node:fs/promises')).readFile(new URL('./worker.js', import.meta.url), 'utf8')
+  console.log('— the brand is AmateurBae: the old name goes on the way out, not in KV')
+  {
+    // "So now I need the website identity and everything to now be Amaturebae just like the website,
+    // no longer afterdark... Just know that it's no longer afterdark." The site, the caption fallback,
+    // the greeting and /health are all one constant now. What is NOT changed is the past: every clip
+    // published while the name was AfterDark has "Added to AfterDark." inside its description in KV.
+    // Republishing them would mean the owner re-saving thirteen records, and the KV write quota is the
+    // thing this Worker runs out of first, so the sentence is corrected on the way out — the same
+    // trick the retired hashtags use above.
+    const tenv = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: new MockKV(), FEED_MEMO_MS: '0', UPLOAD_REVIEW: 'off' }
+    await tenv.VIDEOS.put('cfg:owner', await env.VIDEOS.get('cfg:owner'))
+    const worn = {
+      id: 'tg-oldname', kind: 'telegram', title: 'Before the rename', category: 'POV',
+      tags: ['POV', 'HD'],
+      description: '🎬 Shot on a phone. Added to AfterDark.\n\n#POV #HD',
+      width: 720, height: 1280, durationSec: 40, createdAt: 2,
+    }
+    await tenv.VIDEOS.put('v:tg-oldname', JSON.stringify(worn))
+    await tenv.VIDEOS.put('idx', JSON.stringify(['tg-oldname']))
+    const out = (await feedOf(tenv)).find((v) => v.id === 'tg-oldname')
+    check('a stored description arrives on the feed under the current name',
+      out && out.description.includes('Added to AmateurBae.') && !out.description.includes('AfterDark'),
+      JSON.stringify(out?.description))
+    check('and it keeps the rest of the sentence, so the rewrite is not a deletion',
+      out && out.description.startsWith('🎬 Shot on a phone.') && /#POV #HD/.test(out.description),
+      JSON.stringify(out?.description))
+    const stored = JSON.parse(await tenv.VIDEOS.get('v:tg-oldname'))
+    check('the record in KV is not rewritten — no republish, no write quota spent',
+      stored.description.includes('AfterDark'), JSON.stringify(stored.description))
+    const adminRow = (await (await call({ ...tenv, ADMIN_TOKEN: 'admin-secret' },
+      'https://worker.test/api/admin/videos', { headers: { Authorization: 'Bearer admin-secret' } })).json())
+      .videos.find((v) => v.id === 'tg-oldname')
+    check('the dashboard reads it the same way, so editing a clip cannot paste the old name back in',
+      adminRow && adminRow.description.includes('AmateurBae') && !adminRow.description.includes('AfterDark'),
+      JSON.stringify(adminRow?.description))
+    const twice = await feedOf(tenv)
+    check('the rewrite is idempotent — a second read changes nothing',
+      twice.find((v) => v.id === 'tg-oldname')?.description === out.description,
+      JSON.stringify(twice.find((v) => v.id === 'tg-oldname')?.description))
+
+    const health = await (await call(tenv, 'https://worker.test/health')).text()
+    check('/health names the site it serves',
+      health.includes('AmateurBae Telegram bot worker') && !health.includes('AfterDark'), health.slice(0, 80))
+    sentMessages = []
+    await webhook({ ...tenv, BOT_TOKEN: TOKEN }, textMsg(555, '/start'))
+    check('a stranger who pokes the bot is greeted with the current name',
+      !JSON.stringify(sentMessages).includes('AfterDark') &&
+        JSON.stringify(sentMessages).includes('AmateurBae'),
+      JSON.stringify(sentMessages.map((m) => (m.text || '').slice(0, 40))))
+    check('the caption fallback signs the current brand too',
+      /Added to \$\{SITE_BRAND\}/.test(await readFileBrandSource()),
+      'the sentence every clip gets is written from the constant, not typed twice')
+  }
+
   console.log('— category spread: untagged posts land in the least-filled category')
   {
     sentMessages = []

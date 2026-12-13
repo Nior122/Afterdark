@@ -1,4 +1,5 @@
 import { Link, useParams } from 'react-router-dom'
+import { SITE_NAME } from '../lib/site'
 import { BadgeCheck, Compass, Users } from 'lucide-react'
 import VideoGrid from '../components/VideoGrid'
 import EmptyState from '../components/EmptyState'
@@ -19,7 +20,7 @@ export default function ChannelPage() {
   const channel = ALL_CHANNEL_MAP[channelId]
   const { allVideos, subscriptions, toggleSubscription } = useStore()
 
-  usePageTitle(channel ? `${channel.name} — AfterDark` : 'Channel not found')
+  usePageTitle(channel ? `${channel.name} — ${SITE_NAME}` : 'Channel not found')
 
   if (!channel) return <NotFoundPage />
 

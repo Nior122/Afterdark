@@ -875,10 +875,10 @@ async function run() {
       description: 'A long caption with several sentences.\nSecond line that must not appear.',
       addedAt: '2026-10-30',
     }
-    check('a title that fits keeps the brand', pageTitleFor({ ...long, title: 'Short one' }) === 'Short one — AfterDark',
+    check('a title that fits keeps the brand', pageTitleFor({ ...long, title: 'Short one' }) === 'Short one — AmateurBae',
       pageTitleFor({ ...long, title: 'Short one' }))
     check('a title that does not drops the brand instead of cutting words',
-      pageTitleFor(long).length <= 60 && !pageTitleFor(long).includes('AfterDark'), pageTitleFor(long))
+      pageTitleFor(long).length <= 60 && !pageTitleFor(long).includes('AmateurBae'), pageTitleFor(long))
     check('isoDuration reads mm:ss and hh:mm:ss', isoDuration('30:59') === 'PT30M59S' && isoDuration('1:02:03') === 'PT1H2M3S',
       `${isoDuration('30:59')} ${isoDuration('1:02:03')}`)
     check('a placeholder duration is no duration at all', isoDuration('—') === undefined && isoDuration('') === undefined)

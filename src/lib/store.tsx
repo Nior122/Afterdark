@@ -208,7 +208,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       description: input.description?.trim() || undefined,
       tags: input.tags?.map((tag) => tag.trim()).filter(Boolean),
       // Generic and Telegram embeds are click-shielded by default so their
-      // internal title/logo links cannot take viewers off AfterDark.
+      // internal title/logo links cannot take viewers off AmateurBae.
       protectedEmbed:
         input.protectedEmbed ?? (source.kind === 'embed' || source.kind === 'telegram'),
     }
