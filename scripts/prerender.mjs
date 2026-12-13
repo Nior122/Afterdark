@@ -4,6 +4,10 @@
  * The site is one app with two personalities (a runtime mode switch), and the
  * files below serve both:
  *
+ * Run it through `npm run build`, never on its own twice: it reads `dist/index.html` as the shell it
+ * injects into, so a second pass over the same `dist/` stacks a second canonical and a second robots
+ * tag on the page. `scripts/verify.mjs` counts exactly one of each, which is the check that catches it.
+ *
  *   dist/watch/<id>/<slug>/index.html
  *                            the canonical page per video: the title is in the URL,
  *                            in the `<title>`, in the JSON-LD and in the sitemap.

@@ -1117,13 +1117,17 @@ console.log('— category pages (the indexable ones)')
       (await readFile(join(root, file), 'utf8')).includes(key),
       'renaming a key is a silent reset: age answer, theme, settings cache, dashboard login')
   }
+  // Counted, not searched for: a find-and-replace that hits two of the three call sites still leaves
+  // the string in the file, and the clips that seed through the renamed one change face anyway.
   const seeds = [
-    ['src/lib/avatars.ts', "hashString(seed || 'afterdark')"],
-    ['src/lib/uploader.ts', "hashString(video.id || 'afterdark')"],
+    ['src/lib/avatars.ts', "hashString(seed || 'afterdark')", 2],
+    ['src/lib/uploader.ts', "hashString(video.id || 'afterdark')", 1],
   ]
-  for (const [file, seed] of seeds) {
-    check(`the hash seed ${seed.slice(11)} stays untouched (${file})`,
-      (await readFile(join(root, file), 'utf8')).includes(seed),
+  for (const [file, seed, times] of seeds) {
+    const code = await readFile(join(root, file), 'utf8')
+    const calls = (code.match(/hashString\((?:seed|video\.id) \|\| '/g) || []).length
+    check(`every hash seed in ${file} still says 'afterdark' (${times} of ${calls})`,
+      (code.split(seed).length - 1) === times && calls === times,
       'it is an input to a hash — change it and every clip gets a new avatar and another channel')
   }
 

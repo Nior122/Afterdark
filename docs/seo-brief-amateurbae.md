@@ -264,17 +264,29 @@ require payment or an account marked as yours to do.
 ### BATCH 8 — QA (the checks that can actually be run here)
 
 ```
-□ npm run build && node scripts/verify.mjs        (canonicals, sitemap↔files, heads, one robots
-                                                   tag per document, H1 text, links resolve)
-□ node scripts/verify-dom.cjs                     (real DOM: renders, no exceptions, chips/links)
-□ node scripts/verify-bundle.mjs                  (62 shipped-app scenarios against a mocked feed)
-□ node scripts/verify-middleware.ts               (110 route rules: who redirects, who 404s)
-□ node worker/test_local.mjs                      (566 Worker checks, no network)
-□ grep -rn "AfterDark" src scripts functions index.html   → comments/docs only
-□ live: /api/settings answers the new WORKER_BUILD
-□ live: view-source on / and /browse/<slug>/ → the new H1, one <h1>, the description length
-□ external (not runnable from this sandbox): Google Rich Results Test, PageSpeed Insights,
-  Mobile-Friendly Test, GSC URL inspection, robots.txt/sitemap testers
+□ VITE_SITE_URL=https://amateurbae.com npm run build && node scripts/verify.mjs
+                                                  (canonicals, sitemap↔files, heads, one robots tag,
+                                                   one H1, brand agreement, storage keys, links)
+□ VITE_SITE_URL=https://amateurbae.com VITE_TELEGRAM_FEED_URL=https://worker.test npm run build
+  node scripts/verify-bundle.mjs                  (63 shipped-app scenarios against a mocked feed;
+                                                   the bundle must be built WITH a feed URL)
+  node scripts/verify-dom.cjs                     (real DOM: renders, no exceptions, chips/links)
+□ node scripts/verify-middleware.mjs              (110 route rules: who redirects, who 404s)
+□ node worker/test_local.mjs                      (574 Worker checks, no network)
+□ node_modules/.bin/tsc -b                        (clean)
+□ node scripts/check-domain.mjs http://127.0.0.1:4173 --insecure   (after `npm run preview`)
+□ grep -rn "AfterDark" src                        → only LEGACY_SITE_NAMES in src/lib/site.ts
+□ live: /health and /api/settings answer WORKER_BUILD 2026-12-12.9
+□ live: view-source on / → the one <h1>, the 144-character description, the article markup
+
+Two build gotchas worth knowing before trusting a run: `scripts/prerender.mjs` injects into
+`dist/index.html` and is not idempotent, so run the whole `npm run build`, never the script twice on
+the same `dist/`; and `verify.mjs` needs a build WITHOUT `VITE_TELEGRAM_FEED_URL` (it asserts the page
+carries no Worker hostname) while `verify-bundle`/`verify-dom` need one WITH it.
+
+What cannot be run from this sandbox: `check-domain.mjs` against `https://amateurbae.com` — plain
+HTTPS egress is blocked here, and the script says so in those words rather than reporting the domain
+as down. The live-host lines above are for the owner's browser.
 ```
 
 ---
