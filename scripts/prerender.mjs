@@ -536,11 +536,38 @@ async function main() {
     )
   }
 
+/**
+ * Delete the Google Tag block from one document.
+ *
+ * The block is delimited by two empty marker comments in index.html, not by a pattern matched against
+ * the script itself, because the paste belongs to Google and its shape is theirs to change. Refusing to
+ * write the admin page when the markers are missing is deliberate: a silent no-op there would start
+ * counting the owner's own sessions as traffic, and that is a number nobody looks at twice.
+ */
+function dropGoogleTag(html, where) {
+  const begin = '<!-- google-tag:begin -->'
+  const end = '<!-- google-tag:end -->'
+  if (!html.includes(begin) || !html.includes(end)) {
+    throw new Error(
+      `prerender: the Google Tag markers are missing from the ${where} shell — add them back around the paste in index.html, or this build cannot exclude the dashboard`,
+    )
+  }
+  return html.replace(
+    new RegExp(`\\s*${begin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${end.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*`, ''),
+    '\n    ',
+  )
+}
+
   // The owner dashboard gets its own file so /admin/ is a 200, not a 404.
+  //
+  // And it is the ONE document built without the analytics tag. The dashboard is not an audience: the
+  // owner is an accepted visitor, so consent mode would grant tracking and every editing session would
+  // land in the report as a pageview. Deleting the block here (rather than in the app) means the served
+  // HTML simply has no container to load — nothing to forget to call.
   await mkdir(join(dist, 'admin'), { recursive: true })
   await writeFile(
     join(dist, 'admin', 'index.html'),
-    withHead(shell, `<title>${SITE_NAME} — dashboard</title>\n    <meta name="robots" content="noindex, nofollow" />`),
+    withHead(dropGoogleTag(shell, 'admin document'), `<title>${SITE_NAME} — dashboard</title>\n    <meta name="robots" content="noindex, nofollow" />`),
     'utf8',
   )
 

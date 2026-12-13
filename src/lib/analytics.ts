@@ -1,87 +1,43 @@
 /**
- * The Google Tag (Tag Manager container), loaded by the app instead of pasted in the page.
+ * The consent signal for the Google Tag.
  *
- * Three reasons this lives here rather than in `index.html`:
+ * The container itself is pasted in `index.html` — deliberately, and not because the earlier
+ * runtime-loading idea was wrong. It was undetectable: Google's "test installation" check loads the
+ * document and never clicks the 18+ gate, so a tag that waits for a click might as well not be
+ * installed, and the same applies to every tool that reads HTML without running JavaScript.
  *
- *   1. **It must not run before the visitor has said they are 18+.** A tag in the document head fires
- *      while the age gate is still on screen, which means Google receives a pageview for an adult page
- *      from somebody who may have been about to click "I am under 18 — leave". The gate's answer is a
- *      browser flag (`src/lib/age.ts`), so the only honest place to hang the load is after that flag is
- *      set. This is not a consent banner and does not pretend to be one: it delays tracking until the
- *      adult-visibility question is answered, which is the decision this site actually asks.
- *   2. **The dashboard is not an audience.** `/admin/` is built from the same shell, so a head-pasted
- *      tag counted the owner's own editing sessions as pageviews. `analyticsAllowed()` refuses it.
- *   3. **Exactly one copy, enforced rather than hoped.** The loader is single-flight and refuses to
- *      insert a second container when one is already in the document — so a stray paste in the
- *      template, or a call from two places in the app, cannot double-count a pageview.
+ * So the gate moved down a layer, to where Google designed it to sit. The paste in the head sets
+ * `gtag('consent', 'default', { analytics_storage: 'denied', ad_storage: 'denied' })`, which means the
+ * container loads but starts with measurement switched off; this module is what switches it on, and it
+ * is called only once the visitor has answered "I am 18 or older". Loading a script and measuring a
+ * person are two different requests to Google, and only the second one needs the answer.
  *
- * What it costs, said plainly: a visitor who never answers the gate is not counted at all, and a
- * crawler that runs no JavaScript never sees the tag. Google's own "test installation" check loads the
- * page without clicking anything, so it will report "Google tag wasn't detected" — that is the expected
- * result of gating, not a broken install. Verify the property with a DNS `TXT` record instead
- * (`docs/google-search-console.md` §2); it needs nothing from the page.
+ * The dashboard is not part of any of this: `scripts/prerender.mjs` removes the whole tag block from
+ * the admin document, so `/admin/` has no container to grant in the first place.
  */
-
-import { hasAcceptedAge } from './age'
-import { deployBase } from './site'
-
-/** The container Google gave for this property. One paste, in this file. */
-export const GTM_CONTAINER_ID = 'GTM-W6T6FPK6'
 
 /**
- * Flip to `true` only if you need Google's install test to pass: it loads the tag on the gate page
- * itself, which tracks people before they have confirmed they are adults. Leave it false.
+ * Tell Google this visitor confirmed they are an adult.
+ *
+ * Called from the age gate's effect, which runs for a returning visitor on mount, for a new visitor on
+ * the tap, and again if another tab answers the gate — so this has to be safe to call more than once.
+ * Consent updates are idempotent by design (they set state, they do not count events), which is why
+ * there is no single-flight flag here: suppressing a repeat could leave a page that never grants.
+ *
+ * Both call shapes are handled because the paste and this module are independent: `gtag()` exists when
+ * the container script ran, and when an extension blocked it the queue is still the right place to
+ * write — a blocked `googletagmanager.com` means no measurement either way, and nothing here may throw.
  */
-export const TRACK_BEFORE_AGE_GATE = false
-
-const TAG_NEEDLE = 'googletagmanager.com/gtm.js'
-
-let requested = false
-
-/**
- * The dashboard is owner-only: it has no audience and must never report a pageview. Resolved the same
- * way `src/Root.tsx` decides which tree to mount, so the two cannot disagree about what `/admin` is on
- * a sub-path deploy (the GitHub Pages build lives under `/Afterdark/`).
- */
-function isDashboard(): boolean {
-  const base = deployBase()
-  const path = String(window.location?.pathname || '')
-  const relative = (path.startsWith(base) ? path.slice(base.length) : path).replace(/^\/+/, '')
-  return relative === 'admin' || relative.startsWith('admin/')
-}
-
-export function analyticsAllowed(): boolean {
-  if (typeof window === 'undefined' || !window.document) return false
-  if (isDashboard()) return false
-  if (TRACK_BEFORE_AGE_GATE) return true
-  // Storage blocked or nothing answered: not accepted, so not tracked.
-  return hasAcceptedAge()
-}
-
-/**
- * Insert the container. Returns whether it actually loaded, which is also what the checks assert.
- * Safe to call from anywhere, any number of times: the first accepted call wins.
- */
-export function loadGoogleTag(): boolean {
-  if (requested || !analyticsAllowed()) return false
-  requested = true
-  const already = [...window.document.querySelectorAll('script[src]')].some((node) =>
-    (node.getAttribute('src') || '').includes(TAG_NEEDLE))
-  if (already) return false
-
-  // The bootstrap has to exist before gtm.js runs, or the container finds no dataLayer to read.
-  const bootstrap = window.document.createElement('script')
-  bootstrap.textContent = 'window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag("js",new Date());'
-  window.document.head.appendChild(bootstrap)
-
-  const tag = window.document.createElement('script')
-  tag.async = true
-  tag.src = `https://www.googletagmanager.com/gtm.js?id=${GTM_CONTAINER_ID}`
-  window.document.head.appendChild(tag)
-  return true
-}
-
-/** Test seam: forget that the tag was loaded, so a scenario can watch the single-flight rule work. */
-export function resetGoogleTagForTests(): void {
-  requested = false
+export function grantAnalyticsConsent(): void {
+  if (typeof window === 'undefined' || !window.document) return
+  const w = window as Window & {
+    gtag?: (...args: unknown[]) => void
+    dataLayer?: unknown[]
+  }
+  if (typeof w.gtag === 'function') {
+    w.gtag('consent', 'update', { analytics_storage: 'granted' })
+    return
+  }
+  w.dataLayer = w.dataLayer || []
+  w.dataLayer.push(['consent', 'update', { analytics_storage: 'granted' }])
 }

@@ -3,7 +3,7 @@ import { ShieldCheck } from 'lucide-react'
 import BrandLogo from './BrandLogo'
 import ThemeToggle from './ThemeToggle'
 import { useAgeVerification } from '../lib/age'
-import { loadGoogleTag } from '../lib/analytics'
+import { grantAnalyticsConsent } from '../lib/analytics'
 
 /**
  * Interstitial that covers the whole site until the visitor confirms they are
@@ -30,14 +30,18 @@ export default function AgeGate({ children }: { children: ReactNode }) {
   }, [accepted, declined])
 
   /*
-   * The Google Tag loads HERE, not from the document head, so it never fires while the age gate is on
-   * screen: a head-pasted container reports a pageview for an adult page from somebody still reading
-   * "I am under 18 — leave". This effect runs on mount for a returning visitor, on the tap for a new
-   * one, and again if another tab answers the gate (src/lib/age.ts listens for it); loadGoogleTag()
-   * is single-flight and refuses the dashboard, so none of those paths can double-count or leak.
+   * The Google Tag is already in the document head (index.html) — this call does not load it, it
+   * switches measurement on. The paste sets a consent default of denied, so a visitor standing on this
+   * gate has loaded a script and given Google nothing to record; the update below is what turns the
+   * pageview on, and it happens only for somebody who said they are 18+.
+   *
+   * Why the head instead of here: Google's own "test installation" check loads the page without
+   * clicking anything, so a tag that waits for this effect is indistinguishable from no tag at all —
+   * see docs/google-search-console.md section 2b for the trade and for how to verify the property by
+   * DNS instead. The dashboard is excluded at build time, in scripts/prerender.mjs.
    */
   useEffect(() => {
-    if (accepted) loadGoogleTag()
+    if (accepted) grantAnalyticsConsent()
   }, [accepted])
 
   if (accepted) return <>{children}</>
