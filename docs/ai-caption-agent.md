@@ -75,19 +75,24 @@ your edit. The review card prints the description and the tag line it is about t
 and `🏷 Tags` re-asks them without touching the caption.
 
 The hashtag list is capped (10) and filtered against a fixed vocabulary — the
-site categories plus `Landscape Video`, `Long Clip`, `HD`, `Full HD`,
-`Telegram` — so a model hallucinating a tag can't sprawl tags across the site;
+site categories plus `Landscape Video`, `Long Clip`, `HD`, `Full HD` — so a
+model hallucinating a tag can't sprawl tags across the site;
 the caption itself (≤ 280 chars) carries any specific detail, and `#tags` in it
 are normalised back into the tag list.
 
-**`Vertical Video` and `Short Clip` were retired on the owner's request**
-(`2026-12-12.7`): *"I don't need this #Vertical_Video #Short_Clip on the videos
-again … everything else stays but those should go."* They were generated from the
+**`Vertical Video`, `Short Clip` and `Telegram` were retired on the owner's
+request** (`2026-12-12.7`, `2026-12-12.8`): *"I don't need this #Vertical_Video
+#Short_Clip on the videos again … everything else stays but those should go"*,
+then *"Also remove the #telegram too."* The first two were generated from the
 file's own metadata, so on a catalogue of vertical phone clips they were true of
-every video and filtered nothing. Three places had to change — the vocabulary the
-model picks from, the example inside the prompt (a model copies an example), and
-`baselineHashtags` — and orientation/length still get named when they are the
-exception (`Landscape Video`, `Long Clip`). The retirement is enforced in
+every video and filtered nothing. `Telegram` was appended to every upload by
+`baselineHashtags` and by `parseCaption`, which left the site stating where its
+files came from on every page while the record already carries `kind:
+'telegram'` — a field the dashboard can filter on, which is what provenance is
+for. Four places had to change — the vocabulary the model picks from, the example
+inside the prompt (a model copies an example), `baselineHashtags`, and the
+`applyTagsReply` keep-list — and orientation/length still get named when they are
+the exception (`Landscape Video`, `Long Clip`). The retirement is enforced in
 `uniqueHashtags`, the one function every tag list on the Worker passes through, so
 a `#Vertical_Video` typed into a caption is dropped as reliably as one proposed by
 the model. Clips published while they were on are cleaned **on the way out** of
