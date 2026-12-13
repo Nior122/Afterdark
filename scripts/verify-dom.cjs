@@ -958,6 +958,32 @@ async function run() {
     tdom.window.close()
   }
 
+  // — the retired tags. The owner asked for #Vertical_Video and #Short_Clip off their videos;
+  //   the Worker prunes them, and this is the site's own copy of the rule, checked against a feed
+  //   that still carries them (an edge-cached response, or a Worker not yet re-pasted).
+  {
+    feedVideos = [{
+      id: 'tg-retired-1', title: 'Retired Tag Clip', category: 'POV',
+      tags: ['POV', 'Telegram', 'Vertical Video', 'Short Clip'],
+      description: 'Filmed at home, one take.\n\n#POV #Telegram #Vertical_Video #Short_Clip',
+      sourceUrl: 'https://example.test/embed/retired-1',
+      streamUrl: 'https://worker.test/api/videos/tg-retired-1/stream.mp4',
+      createdAt: Date.parse('2026-12-01T12:00:00Z'), width: 720, height: 1280, durationSec: 44,
+    }]
+    const rdom = mountApp('/watch/tg-retired-1/', 'public')
+    await wait(700)
+    const rtext = (rdom.window.document.body.textContent || '').replace(/\s+/g, ' ')
+    check('the watch page prints neither retired tag, whatever the feed said',
+      !/Vertical_Video|Vertical Video|Short_Clip|Short Clip/i.test(rtext),
+      rtext.slice(0, 240))
+    check('and the clip itself is still there, caption and other tags intact',
+      /Retired Tag Clip/.test(rtext) && /Filmed at home, one take/.test(rtext) && /POV/.test(rtext),
+      rtext.slice(0, 160))
+    const chips = Array.from(rdom.window.document.querySelectorAll('[aria-label="Tags"] a')).map((a) => a.textContent)
+    check('the tag chips are the surviving ones, in order',
+      JSON.stringify(chips) === JSON.stringify(['POV', 'Telegram']), JSON.stringify(chips))
+  }
+
   console.log(failures ? `\n${failures} check(s) failed` : '\nall DOM checks passed')
   process.exit(failures ? 1 : 0)
 }
