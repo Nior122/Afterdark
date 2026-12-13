@@ -323,6 +323,47 @@ export const CATEGORIES = [
   'OnlyFans',
 ] as const
 
+/**
+ * Tags the owner retired on 2026-12-13: "I don't need this #Vertical_Video #Short_Clip on the
+ * videos again … everything else stays but those should go." They were generated from the file's
+ * own metadata, so every clip on the site carried them — a tag that is true of everything filters
+ * nothing. Kept here as well as in the Worker because the feed is cached at the edge and an older
+ * Worker can still be serving records written before the rule, and neither of those is a reason
+ * to print the tag on a page. `scripts/verify.mjs` fails if the Worker's list and this one drift.
+ */
+export const RETIRED_TAGS = ['Vertical Video', 'Short Clip'] as const
+
+/** 'Vertical_Video', 'vertical video', '#Short Clip' → the same key. */
+export function tagKey(tag: string): string {
+  return tag.replace(/^#+/, '').trim().toLowerCase().replace(/[_\s-]+/g, ' ')
+}
+
+export function isRetiredTag(tag: string): boolean {
+  return (RETIRED_TAGS as readonly string[]).some((name) => tagKey(name) === tagKey(tag))
+}
+
+/** Drop retired tags from a tag list, keeping the order the rest arrived in. */
+export function filterRetiredTags(tags: readonly string[] | undefined): string[] {
+  return (tags || []).filter((tag) => !isRetiredTag(tag))
+}
+
+/**
+ * Remove the retired words from a published description, where the caption agent prints them as
+ * the trailing `#Hashtag` line. Tokens are dropped whole, so the sentence and the paragraph break
+ * in front of the hashtag line survive; a word inside a sentence is not a hashtag and is left be.
+ */
+export function stripRetiredHashtagsFromText(text: string | undefined): string {
+  const raw = (text || '').trim()
+  if (!raw) return ''
+  return raw
+    .split(/(\s+)/)
+    .map((token) => (token.startsWith('#') && isRetiredTag(token) ? '' : token))
+    .join('')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+(?=\n|$)/g, '')
+    .trim()
+}
+
 /** Canonical link to a channel's own page, where its uploads are collected. */
 export function channelPath(channelId: string): string {
   return `/channel/${encodeURIComponent(channelId)}`
