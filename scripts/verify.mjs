@@ -300,6 +300,13 @@ const applyHeadForCheck = (shellHtml) =>
   check('the Telegram channel is declared exactly once in the app',
     /^https:\/\/t\.me\/[A-Za-z0-9_]+/.test(channel) && literals.join() === 'components/TelegramCta.tsx:1',
     `${channel || 'no constant'} · literal found in ${literals.join(', ') || 'nowhere'}`)
+  // The handle is the brand, spelled the way the brand is spelled. This owner has typed the name with
+  // the letters transposed before ("Amaturebae"), and a channel handle carries no capitalisation to
+  // hide behind once it is wrong: visitors who type it from memory get a different channel or none.
+  const handle = channel.split('/').pop() || ''
+  check(`the channel handle is the site name (${handle})`,
+    handle.toLowerCase() === SITE_NAME.toLowerCase(),
+    `the site is ${SITE_NAME}; the link is t.me/${handle}`)
   check('so the header button shares the link instead of repeating it',
     /href=\{TELEGRAM_CTA_URL\}/.test(button) && !button.includes(channel),
     'it must import the constant — a second copy of the URL would outlive the first edit')
@@ -334,6 +341,51 @@ const applyHeadForCheck = (shellHtml) =>
     /\.tg-header-cta\s*\{/.test(css) && /@keyframes tg-header-ring/.test(css) &&
       reduced.includes('.tg-header-cta'),
     'an animated control that ignores the motion preference is a accessibility failure, not a style')
+  // The site's Telegram channel moved on 2026-12-13 (the retired handle is named in the list below, and
+  // nowhere else in this file). One constant means one
+  // edit, which is the easy half. The half that bites is a link that moved *partly* — the old channel
+  // still resolves on Telegram, so a stale copy in a harness, a doc or a hand-pasted href keeps
+  // working perfectly while sending some visitors somewhere else, and nobody sees it happen. So the
+  // previous handle is not allowed to exist anywhere in the tree, and the built bundle has to name the
+  // current one.
+  const RETIRED_HANDLES = ['instagrammake']
+  const grepTree = (needle) => {
+    try {
+      return execFileSync('git', ['grep', '-n', '--untracked', '-I', needle], { cwd: root, encoding: 'utf8' })
+    } catch (error) {
+      return error?.stdout || '' // git grep exits 1 on no match, which is the passing case
+    }
+  }
+  // The guard names the retired handle once, in the line above, so the scan filters out any match on a
+  // line that declares it. Everything else in the tree — app code, harnesses, docs, README — is fair
+  // game, which is the point: a stale href and a stale sentence both send a visitor to a dead channel.
+  const stale = RETIRED_HANDLES
+    .flatMap((handle) => grepTree(handle).split('\n'))
+    .map((line) => line.trim())
+    .filter((line) => line && !line.includes('RETIRED_HANDLES'))
+  check(`nothing in the tree still points visitors at a retired channel (${RETIRED_HANDLES.join(', ')})`,
+    stale.length === 0, stale.slice(0, 3).join(' | ') || 'clean')
+
+  const chunkNames = (await readdir(join(dist, 'assets'))).filter((file) => file.endsWith('.js'))
+  const shipped = []
+  for (const file of chunkNames) shipped.push(await readFile(join(dist, 'assets', file), 'utf8'))
+  const inBundle = shipped.join('').split(channel).length - 1
+  check('the shipped bundle names the current channel, once',
+    inBundle === 1, `${inBundle} copy(ies) across ${chunkNames.length} chunk(s)`)
+  // The property that survives the next move: a harness must not type a channel address at all. It
+  // reads it from the app, so the day the handle changes the check changes with it — and a check that
+  // restates the URL is a check that passes for the wrong reason.
+  const restated = []
+  for (const [file, marker] of [['scripts/render-check.tsx', 'data-cta=\"telegram\"'], ['scripts/verify-bundle.mjs', 'data-cta=\"telegram\"']]) {
+    const body = await readFile(join(root, file), 'utf8')
+    // Only the CTA assertions are pinned; these harnesses legitimately hold t.me fixtures that stand
+    // for *other* channels, because a scraped clip's source link is a Telegram post URL.
+    for (const line of body.split('\n')) {
+      if (line.includes(marker) && /https:\/\/t\.me\//.test(line)) restated.push(`${file}: ${line.trim().slice(0, 60)}`)
+    }
+  }
+  check('and the harnesses read the destination from the app instead of restating it',
+    restated.length === 0, restated.join(' | ') || 'both compare against the imported constant')
 }
 
 // Bing (and every other webmaster tool) verifies a hostname from a meta tag, and

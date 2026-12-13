@@ -7,7 +7,8 @@
  * is page-level, every existing and future video gets it without any per-video
  * data or Worker involvement.
  *
- * The link is the owner's fixed bot URL below; the animations (label sheen,
+ * The link is the owner's channel, fixed below in one declaration — the site-wide handle moved to
+ * `t.me/Amateurbae` on 2026-12-13, and every button follows it because nothing else names it. The animations (label sheen,
  * plane nudge, button breathe) live in index.css under `.tg-cta*` and stop
  * under prefers-reduced-motion. `data-cta` marks this anchor so the
  * "standalone page has no anchors" invariants can allow the owner's CTA while
@@ -15,7 +16,7 @@
  */
 import { Send } from 'lucide-react'
 
-export const TELEGRAM_CTA_URL = 'https://t.me/instagrammake'
+export const TELEGRAM_CTA_URL = 'https://t.me/Amateurbae'
 
 export default function TelegramCta({ className = '' }: { className?: string }) {
   return (

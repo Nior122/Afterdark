@@ -415,7 +415,7 @@ const scenarios = [
         (el) => /(^|\s)bg-raise(\s|$)/.test(el.className || '') && /caption from the channel/.test(el.textContent || ''),
       )
       return [
-        ['CTA links to the Telegram bot', cta?.getAttribute('href') === 'https://t.me/instagrammake'],
+        ['CTA links to the Telegram channel the app declares', cta?.getAttribute('href') === TELEGRAM_URL, cta?.getAttribute('href')],
         ['CTA opens in a new tab, referrer-safe', cta?.getAttribute('target') === '_blank' && /noopener/.test(cta?.getAttribute('rel') || '')],
         ['CTA sits outside the description box', Boolean(cta) && !cta.closest('.bg-raise') && !/Watch Full Video/.test(box?.textContent || '')],
         ['CTA is above the description box', Boolean(cta && box) && (box.compareDocumentPosition(cta) & w.Node.DOCUMENT_POSITION_PRECEDING) > 0],
@@ -430,7 +430,7 @@ const scenarios = [
     expect: (text) => /Kat Mar10/.test(text) && /Watch Full Video/.test(text),
     noAnchors: true,
     probes: (w) => [
-      ['CTA present on the direct-mode page', Boolean(w.document.querySelector('a[data-cta="telegram"][href="https://t.me/instagrammake"]'))],
+      ['CTA present on the direct-mode page', Boolean(w.document.querySelector(`a[data-cta="telegram"][href="${TELEGRAM_URL}"]`))],
       ['and no header button is smuggled onto this chrome-free page', !w.document.querySelector('a[data-header-cta]')],
       ['CTA renders outside the description (before it, under the video)', (() => {
         const cta = w.document.querySelector('a[data-cta]')
