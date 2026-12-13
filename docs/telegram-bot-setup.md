@@ -125,7 +125,7 @@ automatically (give it up to a minute for caches).
 ## Daily use
 
 Every opened video page on the site also carries an animated **Watch Full Video** button that sends
-viewers to `https://t.me/instagrammake` — visitors one tap away from the bot that publishes the site.
+viewers to the owner's channel, `https://t.me/Amateurbae` — one tap from the clip they were watching to the feed they can keep.
 The link is a one-line constant (`TELEGRAM_CTA_URL` in `src/components/TelegramCta.tsx`); it covers
 every existing and future video automatically and needs nothing from the Worker. The same constant also
 drives the button in the **top-right of the header**, so a visitor who has not opened a clip yet still

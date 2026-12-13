@@ -15,6 +15,7 @@ import { StoreProvider } from '../src/lib/store'
 import { DEFAULT_FUNNEL_URL, SettingsProvider } from '../src/lib/settings'
 import { ThemeProvider } from '../src/lib/theme'
 import { SEED_VIDEOS } from '../src/data/seed'
+import { TELEGRAM_CTA_URL } from '../src/components/TelegramCta'
 
 function render(id: string) {
   return renderToStaticMarkup(
@@ -54,9 +55,13 @@ for (const video of SEED_VIDEOS) {
   check(`${video.id}: renders its title`, html.includes(video.title.replace(/&/g, '&amp;').replace(/"/g, '&quot;')))
   check(`${video.id}: has a player`, /<video|iframe|<button/.test(html))
   check(`${video.id}: no anchors`, anchors.length === 0, JSON.stringify(anchors))
+  // The destination is imported, not typed. A harness that names the old channel keeps passing the
+  // day the link moves — or, worse, starts failing for a reason that has nothing to do with what this
+  // file is for, which is that the button exists at all.
   check(
-    `${video.id}: Telegram CTA present`,
-    /<a\s[^>]*data-cta="telegram"/.test(html) && /<a\s[^>]*href="https:\/\/t\.me\/instagrammake"/.test(html),
+    `${video.id}: Telegram CTA present, pointing at the channel the app declares`,
+    /<a\s[^>]*data-cta="telegram"/.test(html) && html.includes(`href="${TELEGRAM_CTA_URL}"`),
+    TELEGRAM_CTA_URL,
   )
   // The funnel link is a setting, so what the server render can promise is the fail-open
   // half: a page built with nobody logged in and no Worker answer still ships the owner's
