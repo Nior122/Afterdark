@@ -151,7 +151,7 @@ export function mapFeedVideo(v: FeedVideo, thumbs: Set<string> | null = null): V
     // still arrive here — and that is no reason to print it on a page. The caption agent used to
     // write them into the description text too, so the text is cleaned as well as the list.
     description: stripRetiredHashtagsFromText(description),
-    tags: filterRetiredTags(v.tags?.length ? v.tags : [category, 'Telegram']),
+    tags: filterRetiredTags(v.tags?.length ? v.tags : [category]),
     // Link videos are third-party pages/players: keep them click-shielded so a
     // viewer cannot be navigated off the site by the embedded player.
     protectedEmbed: Boolean(v.sourceUrl),
