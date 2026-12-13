@@ -1385,6 +1385,86 @@ async function main() {
       !(await env.VIDEOS.get('v:tg-legacy')) && !JSON.parse(env.VIDEOS.map.get('idx')).includes('tg-legacy'))
   }
 
+  console.log('— retired tags: no #Vertical_Video and no #Short_Clip anywhere')
+  {
+    // The owner's words: "I don't need this #Vertical_Video #Short_Clip on the videos again, it
+    // keeps adding them to the description. Everything else stays but those two should go."
+    // They came from baselineHashtags (true of every clip: this catalogue IS vertical shorts)
+    // and were then printed into the description as the hashtag line. Three things had to change:
+    // stop generating them, refuse them at the one tag choke point, and prune what is already
+    // stored — the last one on the way out, so no clip has to be republished.
+    const tenv = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: new MockKV(), FEED_MEMO_MS: '0', UPLOAD_REVIEW: 'off' }
+    // Without the owner record an upload is a stranger's message and is ignored, which is what
+    // made this section report nothing found in the feed rather than a tag problem.
+    await tenv.VIDEOS.put('cfg:owner', await env.VIDEOS.get('cfg:owner'))
+    const legacy = {
+      id: 'tg-retired', kind: 'telegram', title: 'Old upload', category: 'POV',
+      tags: ['POV', 'Telegram', 'Vertical Video', 'Short Clip', 'HD'],
+      description: '🎬 New POV clip · 1:14 · vertical. Added to AfterDark.\n\n#POV #Telegram #Vertical_Video #Short_Clip #HD',
+      width: 720, height: 1280, durationSec: 74, createdAt: 2,
+    }
+    await tenv.VIDEOS.put('v:tg-retired', JSON.stringify(legacy))
+    await tenv.VIDEOS.put('idx', JSON.stringify(['tg-retired']))
+    const oldFeed = (await feedOf(tenv)).find((v) => v.id === 'tg-retired')
+    check('a clip published before the decision stops carrying the two tags, without a republish',
+      oldFeed && !/vertical video|short clip/i.test(JSON.stringify(oldFeed.tags)) &&
+        oldFeed.tags.includes('POV') && oldFeed.tags.includes('Telegram'),
+      JSON.stringify(oldFeed?.tags))
+    check('and the same clip\'s description loses #Vertical_Video #Short_Clip but keeps the rest',
+      oldFeed && !/#\s*(Vertical_Video|Vertical Video|Short_Clip|Short Clip)/i.test(oldFeed.description) &&
+        /#POV/.test(oldFeed.description) && /#HD/.test(oldFeed.description) &&
+        oldFeed.description.startsWith('🎬 New POV clip'),
+      JSON.stringify(oldFeed?.description))
+    const oldAdmin = (await (await call({ ...tenv, ADMIN_TOKEN: 'admin-secret' }, 'https://worker.test/api/admin/videos', {
+      headers: { Authorization: 'Bearer admin-secret' },
+    })).json()).videos.find((v) => v.id === 'tg-retired')
+    check('the dashboard shows them gone too, so a save there cannot put them back',
+      oldAdmin && !/vertical video|short clip/i.test(JSON.stringify(oldAdmin.tags)) &&
+        !/Vertical_Video|Short_Clip/i.test(oldAdmin.description),
+      JSON.stringify({ t: oldAdmin?.tags, d: (oldAdmin?.description || '').slice(-40) }))
+
+    sentMessages = []
+    await webhook(tenv, videoMsg(111, 'uniqTall'))
+    const tall = (await feedOf(tenv)).find((v) => v.fileId === 'uniqTall' || v.title === 'My Clip')
+    check('a fresh vertical short is published without either tag',
+      tall && !/vertical video|short clip/i.test(JSON.stringify(tall.tags)),
+      JSON.stringify(tall?.tags))
+    check('and its description carries no #Vertical_Video line',
+      tall && !/Vertical_Video|Short_Clip/i.test(tall.description), JSON.stringify(tall?.description))
+    check('everything else stayed: the category and the source are still on it',
+      tall && tall.tags.includes('POV') && tall.tags.includes('Telegram') && tall.tags.includes('Big Ass'),
+      JSON.stringify(tall?.tags))
+
+    await webhook(tenv, msg(111, {
+      caption: 'Wide and long #Latina',
+      video: {
+        file_id: 'vid-uniqWide', file_unique_id: 'uniqWide', file_name: 'wide.mp4',
+        duration: 1300, width: 1920, height: 1080, file_size: 5 * 1048576,
+        thumbnail: { file_id: 'thumb-uniqWide' },
+      },
+    }))
+    const wide = (await feedOf(tenv)).find((v) => v.title === 'Wide and long')
+    check('the exception tags are untouched — a landscape, long, Full HD clip still says so',
+      wide && wide.tags.includes('Landscape Video') && wide.tags.includes('Long Clip') &&
+        wide.tags.includes('Full HD'),
+      JSON.stringify(wide?.tags))
+
+    await webhook(tenv, msg(111, {
+      caption: 'Old habit #POV #Vertical_Video #Short_Clip',
+      video: {
+        file_id: 'vid-uniqHabit', file_unique_id: 'uniqHabit', file_name: 'habit.mp4',
+        duration: 74, width: 720, height: 1280, file_size: 5 * 1048576,
+        thumbnail: { file_id: 'thumb-uniqHabit' },
+      },
+    }))
+    const habit = (await feedOf(tenv)).find((v) => v.title === 'Old habit')
+    check('a caption typed with the retired hashtags still does not bring them back',
+      habit && !/vertical video|short clip/i.test(JSON.stringify(habit.tags)) &&
+        habit.tags.includes('POV') && habit.tags.includes('Telegram'),
+      JSON.stringify(habit?.tags))
+
+  }
+
   console.log('— category spread: untagged posts land in the least-filled category')
   {
     sentMessages = []
