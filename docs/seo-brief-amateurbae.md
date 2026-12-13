@@ -16,6 +16,13 @@ asserts the keys and the seeds are still there, because a brand-wide find-and-re
 way to do this job and it is the version that resets every visitor's 18+ answer and repaints every
 clip.
 
+So when you open this repository, GitHub says **Afterdark** and the site says **AmateurBae**. Both are
+correct: the name a visitor reads is `SITE_NAME` in `src/lib/site.ts`, and the name a URL is built from
+is the Pages project and the Worker you already wired up. Moving the repository or the Worker would
+change every address in the Telegram chats where the clips have already been shared, to buy nothing a
+crawler can see. If you ever do want the infra renamed too, the order is: create the new Worker, point
+`VITE_TELEGRAM_FEED_URL` and the bot webhook at it, and only then retire the old one.
+
 ---
 
 ## 0. Before any of this runs: the brand decision, and four things that must NOT be renamed
@@ -79,8 +86,9 @@ TASK: Replace the site name everywhere it is visible, and nowhere it is not.
    The two must stay identical: scripts/verify.mjs fails the build when the app and the
    build disagree about the site's name.
 
-2. UPDATE index.html:39  →  <title>AmateurBae — amateur clips, each with its own page</title>
-   and the fallback title used by the shells in scripts/prerender.mjs (NEUTRAL_TITLE).
+2. UPDATE the home <title>. Shipped as the content file's H1, 43 characters:
+   "AmateurBae — Premium Amateur Videos & Clips". index.html keeps the bare brand as its
+   noindex dev-shell title; NEUTRAL_TITLE (brand only) stays on the 404 and admin shells.
 
 3. UPDATE the catalogue page copy written by scripts/prerender.mjs:216 and the <h1> at :275
    (the H1 is generated from SITE_NAME, so step 1 moves it automatically — verify, don't assume).
