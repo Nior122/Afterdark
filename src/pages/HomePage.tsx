@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
 import { ChevronRight } from 'lucide-react'
 import CategoryBar from '../components/CategoryBar'
+import HomeCopy from '../components/HomeCopy'
 import Section from '../components/Section'
 import ShortsGrid from '../components/ShortsGrid'
 import VideoGrid from '../components/VideoGrid'
@@ -85,6 +86,14 @@ export default function HomePage() {
           ))}
         </div>
       </Section>
+
+      {/*
+        The content block: the site's H1 and the paragraphs that say what this is, which is what a
+        search engine has to rank the home page on. Below the rails, so it never sits between a viewer
+        and the first thumbnail. Rendered from src/content/home.json — the same file scripts/prerender
+        injects into dist/index.html, so the crawler and the browser read the same page.
+      */}
+      <HomeCopy />
     </>
   )
 }

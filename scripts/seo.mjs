@@ -1,5 +1,5 @@
 /**
- * Shared SEO primitives for AfterDark.
+ * Shared SEO primitives for AmateurBae.
  *
  * Two consumers, deliberately the ONLY source of page metadata:
  *   • scripts/prerender.mjs  — build time: writes one static page per video,
@@ -12,7 +12,8 @@
  * Pure string/data functions only — no node APIs, no DOM.
  */
 
-export const SITE_NAME = 'AfterDark'
+// Must equal SITE_NAME in src/lib/site.ts; scripts/verify.mjs fails the build when the two differ.
+export const SITE_NAME = 'AmateurBae'
 
 /**
  * The category bar's vocabulary, mirrored from `CATEGORIES` in src/data/seed.ts
@@ -611,6 +612,7 @@ export function collectionJsonLd(siteUrl, page) {
  * same URL. Only the presentation of the pre-mount moment changes, and it changes
  * towards what the visitor sees a moment later.
  */
+/** Class strings shared between the mounted `HomeCopy.tsx` and the prerendered markup. */
 export const STATIC = {
   // src/pages/DirectVideoPage.tsx
   videoMain: 'mx-auto w-full max-w-[1100px] px-3 py-5 sm:px-6 sm:py-10',
@@ -635,7 +637,21 @@ export const STATIC = {
   list: 'mt-4 space-y-1.5 text-[13.5px] leading-relaxed text-body',
   listLink: 'text-ink transition hover:text-brand-700',
   listNote: 'text-faint',
+  // src/components/HomeCopy.tsx — the home page's content block. The class strings live here so the
+  // prerendered markup and the mounted page are the same page; verify.mjs fails if the component's
+  // own class attributes stop matching what the build emits.
+  homeCopy: {
+    article: 'mx-auto mt-14 max-w-[72ch] border-t border-line pt-10',
+    h1: 'text-[26px] font-extrabold tracking-[-0.035em] text-ink',
+    lead: 'mt-2 text-[14px] leading-[1.75] text-muted',
+    section: 'mt-9',
+    h2: 'text-[19px] font-bold tracking-[-0.02em] text-ink',
+    h3: 'mt-5 text-[15px] font-bold text-ink',
+    p: 'mt-1.5 text-[13.5px] leading-[1.75] text-body',
+    link: 'mt-1.5 inline-block text-[13px] font-semibold text-brand-600 transition hover:text-brand-700',
+  },
 }
+
 
 export function videoBody(video) {
   const caption = String(video.description || '').replace(/\s+/g, ' ').trim()
@@ -878,4 +894,49 @@ export function feedToSeoVideo(v) {
     width: Number(v.width) || 0,
     height: Number(v.height) || 0,
   }
+}
+
+/**
+ * The home page's content block, as HTML.
+ *
+ * `src/content/home.json` is the single source of this copy: the app renders it as JSX in
+ * `src/components/HomeCopy.tsx`, and the build injects this markup into the prerendered
+ * `dist/index.html`. A crawler that never runs JavaScript therefore reads the same page a person
+ * does — without it, the home page is a brand name and a wall of `<a>` tags around thumbnails, and
+ * there is nothing for a "amateur pov videos" query to rank on.
+ *
+ * `copy` is passed in rather than read here because this module is imported by
+ * `functions/_middleware.ts`, which runs on Cloudflare Pages and has no file system.
+ *
+ * Every `href` is an address this site actually serves — `/browse/<slug>/` is the prerendered
+ * category page, the rest are routes declared in `src/App.tsx` — and `scripts/verify.mjs` re-checks
+ * each one against the catalogue, because a content block full of links that 404 is worse than none.
+ */
+export function homeCopyHtml(copy) {
+  const esc = escapeHtml
+  if (!copy || !Array.isArray(copy.sections)) return ''
+  const C = STATIC.homeCopy
+  const items = (list) =>
+    list
+      .map(
+        (item) =>
+          `<li><h3 class="${C.h3}">${esc(item.h3)}</h3>` +
+          `<p class="${C.p}">${esc(item.p)}</p>` +
+          `<a class="${C.link}" href="${esc(item.href)}">${esc(item.anchor || item.h3)}</a></li>`,
+      )
+      .join('')
+  const sections = copy.sections
+    .map(
+      (section) =>
+        `<section class="${C.section}"><h2 class="${C.h2}">${esc(section.h2)}</h2>` +
+        `<p class="${C.p}">${esc(section.lead)}</p><ul>${items(section.items || [])}</ul></section>`,
+    )
+    .join('')
+  return (
+    `<article class="${C.article}">` +
+    `<h1 class="${C.h1}">${esc(copy.h1)}</h1>` +
+    `<p class="${C.lead}">${esc(copy.lead)}</p>` +
+    sections +
+    '</article>'
+  )
 }

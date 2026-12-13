@@ -25,6 +25,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { JSDOM } from 'jsdom'
+import { SITE_NAME as BRAND } from './seo.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'dist')
@@ -1485,7 +1486,7 @@ const scenarios = [
     // from sessionStorage, so a reload costs the Worker nothing.
     session: { 'afterdark.settings.v2': `${Date.now()}|{"mode":"public","redirectUrl":"","ads":{}}` },
     fetch: okWorker('public'),
-    expect: (text) => /AfterDark/i.test(text),
+    expect: (text) => text.includes(BRAND),
     probe: (calls) => [
       ['no /api/settings request for a load inside the TTL window',
         !calls.some((call) => call.url.includes('/api/settings'))],
@@ -1497,7 +1498,7 @@ const scenarios = [
     accepted: true,
     session: { 'afterdark.settings.v2': `${Date.now() - 11 * 60 * 1000}|{"mode":"public","redirectUrl":"","ads":{}}` },
     fetch: okWorker('public'),
-    expect: (text) => /AfterDark/i.test(text),
+    expect: (text) => text.includes(BRAND),
     probe: (calls) => [
       ['the stale entry triggers exactly one read',
         calls.filter((call) => call.url.includes('/api/settings')).length === 1],
@@ -1615,7 +1616,7 @@ const scenarios = [
     path: '/',
     accepted: true,
     fetch: okWorker('public'),
-    expect: (text) => /AfterDark/i.test(text) && !/undefined/.test(text),
+    expect: (text) => text.includes(BRAND) && !/undefined/.test(text),
     poke: async (window) => {
       window.__hidden(true)
       window.__tick()
@@ -1636,7 +1637,7 @@ const scenarios = [
     path: '/',
     accepted: true,
     fetch: okWorker('public'),
-    expect: (text) => /AfterDark/i.test(text) && !/undefined/.test(text),
+    expect: (text) => text.includes(BRAND) && !/undefined/.test(text),
     poke: async (window) => {
       window.__hidden(true)
       window.__tick() // silent

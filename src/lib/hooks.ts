@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react'
+import { SITE_NAME } from './site'
 
 export function useClickOutside<T extends HTMLElement>(
   onOutside: () => void,
@@ -24,7 +25,7 @@ export function useClickOutside<T extends HTMLElement>(
 export function usePageTitle(title: string) {
   useEffect(() => {
     const previous = document.title
-    document.title = title ? `${title} · AfterDark` : 'AfterDark — Adult Videos (18+)'
+    document.title = title ? `${title} · ${SITE_NAME}` : `${SITE_NAME} — Adult Videos (18+)`
     return () => {
       document.title = previous
     }

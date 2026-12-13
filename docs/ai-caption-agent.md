@@ -62,7 +62,7 @@ The webhook never blocks on the model: hard timeouts (9 s text, 6 s poster),
 one automatic retry without JSON mode if a model override can't honour the
 response schema, and a deterministic fallback caption —
 `🎬 New <Category> clip · <duration> · <vertical|widescreen>. Added to
-AfterDark.` plus the baseline tags whenever the model errors, times out or
+AmateurBae.` plus the baseline tags whenever the model errors, times out or
 returns nothing usable. Videos over Telegram's 20 MB bot limit are registered
 without a model call (`source: skipped`).
 

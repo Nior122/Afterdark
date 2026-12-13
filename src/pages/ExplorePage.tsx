@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import { SITE_NAME } from '../lib/site'
 import {
   BadgeCheck,
   Camera,
@@ -57,7 +58,7 @@ export default function ExplorePage() {
     <>
       <PageHeading
         title="Explore"
-        subtitle="Browse AfterDark by adult category — 18+ only."
+        subtitle={`Browse ${SITE_NAME} by adult category — 18+ only.`}
       />
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">

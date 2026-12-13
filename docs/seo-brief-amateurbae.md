@@ -1,12 +1,20 @@
-# SEO brief — amateurbae.com, brand: **Amaturebae**
+# SEO brief — amateurbae.com, brand: **AmateurBae**
 
-Written 2026-12-13. This is the prompt you pasted, corrected: the brand is fixed everywhere, and every
-route, count, tag and "already done" claim has been checked against this repository instead of assumed.
-Section 1 is the prompt you can paste anywhere. Section 2 lists what I changed and the receipt for each.
+Written 2026-12-13 and **applied the same day**: §4 is what actually shipped against this brief. The
+prompt in §1 is yours, corrected — the brand is fixed everywhere and every route, count, tag and
+"already done" claim has been checked against this repository instead of assumed. §2 lists what I
+changed in your text and the receipt for each.
 
-**The name rule for everything below:** `Amaturebae` (capital A, one word, as you typed it). The domain is
-`amateurbae.com` — spelled *amateur*, not *amature*. That difference is a decision, not a typo to fix
-silently: see §0.
+**The name, decided:** `AmateurBae` — capital A, capital B, one word. The domain is `amateurbae.com`,
+spelled *amateur*; "Amaturebae" as typed in the request would have put a typo in the `<title>` tag, the
+wordmark and every JSON-LD block of a site whose whole keyword set is the word *amateur*.
+
+**What is NOT renamed, on purpose** (see §0 and §4): the `afterdark.*` browser storage keys, the
+`afterdark-bot` Worker hostname, the Pages repo `nior122.github.io/Afterdark`, the `afterdark.test`
+hosts the local gates use, and the `'afterdark'` avatar/uploader hash seeds. `scripts/verify.mjs` now
+asserts the keys and the seeds are still there, because a brand-wide find-and-replace is the obvious
+way to do this job and it is the version that resets every visitor's 18+ answer and repaints every
+clip.
 
 ---
 
@@ -48,7 +56,7 @@ removes the retired hashtags, and it means nothing has to be republished. Say th
 
 ## 1. The corrected prompt
 
-### PROJECT: amateurbae.com — full SEO pass, brand = Amaturebae
+### PROJECT: amateurbae.com — full SEO pass, brand = AmateurBae
 
 Context the executor must know: the site is a **prerendered React catalogue** (Vite + `react-router`) on
 Cloudflare Pages, with a Cloudflare Worker (`worker/worker.js`, single file, pasted by hand) holding the
@@ -71,7 +79,7 @@ TASK: Replace the site name everywhere it is visible, and nowhere it is not.
    The two must stay identical: scripts/verify.mjs fails the build when the app and the
    build disagree about the site's name.
 
-2. UPDATE index.html:39  →  <title>Amaturebae — amateur clips, each with its own page</title>
+2. UPDATE index.html:39  →  <title>AmateurBae — amateur clips, each with its own page</title>
    and the fallback title used by the shells in scripts/prerender.mjs (NEUTRAL_TITLE).
 
 3. UPDATE the catalogue page copy written by scripts/prerender.mjs:216 and the <h1> at :275
@@ -104,17 +112,17 @@ that are true of this site.
 ```
 TASK: Add an indexable content block to the prerendered home page.
 
-1. H1: "Amaturebae — Premium Amateur Videos & Clips"        (43 characters; range 41–70 met)
-   (or, if you want the brand twice as in your draft: "Amaturebae — Premium Amateur Videos &
-    Amaturebae Clips" = 54 characters; also in range). Note the home <h1> is generated from SITE_NAME
+1. H1: "AmateurBae — Premium Amateur Videos & Clips"        (43 characters; range 41–70 met)
+   (or, if you want the brand twice as in your draft: "AmateurBae — Premium Amateur Videos &
+    AmateurBae Clips" = 54 characters; also in range). Note the home <h1> is generated from SITE_NAME
     (scripts/prerender.mjs:275), and verify.mjs currently asserts H1 text only for clip pages (:1511)
     and category pages (:1102) — so whichever H1 you choose, add the home-page assertion.
 
 2. Meta description — must be 121–160 characters, measured, not assumed. Your draft measured
    186 and would fail your own checklist. Use one of:
-   a) "Amaturebae is authentic amateur video: real people, phone-filmed clips, 27 categories, new
+   a) "AmateurBae is authentic amateur video: real people, phone-filmed clips, 27 categories, new
        uploads daily. Free to watch in your browser, no sign-up."                     (148 chars)
-   b) "Watch authentic amateur clips on Amaturebae — real people, phone-filmed, 27
+   b) "Watch authentic amateur clips on AmateurBae — real people, phone-filmed, 27
        categories, new videos daily. Free in your browser, no account needed."        (146 chars)
 
 3. Body copy, ~600–800 words, in this shape (H2 then ≥2 H3 each):
@@ -275,8 +283,8 @@ require payment or an account marked as yours to do.
 
 | your text | corrected to | why |
 |---|---|---|
-| "AfterDark", "afterdark clips" throughout | "Amaturebae" | your instruction; the keyword phrase went with it |
-| H1 "…Premium Amateur Videos & Amaturebae Clips" (54) | either 54-char brand-twice or 43-char single | both fit your own 41–70 rule; pick one, it becomes a `verify.mjs` assertion |
+| "AfterDark", "afterdark clips" throughout | "AmateurBae" | your instruction; the keyword phrase went with it |
+| H1 "…Premium Amateur Videos & AmateurBae Clips" (54) | either 54-char brand-twice or 43-char single | both fit your own 41–70 rule; pick one, it becomes a `verify.mjs` assertion |
 | meta description (158 chars claimed) | 148 / 146 chars | your draft string measures **186**; it fails the 121–160 line in your own checklist |
 | `/categories/amateur-couples`, `/categories/solo-performers`, `/categories/curated`, `/creators`, `/search?q=` | `/browse/amateur/`, `/browse/solo…`, `/channel/<id>`, `/results?q=` | the routes you listed are not built by this app; `src/Root.tsx` and `scripts/seo.mjs` hold the real ones |
 | "Create Account / Upload Content / Connect with Creators / Leave comments, rate content" | removed | no accounts, no visitor uploads, no comments, no ratings exist on this site |
@@ -296,13 +304,69 @@ require payment or an account marked as yours to do.
 
 ---
 
-## 3. What I need from you
+## 3. The four questions, and what was answered
 
-1. **The form of the name** — `Amaturebae`? `AmateurBae`? `Amateur Bae`? Your domain is
-   `amateurbae.com` (spelled *amateur*), so `Amaturebae` will read as a typo in the title tag, in
-   `<h1>`, in the schema `name`, and in every bot message — and it will not match the searches people
-   type for your domain. Tell me which one you want and I will use it consistently.
-2. **Scope of the rename** — visible strings only (recommended), or docs too, or the four "do not
-   rename" items as well (each has a cost listed in §0).
-3. **Old descriptions** — rewrite *"Added to AfterDark."* out of clips already published, or leave the
-   history alone.
+Asked on 2026-12-13, answered the same day. The work in §4 follows these.
+
+1. **The form of the name** → **`AmateurBae`**. Offered as `AmateurBae` / `AmatureBae` / `Amateur Bae` /
+   `amateurbae`; the domain's spelling won, with the capital B kept so the wordmark reads as two words.
+   Nothing in the site or the docs says "Amaturebae" — that spelling would have been a typo inside the
+   one keyword the site exists for.
+2. **Scope of the rename** → **visible strings plus docs and README**, storage keys and infra names left
+   alone after being shown the cost of each.
+3. **Old descriptions** → **rewrite `"Added to AfterDark."` on the way out**, rather than leaving it or
+   republishing the thirteen clips.
+4. **The homepage content block** → **build it in this repo now**, not as a prompt for someone else.
+
+---
+
+## 4. What shipped against this brief (2026-12-13)
+
+`WORKER_BUILD` went to `2026-12-12.9`. The Worker is not deployed from here — paste
+`worker/worker.js` into Cloudflare and confirm `/health` answers
+`AmateurBae Telegram bot worker: ok · build 2026-12-12.9 · …`.
+
+**Batches 1–3 — the rename and the headings**
+
+| surface | before | now |
+|---|---|---|
+| `SITE_NAME` (`src/lib/site.ts`, `scripts/seo.mjs`) | `AfterDark` | `AmateurBae`, one name on both sides, asserted equal by `verify.mjs` |
+| `index.html` `<title>`, wordmark, `© 2026`, footer | hardcoded in 11 files | all read `SITE_NAME`; the old word appears in `src/` only inside `LEGACY_SITE_NAMES` |
+| share/copy text hashtag | `#afterdark` | `#amateurbae`, derived from `SITE_NAME` (`SITE_HASHTAG`) |
+| watch-page browser title suffix | `· AfterDark` | `· ${SITE_NAME}` (`src/lib/hooks.ts`) |
+| Worker `/health`, bot greeting, caption signature | `AfterDark` | `${SITE_BRAND}` |
+| stored descriptions | `… Added to AfterDark.` | rewritten at read time by `rebrandText()` in the Worker (feed + dashboard) and `brandText()` in the browser; KV records untouched |
+| README, `docs/telegram-bot-setup.md`, `docs/ai-caption-agent.md`, `docs/domain-migration.md`, OG cover | old brand | `AmateurBae`; `public/og-cover.jpg` regenerated (wordmark at 96 px so it clears the tile wall) |
+
+**Batch 2 — the content block.** `src/content/home.json`: an `<h1>` of 43 characters
+(`AmateurBae — Premium Amateur Videos & Clips`), a 144-character meta description, a 52-word lead and
+five sections — Browse by category / Every clip has its own page / What kind of content this is /
+Watching here / Your privacy and the age gate — 21 items, ~765 words of prose. Rendered twice from the
+one file: `src/components/HomeCopy.tsx` below the rails, and `homeCopyHtml()` (`scripts/seo.mjs`)
+injected into the prerendered `dist/index.html` so a crawler that runs no JavaScript reads a page
+instead of a brand name and 24 thumbnail links. `tsconfig.app.json` gained `resolveJsonModule` for the
+import. Batch 3 followed from it: the home document now has exactly one `<h1>`, and it is the copy's.
+
+**What the brief asked for and did not need:** robots.txt, sitemap.xml with `<lastmod>`, canonicals on
+every page, WebSite/Organization/VideoObject/ItemList/BreadcrumbList JSON-LD including SearchAction,
+`loading="lazy"` and alt text on cards — all of it already shipped; see §1's corrections. `logo.png`
+does not exist and `/og-cover.jpg` was used instead.
+
+**Still open, honestly:** WebP conversion of the thumbnails (needs `sharp` in CI or a build-time
+conversion the prerender can do — nothing here changes the JPEGs today), a `public/_headers` file,
+everything in Batch 4's Lighthouse targets, and all of Batch 7 (off-page), which is yours: accounts,
+submissions and outreach cannot be done from a repository.
+
+**Gates added, and what they would catch** (`scripts/verify.mjs`, `worker/test_local.mjs`):
+
+| check | the failure it exists to catch |
+|---|---|
+| the brand is one name; the Worker says the same thing | a rename that stops at the bundle, so `/health` and the caption still sign the old site |
+| `rebrandText` at both read paths; the KV record still holds the old word | a silent migration write, or a fix that only reached the public feed |
+| the eight `afterdark.*` keys and the two hash seeds are still there | a find-and-replace that logs the owner out, resets the 18+ answer and repaints every clip |
+| no built page prints `AfterDark`; the retired name survives in `src/` only inside `LEGACY_SITE_NAMES` | the old word shipping from a hardcoded component the rename missed |
+| one `<h1>` on the built home page, and it is the file's | a second heading bolted on top of the existing one |
+| home meta description 121-160 characters, brand first | the 186-character description that was in the brief |
+| every link in the content block is a route in `src/App.tsx` or a built category page | `/search?q=`, `/creators` and `/categories/…` — links that would 404 |
+| each sentence that names a feature the site lacks also negates it in the same breath | "join thousands of members" on the most-crawled page of a site with no accounts |
+| the class strings in `STATIC.homeCopy` appear in `HomeCopy.tsx` | the crawler's page and the human's page drifting apart |

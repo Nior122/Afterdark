@@ -541,7 +541,7 @@ rebuilt. Everything §2–§5 asked for is in place.
 
    ```bash
    curl -s https://afterdark-bot.<you>.workers.dev/health
-   # AfterDark Telegram bot worker: ok · build 2026-12-10.1 · site https://amateurbae.com
+   # AmateurBae Telegram bot worker: ok · build 2026-12-10.1 · site https://amateurbae.com
    node scripts/check-domain.mjs https://amateurbae.com --worker https://afterdark-bot.<you>.workers.dev
    ```
 

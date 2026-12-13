@@ -54,6 +54,7 @@ import {
   categoryPages,
   escapeHtml,
   feedToSeoVideo,
+  homeCopyHtml,
   INDEXNOW_KEY_DEFAULT,
   indexNowKey,
   indexNowKeyFile,
@@ -130,6 +131,15 @@ const headFor = (video, covers) =>
   buildHead(SITE_URL, video, { verification: VERIFICATION, cover: covers.get(video.id) || null })
 const withHead = (shell, head) => applyHead(shell, head, { basePath, preconnect: PRECONNECT })
 
+/**
+ * The home page's words are in `src/content/home.json` — the same file
+ * `src/components/HomeCopy.tsx` renders in the app. Until now the indexable home was a brand name and
+ * twenty-four thumbnail links: nothing for a query like "amateur pov videos" to rank on. Reading the
+ * file here instead of duplicating the sentences keeps the crawler's page and the human's page the
+ * same page, which is what `scripts/verify.mjs` then checks.
+ */
+const HOME_COPY = JSON.parse(readFileSync(join(root, 'src/content/home.json'), 'utf8'))
+const HOME_TITLE = HOME_COPY.h1
 const NEUTRAL_TITLE = `<title>${SITE_NAME}</title>`
 
 /**
@@ -144,7 +154,9 @@ const SHELL_HEAD = [
   ...(VERIFICATION ? [`<meta name="google-site-verification" content="${escapeHtml(VERIFICATION)}" />`] : []),
 ].join('\n    ')
 
-const NEUTRAL_DESCRIPTION = `${SITE_NAME} — every clip has its own page, with its own thumbnail and its caption. 18+ only.`
+// 121-160 characters, brand in the first five words, no invented counts — verify.mjs re-measures it.
+// The same string becomes og:description and twitter:description on the home card.
+const NEUTRAL_DESCRIPTION = HOME_COPY.description
 
 /**
  * A preview card for the site itself.
@@ -213,7 +225,7 @@ const HOME_JSONLD = `<script type="application/ld+json">${JSON.stringify(
 ).replace(/</g, '\\u003c')}</script>`
 
 const HOME_HEAD = [
-  `<title>${SITE_NAME} — short clips, each with its own page</title>`,
+  `<title>${escapeHtml(HOME_TITLE)}</title>`,
   `<meta name="robots" content="index, follow, max-image-preview:large" />`,
   `<link rel="canonical" href="${escapeHtml(`${SITE_URL}/`)}" />`,
   ...SITE_CARD,
@@ -272,8 +284,9 @@ function crawlLinks(videos) {
   return [
     `<div class="${STATIC.shell}">`,
     `<main class="${STATIC.main}">`,
-    `<h1 class="${STATIC.headingH1}">${escapeHtml(SITE_NAME)}</h1>`,
-    `<p class="${STATIC.headingSub}">${escapeHtml(NEUTRAL_DESCRIPTION)}</p>`,
+    // The content block from the build's own JSON. Its <h1> is the document's only H1, so the
+    // brand-name heading and its subtitle are replaced rather than duplicated underneath it.
+    homeCopyHtml(HOME_COPY),
     '<nav aria-label="Latest clips">',
     `  <ul class="${STATIC.list}">`,
     items,

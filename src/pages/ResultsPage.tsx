@@ -1,4 +1,5 @@
 import { Link, useSearchParams } from 'react-router-dom'
+import { SITE_NAME } from '../lib/site'
 import { Search, UserPlus, Check } from 'lucide-react'
 import PageHeading from '../components/PageHeading'
 import VideoRow from '../components/VideoRow'
@@ -109,7 +110,7 @@ export default function ResultsPage() {
               description={
                 video.description ??
                 [video.category, video.views, video.publishedAt].filter(Boolean).join(' ') +
-                  `. Watch ${video.title} in full on AfterDark.`
+                  `. Watch ${video.title} in full on ${SITE_NAME}.`
               }
             />
           ))}

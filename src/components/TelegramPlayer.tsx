@@ -153,7 +153,7 @@ export default function TelegramPlayer({ src, title, poster, duration, isPortrai
         allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
         referrerPolicy="no-referrer"
         // Deliberately NO allow-top-navigation* or allow-popups*: Telegram's
-        // internal channel/post links must not take viewers off AfterDark.
+        // internal channel/post links must not take viewers off AmateurBae.
         sandbox="allow-scripts allow-same-origin allow-presentation"
         allowFullScreen
       />

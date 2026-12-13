@@ -24,7 +24,7 @@
  */
 
 import { readFileSync } from 'node:fs'
-import { INDEXNOW_KEY_DEFAULT } from './seo.mjs'
+import { INDEXNOW_KEY_DEFAULT, SITE_NAME } from './seo.mjs'
 
 const argv = process.argv.slice(2)
 const flag = (name) => argv.includes(name)
@@ -72,7 +72,7 @@ if (origin.protocol !== 'https:' && !local && !INSECURE) {
  */
 const HEADERS = {
   'user-agent':
-    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 AfterDarkDomainCheck/1.0',
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 AmateurBaeDomainCheck/1.0',
   accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
   'accept-language': 'en',
 }
@@ -231,7 +231,11 @@ check('the homepage has exactly one canonical', (home.body.match(/rel="canonical
 check('its canonical is on this hostname', Boolean(canonical) && onSite(canonical), canonical)
 const homeOg = first(home.body, /<meta property="og:url" content="([^"]+)"/)
 check('og:url agrees with the canonical', !homeOg || homeOg === canonical, `${homeOg} vs ${canonical}`)
-check('the title names the site', /<title>[^<]*AfterDark/i.test(home.body), first(home.body, /<title>([^<]*)<\/title>/))
+// The name comes from scripts/seo.mjs, so this cannot pass on a site that has not been renamed yet —
+// which is the point of a deploy check. If the deployment still says "AfterDark", the build with the
+// rename in it has not gone out.
+check('the title names the site', new RegExp(`<title>[^<]*${SITE_NAME}`, 'i').test(home.body),
+  `${first(home.body, /<title>([^<]*)<\/title>/)} — deploy the build whose head carries ${SITE_NAME}`)
 check('the homepage is indexable', /<meta name="robots" content="index, follow/.test(home.body),
   first(home.body, /<meta name="robots" content="([^"]+)"/))
 check('the body is not an empty shell', /<div[^>]*id="root"[^>]*>\s*<[a-z]/i.test(home.body), 'nothing prerendered inside #root')

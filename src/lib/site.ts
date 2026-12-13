@@ -22,7 +22,40 @@ export const SITE_URL = (configured || (isLocalHost ? window.location.origin : D
   '',
 )
 
-export const SITE_NAME = 'AfterDark'
+/**
+ * The site's visible name: the wordmark, the `<title>` suffix, the OG site name, the JSON-LD
+ * `WebSite.name`, the hashtag the watch page prints. It is deliberately ONE string — this repo used
+ * to carry the brand in eleven places, which is how a rename becomes a half-done job.
+ *
+ * Two things it is NOT, both on purpose:
+ *   · the browser storage keys stay `afterdark.*` (src/lib/admin.ts, age.ts, settings.tsx,
+ *     theme.tsx, views.ts, telegramFeed.ts). Renaming those resets every visitor's 18+ answer and
+ *     theme and logs the owner out of the dashboard, for no SEO benefit whatsoever.
+ *   · the avatar/uploader hash seeds stay 'afterdark' (src/lib/avatars.ts:216, :256 and
+ *     src/lib/uploader.ts:26). They pick a channel's avatar and page by hashing the seed with the
+ *     video id — change the seed and every clip on the site silently changes face and channel.
+ * `scripts/verify.mjs` asserts both, so a future find-and-replace cannot do it quietly.
+ */
+export const SITE_NAME = 'AmateurBae'
+
+/** The brand as a hashtag: `#amateurbae`. Same source of truth as SITE_NAME. */
+export const SITE_HASHTAG = SITE_NAME.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+/**
+ * Names this site used before 2026-12-13. They are not typos to delete: clips published while the
+ * brand was AfterDark carry it inside their stored description ("… Added to AfterDark."), and the
+ * Worker rewrites that on the way out. This is the same rule for the browser, because `/api/videos`
+ * is cached at Cloudflare's edge and the live Worker is whatever was pasted last — so an old name can
+ * still arrive here, and it has no business being printed on a page after the rename.
+ */
+export const LEGACY_SITE_NAMES = ['AfterDark', 'Afterdark'] as const
+
+/** Replace retired brand names with the current one. Idempotent; leaves other text exactly alone. */
+export function brandText(text: string | undefined): string {
+  let out = text || ''
+  for (const legacy of LEGACY_SITE_NAMES) out = out.split(legacy).join(SITE_NAME)
+  return out
+}
 
 /**
  * Words for the URL, from a clip's title. Mirrored by `videoSlug()` in

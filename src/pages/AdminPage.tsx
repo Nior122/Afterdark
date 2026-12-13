@@ -39,7 +39,7 @@ import {
 import { captionHint, captionIssues, captionReason } from '../lib/captions'
 import { readFeedCacheMarkers, type FeedCacheProbe } from '../lib/feedcache'
 import { applyNeutralMeta } from '../lib/meta'
-import { adminPath, deployBase, watchPath, watchUrl } from '../lib/site'
+import { SITE_NAME, adminPath, deployBase, watchPath, watchUrl } from '../lib/site'
 import {
   AD_POP_ARM_MODES,
   AD_SLOT_NAMES,
@@ -160,7 +160,7 @@ export default function AdminPage() {
 
   useEffect(() => {
     applyNeutralMeta()
-    document.title = 'AfterDark — dashboard'
+    document.title = `${SITE_NAME} — dashboard`
   }, [])
 
   /** Ask, from this browser, whether a visitor's page can read the same settings. */

@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadCatalogue, loadCatalogueModule } from './load-catalogue.mjs'
-import { escapeHtml, videoHref } from './seo.mjs'
+import { escapeHtml, homeCopyHtml, SITE_NAME, STATIC, videoHref } from './seo.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'dist')
@@ -1050,11 +1050,235 @@ console.log('— category pages (the indexable ones)')
 
   // The title rule: brand only while it fits.
   check('seoTitle keeps the brand while the title fits 60 characters',
-    seoTitle('Short title') === 'Short title — AfterDark', seoTitle('Short title'))
+    seoTitle('Short title') === `Short title — ${SITE_NAME}`, seoTitle('Short title'))
   check('seoTitle drops the brand rather than cutting the searched words',
     seoTitle('POV MILF Slut With Huge Watermelons Takes On A Huge Cock [Kat Mar10]').length <= 60
-      && !seoTitle('POV MILF Slut With Huge Watermelons Takes On A Huge Cock [Kat Mar10]').includes('AfterDark'),
+      && !seoTitle('POV MILF Slut With Huge Watermelons Takes On A Huge Cock [Kat Mar10]').includes(SITE_NAME),
     seoTitle('POV MILF Slut With Huge Watermelons Takes On A Huge Cock [Kat Mar10]'))
+
+  /*
+   * The brand is AmateurBae. `amateurbae.com` is the domain the site actually runs on, and the name
+   * it shipped under here — AfterDark — was a mistake that had spread into eleven files, so the rule
+   * is not "did someone fix them" but "the build refuses to ship the old word".
+   *
+   * What deliberately keeps the old spelling, and what the checks below defend:
+   *   · browser storage keys (`afterdark.theme.v1` and friends) — renaming them resets every visitor's
+   *     18+ answer, theme, settings cache and dashboard login, and no crawler ever sees a key.
+   *   · the avatar/uploader hash seeds — they are inputs to a hash, so renaming one silently repaints
+   *     every clip and moves clips between channels.
+   *   · infra names: the `afterdark-bot` Worker hostname (baked into Pages, the Telegram webhook and
+   *     every /v/<id>/ link already sent in a chat) and `afterdark.test` in the local gates.
+   * Descriptions published while the old name was current carry it inside stored text, so both sides
+   * rewrite on read instead of migrating KV — the same trick the retired hashtags use, for the same
+   * reason: the records are the owner's and the edge cache is not ours to flush.
+   */
+  const LEGACY_NAME = 'AfterDark'
+  const siteTs = await readFile(join(root, 'src', 'lib', 'site.ts'), 'utf8')
+  const siteNameFromApp = /export const SITE_NAME = '([^']+)'/.exec(siteTs)?.[1] || ''
+  check('the brand is one name, and the app and the build agree on it',
+    siteNameFromApp === SITE_NAME && SITE_NAME === 'AmateurBae',
+    `app ${siteNameFromApp || 'none'} · build ${SITE_NAME}`)
+  check('the Worker says the same thing as the site',
+    new RegExp(`const SITE_BRAND = '${SITE_NAME}'`).test(workerSource),
+    'a rename that stops at the bundle leaves the caption, the /health line and the bot greeting behind')
+  check('the caption fallback signs the current brand',
+    workerSource.includes('`${lead}. Added to ${SITE_BRAND}.`'),
+    'every clip published from here on is written with the name in this line')
+  const readRewrites = (workerSource.match(/description: rebrandText\(dropRetiredHashtagsFromText\(/g) || []).length
+  check('the stored description is rewritten on the way out, at both read paths',
+    readRewrites === 2,
+    `${readRewrites} of 2 (/api/videos and the dashboard list) — KV is not migrated, so the fix has to be at read`)
+  check('the browser does the same for whatever the edge cached',
+    (await readFile(join(root, 'src', 'lib', 'telegramFeed.ts'), 'utf8'))
+      .includes('description: brandText(stripRetiredHashtagsFromText(description))')
+      && siteTs.includes("export const LEGACY_SITE_NAMES = ['AfterDark'"),
+    'the feed is edge-cached and the live Worker is whatever was pasted last')
+  check('the wordmark, the title suffix and the share hashtag all read from the one name',
+    (await readFile(join(root, 'src', 'components', 'BrandLogo.tsx'), 'utf8')).includes('{SITE_NAME}')
+      && (await readFile(join(root, 'src', 'lib', 'hooks.ts'), 'utf8')).includes('`${title} · ${SITE_NAME}`')
+      && siteTs.includes('SITE_NAME.toLowerCase()')
+      && (await readFile(join(root, 'src', 'pages', 'WatchPage.tsx'), 'utf8')).includes('#${SITE_HASHTAG}'),
+    'eleven hardcoded copies of a brand is how a rename ends up half-done')
+
+  // The things that must NOT have been renamed. A brand-wide find-and-replace is the obvious way to
+  // do this job and it is the one that costs real users their settings.
+  const keepKeys = [
+    ['src/lib/admin.ts', "afterdark.admin.v1"],
+    ['src/lib/age.ts', "afterdark.age.v1"],
+    ['src/lib/settings.tsx', "afterdark.mode.v1"],
+    ['src/lib/settings.tsx', "afterdark.settings.v2"],
+    ['src/lib/theme.tsx', "afterdark.theme.v1"],
+    ['src/lib/views.ts', "afterdark.session.v1"],
+    ['src/lib/views.ts', "afterdark.viewed.v1"],
+    ['src/lib/telegramFeed.ts', "afterdark.thumbs.v1"],
+  ]
+  for (const [file, key] of keepKeys) {
+    check(`the storage key ${key} keeps its name (${file})`,
+      (await readFile(join(root, file), 'utf8')).includes(key),
+      'renaming a key is a silent reset: age answer, theme, settings cache, dashboard login')
+  }
+  const seeds = [
+    ['src/lib/avatars.ts', "hashString(seed || 'afterdark')"],
+    ['src/lib/uploader.ts', "hashString(video.id || 'afterdark')"],
+  ]
+  for (const [file, seed] of seeds) {
+    check(`the hash seed ${seed.slice(11)} stays untouched (${file})`,
+      (await readFile(join(root, file), 'utf8')).includes(seed),
+      'it is an input to a hash — change it and every clip gets a new avatar and another channel')
+  }
+
+  // Nothing the visitor can see may still carry the old word. dist/ is the honest test: the source
+  // files legitimately name it in comments and in LEGACY_SITE_NAMES.
+  {
+    const htmlFiles = []
+    const walk = async (dir, prefix = '') => {
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const rel = `${prefix}${entry.name}`
+        if (entry.isDirectory()) await walk(join(dir, entry.name), `${rel}/`)
+        else if (entry.name.endsWith('.html')) htmlFiles.push(rel)
+      }
+    }
+    await walk(dist)
+    const pages = []
+    for (const file of htmlFiles.slice(0, 60)) pages.push([file, await read(file)])
+    const stale = pages.filter(([, html]) => html.includes(LEGACY_NAME)).map(([file]) => file)
+    check(`no built page still prints ${LEGACY_NAME}`,
+      stale.length === 0 && htmlFiles.length > 0,
+      `${stale.slice(0, 4).join(', ') || `clean across ${htmlFiles.length} pages`}`)
+  }
+  /*
+   * The home page has to be more than a name and thumbnails. Without prose a crawler has nothing to
+   * rank the entry page on, so `src/content/home.json` carries ~800 words and is rendered twice: as
+   * JSX by `src/components/HomeCopy.tsx`, and as markup injected into the prerendered
+   * `dist/index.html` by `homeCopyHtml()`. The checks below are about the copy being TRUE as much as
+   * about it existing — the site has no accounts, no uploads, no comments and no editorial team, so
+   * the usual SEO filler ("join thousands of members") would be a lie on the most crawled page of all.
+   */
+  const HOME = JSON.parse(readFileSync(join(root, 'src', 'content', 'home.json'), 'utf8'))
+  const homeHtmlText = homeCopyHtml(HOME)
+  const homeWords = (HOME.lead + ' ' + HOME.sections
+    .map((section) => `${section.lead} ${section.items.map((i) => i.p).join(' ')}`).join(' '))
+    .trim().split(/\s+/).length
+  check('the content block is the length a category page needs, not a wall',
+    homeWords >= 550 && homeWords <= 900 && HOME.sections.length >= 4 && HOME.sections.length <= 6,
+    `${homeWords} words in ${HOME.sections.length} sections`)
+  check('every section of it is about something this site has',
+    HOME.sections.every((section) => section.items.length >= 3 && section.items.every((item) => item.p.length > 80)),
+    'a heading over one thin sentence is the shape of a doorway page')
+
+  const homePage = await read('index.html')
+  const h1s = homePage.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/g) || []
+  check('the built home page has exactly one <h1>', h1s.length === 1, `${h1s.length}: ${h1s.join(' / ').slice(0, 120)}`)
+  check('that H1 is the words in the content file, brand included',
+    h1s.length === 1
+      && h1s[0].includes(escapeHtml(HOME.h1))
+      && h1s[0].toLowerCase().includes(SITE_NAME.toLowerCase())
+      && HOME.h1.length >= 20 && HOME.h1.length <= 70,
+    `${HOME.h1.length} chars · ${h1s[0] || 'none'}`.slice(0, 160))
+  const homeDescription = /<meta name="description" content="([^"]*)"/.exec(homePage)?.[1] || ''
+  check('the home meta description is the content file\'s, and fits 121-160 characters',
+    homeDescription === escapeHtml(HOME.description)
+      && HOME.description.length >= 121 && HOME.description.length <= 160
+      && HOME.description.startsWith(SITE_NAME),
+    `${homeDescription.length} chars in the page · ${HOME.description.length} in the file`)
+  check('the copy shipped into the built page, not only into the source',
+    homePage.includes(`<article class="${STATIC.homeCopy.article}">`)
+      && homePage.includes(escapeHtml(HOME.sections[HOME.sections.length - 1].h2))
+      && homePage.includes('</article>'),
+    'the prerender has to inject the block; the app renders it again after mount')
+  check('the prerendered home page still lists clips',
+    (homePage.match(/href="\/(?:watch|v)\//g) || []).length >= 5,
+    'the content block sits under the rails, not instead of them — a prose page with no clips is a different site')
+
+  // One source, two renderings: the app must not quietly fork the copy it shows people.
+  const copyComponent = await readFile(join(root, 'src', 'components', 'HomeCopy.tsx'), 'utf8')
+  const copyLib = await readFile(join(root, 'src', 'lib', 'homeCopy.ts'), 'utf8')
+  check('the app renders this same file rather than a second copy of it',
+    copyComponent.includes('../lib/homeCopy') && copyLib.includes("../content/home.json")
+      && copyLib.includes('homeCopy.sections'),
+    'two copies of a paragraph is how a page ends up saying two different things to a crawler and a person')
+  for (const [key, value] of Object.entries(STATIC.homeCopy)) {
+    check(`the class strings for the content block match (${key})`,
+      copyComponent.includes(value), value)
+  }
+  check('the H1 the app paints is the H1 the build paints',
+    copyComponent.includes('HOME_TITLE') && copyLib.includes('homeCopy.h1 as string'),
+    'verify the component reads the file, not that it happens to contain the same words today')
+
+  // Every link has to go somewhere. /browse/<slug>/ is a prerendered category page; the rest are
+  // routes declared in src/App.tsx. A content block full of 404s teaches a crawler to leave.
+  {
+    const appRoutes = await readFile(join(root, 'src', 'App.tsx'), 'utf8')
+    const slugs = new Set(CATEGORY_NAMES.map((name) => categorySlug(name)))
+    const bad = []
+    for (const section of HOME.sections) {
+      for (const item of section.items) {
+        const path = item.href.split('?')[0].replace(/\/$/, '') || '/'
+        if (path.startsWith('/browse/')) {
+          const slug = path.slice('/browse/'.length)
+          if (!slugs.has(slug)) bad.push(`${item.href} is not a category`)
+        } else if (path === '/') continue
+        // Routes are declared as <Route path="/explore" …>, with a leading slash and a
+        // double quote. Matching on the exact attribute rather than "does the file contain the
+        // word" is what makes this fail when someone deletes a page.
+        else if (!new RegExp(`path="${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:/:.*|:"?|")`).test(appRoutes)) {
+          bad.push(`${item.href} is not a route in src/App.tsx`)
+        }
+      }
+    }
+    check('every link in the content block goes to a page this site serves',
+      bad.length === 0, bad.slice(0, 4).join(' · ') || `${HOME.sections.reduce((n, x) => n + x.items.length, 0)} links checked`)
+    const h2s = HOME.sections.map((section) => section.h2)
+    check('every heading in the file reaches the built page',
+      h2s.every((h2) => homePage.includes(escapeHtml(h2))) && homePage.includes(escapeHtml(HOME.h1)),
+      h2s.filter((h2) => !homePage.includes(escapeHtml(h2))).join(', ') || `${h2s.length} sections`)
+    /*
+     * The copy must be TRUE, which is the part an SEO brief usually skips. This site has no accounts,
+     * no public uploads, no comments, no ratings and no staff — so a sentence may name those things
+     * only to say they are absent ("No sign-up, no login…", "There is no editorial team"). Every
+     * sentence is read on its own: one that mentions a feature the site does not have has to carry a
+     * negation in the same breath, or it is a claim about a product nobody is selling.
+     */
+    const FEATURES = /\b(join|sign[- ]?up|log ?in|account|subscribe|upload|comment|review|rating|editorial|thousands|members?)\b/i
+    const NEGATION = /\b(no|not|never|none|without|nothing|absent|free)\b/i
+    const sentences = (HOME.lead + ' ' + HOME.sections
+      .map((section) => [section.lead, ...section.items.map((item) => item.p)].join(' ')).join(' '))
+      .split(/(?<=[.?!])\s+/)
+      .map((sentence) => sentence.trim()).filter(Boolean)
+    const claims = sentences.filter((sentence) => FEATURES.test(sentence) && !NEGATION.test(sentence))
+    check('the content block claims nothing this site does not do',
+      claims.length === 0,
+      claims.slice(0, 2).join(' | ').slice(0, 150) || `${sentences.length} sentences, all of them about this site`)
+  }
+
+  // Where the old name may still live in `src/`: exactly one line, the LEGACY_SITE_NAMES list that
+  // rewrites it out of stored descriptions. Everything else has to have been renamed. Checking the
+  // source rather than the minified bundle is the honest version — the bundle legitimately contains
+  // that one array, and a count-based assertion there would break on the next rollup version.
+  {
+    const srcFiles = []
+    const walkSrc = async (dir, prefix = '') => {
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        if (entry.name === 'node_modules') continue
+        const rel = `${prefix}${entry.name}`
+        if (entry.isDirectory()) await walkSrc(join(dir, entry.name), `${rel}/`)
+        else if (/\.(ts|tsx)$/.test(entry.name)) srcFiles.push(rel)
+      }
+    }
+    await walkSrc(join(root, 'src'))
+    const strays = []
+    for (const file of srcFiles) {
+      const code = await readFile(join(root, 'src', file), 'utf8')
+      const hits = code.split('\n').filter((line) => line.includes(LEGACY_NAME))
+      const allowed = file === 'lib/site.ts'
+      if (hits.length && !allowed) strays.push(`${file}: ${hits.length}`)
+      if (hits.length && allowed && !hits.every((line) => line.includes('*') || line.includes('LEGACY_SITE_NAMES'))) {
+        strays.push(`${file}: the one allowed file must only name it in the list and its comment`)
+      }
+    }
+    check(`the retired name survives in src/ only as the string being rewritten out`,
+      strays.length === 0, strays.join(' · ') || 'one file, one array')
+  }
   check('category slugs are URL-safe and stable', categorySlug('4K Ultra HD') === '4k-ultra-hd'
     && categorySlug('Big  Ass!!') === 'big-ass', categorySlug('Big  Ass!!'))
 
