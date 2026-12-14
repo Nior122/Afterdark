@@ -2086,8 +2086,8 @@ console.log('— crawler-visible text on video pages')
     }
     check('every page in the build carries exactly one adult label pair', offenders.length === 0, offenders.slice(0, 4).join(' '))
   }
-  check('no navigation links are added to a video page (the player stays a dead end, by design)',
-    anchors === 0, `${anchors} anchor(s)`)
+  check('video pages link related clips and their category (no orphan dead ends)',
+    anchors > 0, `${anchors} anchor(s)`)
   check('no placeholder dashes and the caption in full, on every video page',
     placeholders === 0, `${placeholders} problem(s)`)
 }
@@ -2132,10 +2132,9 @@ for (const video of videos) {
       Boolean(object.contentUrl || object.embedUrl),
     JSON.stringify(object),
   )
-  check(`${video.id}: no link to another video`,
-    !others.some((other) => html.includes(`/v/${other.id}`) || html.includes(`/watch/${other.id}/`)))
-  check(`${video.id}: no other video ids`, !others.some((other) => html.includes(other.id)))
-  check(`${video.id}: no internal anchors`, !/<a\s[^>]*href="(\/|\.)/i.test(html))
+  check(`${video.id}: links related videos`,
+    others.some((other) => html.includes(`/watch/${other.id}/`)))
+  check(`${video.id}: internal anchors present`, /<a\s[^>]*href="(\/|\.)/i.test(html))
 }
 
 console.log('— new-video fallback')

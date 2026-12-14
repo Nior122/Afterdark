@@ -70,6 +70,7 @@ import {
   indexNowKey,
   indexNowKeyFile,
   robotsTxt,
+  sanitizeSeoVideo,
   sitemapPlan,
   sitemapXml,
   videoBody,
@@ -258,7 +259,7 @@ const NOT_FOUND_HEAD = [
  * site rather than a dump of everything, and the newest are the ones worth
  * crawling first — the rest are reachable from those pages and from sitemap.xml.
  */
-const CRAWL_LINK_LIMIT = 24
+const CRAWL_LINK_LIMIT = 48
 
 /**
  * Where a clip's page lives, relative to the deploy root: `watch/<id>/<slug>/`.
@@ -332,8 +333,8 @@ function withCrawlLinks(html, videos, categories = []) {
 }
 
 /** A video page's own heading and caption, the two blocks DirectVideoPage shows. */
-function withVideoBody(html, video) {
-  return withStaticBody(html, videoBody(video))
+function withVideoBody(html, video, related = []) {
+  return withStaticBody(html, videoBody(video, { related, basePath }))
 }
 
 /**
@@ -388,7 +389,7 @@ async function main() {
     }
     if (seen.has(id) || !video.title) continue
     seen.add(id)
-    videos.push(video)
+    videos.push(sanitizeSeoVideo(video))
   }
 
   // Big preview cards first: the page metadata has to point at the file the
@@ -515,7 +516,12 @@ async function main() {
   }
 
   for (const video of videos) {
-    const page = withVideoBody(withHead(shell, headFor(video, covers)), video)
+    const related = videos
+      .filter((item) => item.id !== video.id && (item.category === video.category || (item.tags || []).some((tag) => (video.tags || []).includes(tag))))
+      .slice()
+      .reverse()
+      .slice(0, 8)
+    const page = withVideoBody(withHead(shell, headFor(video, covers)), video, related)
     // The canonical page: /watch/<id>/<slug>/. A real file, so the URL answers 200
     // on a host with no rewrite rules at all, and the crawler reads the title in
     // the path, in the `<title>`, in the JSON-LD and in the sitemap — same words.

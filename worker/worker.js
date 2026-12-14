@@ -4895,7 +4895,7 @@ function inferCategory(...hints) {
     [/big\s*(dick|cock)|bbc/, 'Big Dick'],
     [/girl\s*on\s*girl|sapphic/, 'Lesbian'],
     [/step\s*(mom|mother)|housewife/, 'MILF'],
-    [/teen|college/, 'Amateur'],
+    [/college/, 'Amateur'],
     [/latina|latino|mexican|brazil/, 'Latina'],
     [/asian|japanese|korean|pinay|thai/, 'Amateur'],
     [/ebony|black\b/, 'Ebony'],
