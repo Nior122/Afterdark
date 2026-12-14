@@ -29,7 +29,7 @@
 
 // Same head the build writes (scripts/prerender.mjs) — one source of truth.
 // @ts-ignore — bundler resolves the .mjs; tsc never looks at this folder.
-import { applyHead, buildHead, feedToSeoVideo, shellRobotsFor, unusableTitle } from '../scripts/seo.mjs'
+import { applyHead, buildHead, feedToSeoVideo, shellRobotsFor, unusableTitle, videoBody } from '../scripts/seo.mjs'
 
 interface Env {
   VITE_TELEGRAM_FEED_URL?: string
@@ -369,9 +369,8 @@ async function serveVideo(context: Context, url: URL): Promise<Response> {
   }
 
   if (feed) {
-    const match = feed
-      .map((item) => feedToSeoVideo(item as any))
-      .find((video) => video && video.id === id)
+    const seoFeed = feed.map((item) => feedToSeoVideo(item as any)).filter(Boolean)
+    const match = seoFeed.find((video: any) => video && video.id === id)
     if (match) {
       // VITE_SITE_URL on the Pages project keeps canonicals pointed at the real
       // domain even when the site is also reachable elsewhere — and siteOrigin()
@@ -380,7 +379,15 @@ async function serveVideo(context: Context, url: URL): Promise<Response> {
       // reached through the new one.
       const siteUrl = siteOrigin(context.env, url)
       const head = buildHead(siteUrl, match, {})
-      const html = applyHead(shellHtml, head, {})
+      const related = seoFeed
+        .filter((item: any) => item.id !== match.id && (item.category === match.category || (item.tags || []).some((tag: string) => (match.tags || []).includes(tag))))
+        .slice()
+        .reverse()
+        .slice(0, 8)
+      const html = applyHead(shellHtml, head, {}).replace(
+        /<div id="root"><\/div>/,
+        `<div id="root">\n    ${videoBody(match, { related })}\n  </div>`,
+      )
       const headers: Record<string, string> = {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'public, max-age=60',
