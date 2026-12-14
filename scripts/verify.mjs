@@ -3469,7 +3469,7 @@ console.log('— the URL carries the title, and all three writers agree on it')
  * dates that had not happened yet.
  */
 {
-  const { SHELL_ROUTES, headersTxt, robotsTxt, shellRobotsFor, sitemapPlan, sitemapXml, unusableTitle, buildHead, normalizeSeoTitle } =
+  const { SHELL_ROUTES, headersTxt, isoDate, robotsTxt, shellRobotsFor, sitemapPlan, sitemapXml, unusableTitle, buildHead } =
     await import('./seo.mjs')
   const redirects = await readFile(join(root, 'public', '_redirects'), 'utf8')
   const middlewareSource = await readFile(join(root, 'functions', '_middleware.ts'), 'utf8')
@@ -3505,11 +3505,16 @@ console.log('— the URL carries the title, and all three writers agree on it')
     `${(headersFile.match(/X-Robots-Tag/g) || []).length} rule(s) for ${SHELL_ROUTES.length} route(s)`)
   // A mistake in the other direction is the one that hides the site: if a watch or
   // browse path ever lands on this list, the catalogue drops out of the index.
-  const isRealPage = (path) => /^\/watch\//.test(path) || /^\/browse\//.test(path) || /^\/v\/[^_]/.test(path) || path === '/'
+  // Probed through the matcher rather than compared against the list, because the
+  // dangerous entry is the one that *looks* safe: `{ path: '/watch', match: 'prefix' }`
+  // is not a page path, and an entry like that takes the entire catalogue out of the
+  // index while every name-based check still passes. So ask the real URLs.
+  const REAL_PAGES = ['/', '/watch/v-1/', '/watch/v-1/a-clip/', '/browse/pov/', '/v/v-1/', '/watch/v-1/a-clip/?t=40']
+  const swallowed = REAL_PAGES.filter((path) => shellRobotsFor(path))
   check('and no real page is on the noindex list',
-    SHELL_ROUTES.every((route) => !isRealPage(route.path)) &&
+    swallowed.length === 0 &&
       !/X-Robots-Tag/.test((headersFile.split('\n').find((line) => line.startsWith('/watch')) || '')),
-    SHELL_ROUTES.map((route) => route.path).join(' '))
+    swallowed.join(' '))
 
   // 2. Three mechanisms, one list. robots.txt is read by engines that ignore headers,
   //    the header is read by engines that ignore robots, and the middleware stamps it
@@ -3531,6 +3536,14 @@ console.log('— the URL carries the title, and all three writers agree on it')
   //    future is a claim Google can disprove, and its documented response is to stop
   //    trusting lastmod for the whole sitemap.
   const today = new Date().toISOString().slice(0, 10)
+  // The clamp, tested directly. With the seed dates fixed, nothing in `dist/` carries
+  // a future date any more, so a build that dropped the clamp would pass every check
+  // below and ship a future <lastmod> the moment a bot's clock drifted — which is the
+  // exact state the nine 2026-10-30 rows were in.
+  check('a date that has not happened yet cannot be shipped',
+    isoDate(new Date(Date.now() + 400 * 864e5).toISOString()).slice(0, 10) <= today &&
+      isoDate('2026-01-05') === '2026-01-05T00:00:00.000Z',
+    isoDate(new Date(Date.now() + 400 * 864e5).toISOString()))
   const lastmods = [...sitemap.matchAll(/<lastmod>([^<]+)<\/lastmod>/g)].map((m) => m[1])
   check('no <lastmod> is in the future', lastmods.length > 0 && lastmods.every((day) => day <= today),
     `${lastmods.filter((day) => day > today).join(' ')} vs today ${today}`)
@@ -3561,9 +3574,17 @@ console.log('— the URL carries the title, and all three writers agree on it')
       reasons.length === buildSide.length &&
         buildSide.every((reason, index) => (reason || '') === (reasons[index] || '')),
       JSON.stringify(buildSide) + ' vs ' + JSON.stringify(reasons))
-    check('and the mirror is declared as a mirror',
-      /src\/lib\/captions\.ts/.test(await readFile(join(root, 'scripts', 'seo.mjs'), 'utf8')),
-      'seo.mjs must say which file it is mirroring and why a copy exists')
+    // Scoped to the copied block: seo.mjs mentions captions.ts in three places, so a
+    // whole-file grep stays green after someone deletes the pointer from the very
+    // constants they are reading.
+    const seoSource = await readFile(join(root, 'scripts', 'seo.mjs'), 'utf8')
+    const mirrorBlock = seoSource.slice(
+      Math.max(0, seoSource.indexOf('const SEO_PLACEHOLDERS') - 500),
+      seoSource.indexOf('const SEO_DIGITS_ONLY') + 40,
+    )
+    check('and the mirror says where it came from',
+      seoSource.includes('const SEO_PLACEHOLDERS') && /src\/lib\/captions\.ts/.test(mirrorBlock),
+      'the constants copied out of captions.ts must name the file they came from')
   }
   {
     const plan = sitemapPlan([
@@ -3601,6 +3622,23 @@ console.log('— the URL carries the title, and all three writers agree on it')
     check('and a noindex page keeps the tags a chat preview needs',
       /og:title" content="Telegram video"/.test(head) && /og:image/.test(head),
       'noindex is a search-engine instruction, not a licence to break the card')
+  }
+  // The prose is part of the mechanism: an owner who reads "why is my index stuck at
+  // 8" in this repository has to be told what these two rules do, or they will undo
+  // them as noise. Same failure mode as every other doc check here — code that moves
+  // without the manual is code nobody deploys correctly.
+  {
+    const gsc = await readFile(join(root, 'docs', 'google-search-console.md'), 'utf8')
+    check('the Search Console doc explains the crawl surface in the same words the build uses',
+      gsc.includes('SHELL_ROUTES') && gsc.includes('sitemapPlan') &&
+        gsc.includes('Discovered') && gsc.includes('check-domain.mjs'),
+      'docs/google-search-console.md must name the two gates and the tool that reads them')
+    // Matched on prose rather than on `VITE_SITE_URL` (which appears throughout the
+    // file, so asserting it would pass vacuously): the section has to say plainly that
+    // two of the fixes live outside the repository.
+    check('and says out loud which half is not in this repository',
+      gsc.includes('not* in this repository') && gsc.includes('Request indexing'),
+      'the owner has to be able to tell a repo fix from a dashboard click')
   }
   check('shellRobotsFor answers the list, not a pattern',
     shellRobotsFor('/shorts') === 'noindex, follow' && shellRobotsFor('/results?q=anything') === 'noindex, follow' &&
