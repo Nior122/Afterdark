@@ -22,9 +22,15 @@
  *                            links to them inside #root, where the app replaces
  *                            them on mount (see CRAWL_LINK_LIMIT)
  *   dist/404.html            same shell, for unknown paths on static hosts
- *   dist/sitemap.xml         every video URL + <lastmod> + poster (image ext.)
- *   dist/robots.txt          allow all crawlers, keep /admin out, point at the
- *                            sitemap
+ *   dist/sitemap.xml         the indexable video URLs + <lastmod> + poster (image
+ *                            ext.) — clipped by sitemapPlan() so a page that cannot
+ *                            be told apart from its neighbours is not advertised
+ *   dist/robots.txt          allow all crawlers, keep /admin out, say which paths are
+ *                            not pages, point at the sitemap
+ *   dist/_headers            X-Robots-Tag: noindex, follow for the app's view modes
+ *                            (/shorts, /results …) — the same SHELL_ROUTES list, and
+ *                            the only instrument that can tell them from `/`, because
+ *                            the host answers all of them with this one document
  *
  * Video pages and the sitemap are generated from the catalogue plus the bot
  * feed at build time, so a freshly published video needs a rebuild before its
@@ -58,11 +64,13 @@ import {
   categoryPages,
   escapeHtml,
   feedToSeoVideo,
+  headersTxt,
   homeCopyHtml,
   INDEXNOW_KEY_DEFAULT,
   indexNowKey,
   indexNowKeyFile,
   robotsTxt,
+  sitemapPlan,
   sitemapXml,
   videoBody,
   videoHref,
@@ -571,8 +579,33 @@ function dropGoogleTag(html, where) {
     'utf8',
   )
 
+  // The sitemap is a promise about quality, not a list of everything that exists:
+  // a `<loc>` for a clip titled `Telegram video` asks Google to spend one of its
+  // scarce crawls on a page that cannot be told apart from twenty-eight others.
+  // sitemapPlan() keeps those out (and out of the count below), which is also why
+  // the number printed here can be smaller than the number of video pages built —
+  // the page stays live for anyone holding a link, and comes back to the sitemap
+  // the moment the clip is captioned in the dashboard and the site is rebuilt.
+  const plan = sitemapPlan(videos)
   await writeFile(join(dist, 'sitemap.xml'), sitemapXml(SITE_URL, videos, covers, { categories }), 'utf8')
   await writeFile(join(dist, 'robots.txt'), robotsTxt(SITE_URL), 'utf8')
+  // The header rules for the paths that are not pages. `_redirects` hands
+  // /shorts, /results, /library … the catalogue document, so only an HTTP header can
+  // tell them apart from `/` — and `functions/_middleware.ts` stamps the same list
+  // from scripts/seo.mjs for the responses it builds itself.
+  await writeFile(join(dist, '_headers'), headersTxt(), 'utf8')
+
+  if (plan.withheld.length) {
+    const counts = plan.withheld.reduce((all, item) => {
+      all[item.reason] = (all[item.reason] || 0) + 1
+      return all
+    }, {})
+    console.log(
+      `⚠️  sitemap: ${plan.withheld.length} of ${videos.length} clip(s) withheld — ${Object.entries(counts)
+        .map(([reason, count]) => `${count} ${reason}`)
+        .join(', ')}\n    they are still built and still open for anyone with the link; caption them in /admin (the\n    "Needs a caption" filter) and this line goes away on the next build`,
+    )
+  }
 
   // IndexNow ownership file. The bot submits URLs with the same key; an engine that
   // cannot read this file answers every submission with 403 and says nothing else,
@@ -607,9 +640,10 @@ function dropGoogleTag(html, where) {
   console.log(
     `✓ prerendered ${videos.length} video page(s) + ${categories.length} category page(s) (${categories
       .map((page) => page.name)
-      .join(', ') || 'none with 2+ clips'}) + the catalogue page, admin page, sitemap.xml (${
-      videos.length + categories.length + 1
-    } URL${videos.length === 0 ? '' : 's'}) and robots.txt for ${SITE_URL}`,
+      .join(', ') || 'none with 2+ clips'}) + the catalogue page, admin page, robots.txt, _headers
+      and sitemap.xml (${
+      plan.keep.length + categories.length + 1
+    } URL${plan.keep.length === 0 ? '' : 's'}) for ${SITE_URL}`,
   )
 }
 

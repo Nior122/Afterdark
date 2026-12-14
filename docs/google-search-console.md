@@ -389,6 +389,62 @@ grow from "1 page" to roughly `1 + categories + videos`; **Pages → Crawled –
 currently not indexed** is the list to read weekly, and its cause is described in
 section 9.
 
+## 8b · "Discovered 251, crawled 18": where the extra URLs come from
+
+The numbers as reported: **~251 discovered, 18 crawled ("seen"), 8 indexed, 10 not
+indexed.** Read them in this order, because the first one is a misreading:
+
+1. **`sitemap.xml` holds 27 URLs** (1 catalogue + 13 categories + 13 clips on the
+   build in this repo). A sitemap of 27 cannot yield 251 "discovered". So the 251 are
+   **not** the sitemap — that bucket is *every URL Google found by following links*,
+   past and present, on the property. Confirm with **Pages → Indexing → Pages → the
+   "Discovered – currently not indexed" row → "Learn more" → EXPORT** and read the
+   URLs. That list is the actual diagnosis; everything below is what this repository
+   can do about it.
+2. **18 crawled out of 251 is the real number to fix.** Google is not spending
+   crawls here. That is normal for a young adult site (section 9), and it is made
+   worse by every junk URL on the host, because crawl budget is spent on whatever is
+   in front of it.
+3. **8 indexed of 18 crawled** means half of what Google *did* look at was rejected.
+   For a page Google crawled and then declined, the cause is almost never markup —
+   it is the title/description collision in section 10.
+
+### What the 251 usually turns out to be, and what now stops each one
+
+| shape in the export | what it is | fixed in this repo by |
+| --- | --- | --- |
+| `/shorts`, `/explore`, `/trending`, `/library`, `/history`, `/results`, `/channel/…` | the app's own view modes: no file, so the host answers them with the home page | `SHELL_ROUTES` → `dist/_headers` (`X-Robots-Tag: noindex, follow`), the `Noindex:` lines in `robots.txt`, and the same header from `functions/_middleware.ts` |
+| `?utm_source=…`, `?s=…`, `?src=…`, `?q=…` | parameter variants, most of them invented by Google after it found the first one | `Disallow: /*?*` in `robots.txt` |
+| `/v/<id>/` | the pre-slug alias, still live for links already posted | unchanged on purpose: it canonicals to the watch URL (section 4b) |
+| a `.pages.dev` or `www.` copy | a host that answers instead of moving | the host `301` in `canonicalHop()` — **only** if `VITE_SITE_URL` is set on the Pages project (section 1) |
+| an old clip that no longer exists | deleted or unpublished clip | nothing to do; it ages out, or use the Removals tool |
+| a page whose title is `Telegram video` | the caption backlog | `sitemapPlan()` withholds it from the sitemap and `buildHead()` marks it `noindex, follow` |
+
+### The two knobs that are *not* in this repository
+
+* **`VITE_SITE_URL` on the Pages project.** Set it or the build canonicalises
+  whatever host answered, and every `.pages.dev` alias becomes a full indexable copy
+  of the site. `node scripts/check-domain.mjs https://amateurbae.com` says so in one
+  line; so does the `⚠️ VITE_SITE_URL is not set` warning in the build log.
+* **Search Console itself.** After deploying: re-submit the sitemap, then **URL
+  Inspection → Request indexing** on `/`, two category pages and three captioned
+  clip pages. Ten requests, not two hundred — the queue is small by design, and
+  requesting junk URLs is how the useful ones wait.
+
+### Proof, from the same machine that built it
+
+```bash
+VITE_SITE_URL=https://amateurbae.com npm run build
+npm run verify            # the header file, the robots list, the sitemap gate, <lastmod>
+npm run verify:middleware # the noindex header on every view mode, and on a caption-less live clip
+node scripts/check-domain.mjs http://127.0.0.1:4173 --insecure   # local dist/, including "— the crawl surface"
+node scripts/check-domain.mjs https://amateurbae.com             # the live host, same questions
+```
+
+`scripts/serve-dist.mjs` now reads `dist/_redirects` and `dist/_headers`, so the local
+preview answers `/shorts` the way Pages does (200, shell, `noindex, follow`) instead of
+404ing — which is what makes the last two lines comparable.
+
 ## 9 · Realistic expectations for an adult site
 
 - Google's SafeSearch filters adult content out of most mainstream queries and

@@ -344,6 +344,132 @@ if (check('robots.txt answers', robots.ok && robots.status === 200, robots.ok ? 
   check('robots allows the crawlers', /User-agent:\s*\*/i.test(robots.body))
 }
 
+// --------------------------------------------------- the crawl surface ----
+//
+// "Discovered – currently not indexed" is the bucket that fills from the *links on
+// the pages*, not from sitemap.xml — a sitemap with 27 entries cannot produce 251
+// discovered URLs on its own. What produces them is everything a crawler can follow
+// and then decide not to keep: the app's own view modes (which have no file, so the
+// host answers them with the home page), every parameter shape Google tries after it
+// finds one, and any alias host that answers instead of moving.
+//
+// So this walks the surface a crawler sees and splits it three ways: listed, marked
+// out of the index, or **an unlabelled duplicate**. The last column is the one to
+// work through, and it is the only one this repository can fix.
+console.log('\n\u2014 the crawl surface (what a crawler can reach beyond the sitemap)')
+{
+  const { SHELL_ROUTES, shellRobotsFor } = await import('./seo.mjs')
+  // A canonical is the same claim on any host, and this script is routinely pointed
+  // at a local `dist/` whose canonicals still name the production domain (that is the
+  // build, not the host). Every comparison below is therefore on PATHS, never URLs.
+  const pathKey = (value) => {
+    try { return new URL(value, siteBase + '/').pathname.replace(/\/+$/, '') || '/' } catch { return String(value) }
+  }
+  const listed = new Set(locs.map(pathKey))
+  const noindexInBody = (html) => /<meta name="robots" content="[^"]*noindex/i.test(html)
+  const robotsLine = (directive) => all(robots.body || '', new RegExp(`^${directive}:\\s*(\\S+)`, 'gmi'))
+  const blockedPaths = [...robotsLine('Disallow'), ...robotsLine('Noindex')]
+  const blockedByRobots = (pathname) =>
+    /\?/.test(pathname) ? /\*\?/.test(robots.body || '') : blockedPaths.some((rule) => {
+      const base = rule.replace(/\/\*$/, '').replace(/\*.*$/, '')
+      return base && (pathname === base || pathname.startsWith(`${base}/`))
+    })
+
+  /** What one URL says it is. */
+  const classify = async (href) => {
+    const response = await grab(href)
+    if (!response.ok) return { href, status: 0, error: response.error }
+    const canonical = first(response.body, /<link rel="canonical" href="([^"]+)"/)
+    const title = first(response.body, /<title>([^<]*)<\/title>/)
+    return {
+      href,
+      status: response.status,
+      tag: response.robotsHeader || '',
+      canonical,
+      title,
+      metaNoindex: noindexInBody(response.body),
+      body: response.body,
+    }
+  }
+  const indexable = (page) =>
+    page.status === 200 && !/noindex/i.test(page.tag) && !page.metaNoindex
+
+  // 1. The routes the app routes and the site has no page for. They must say so in
+  //    the header, because the bytes they serve are the home page's bytes.
+  const shells = []
+  for (const route of SHELL_ROUTES) {
+    const probe = route.path === '/admin' ? '/admin/' : route.path
+    shells.push(await classify(`${siteBase}${probe}`))
+  }
+  const leaky = shells.filter((page) => indexable(page) && !blockedByRobots(new URL(page.href).pathname))
+  check('every view-mode route is labelled out of the index', leaky.length === 0,
+    leaky.map((page) => `${page.href.replace(siteBase, '')} ${page.status}`).join(' '))
+  const gone = shells.filter((page) => page.status >= 400 || page.status === 0)
+  if (gone.length) note('routes that do not answer here', gone.map((page) => `${page.href.replace(siteBase, '')} ${page.status || page.error}`).join(' '))
+  // The reverse mistake is the one that empties the site: a real page on the list.
+  check('and no listed clip or category page is noindex',
+    shells.every((page) => (!page.href.includes('/watch/') && !page.href.includes('/browse/')) || indexable(page)))
+
+  // 2. Every link the home page hands out. This is the frontier Google works from,
+  //    so anything here that is neither listed nor labelled is a URL that will be
+  //    discovered and then set aside.
+  const hrefs = home.ok ? all(home.body, /<a[^>]+href="([^"#]+)"/g) : []
+  const sameOrigin = hrefs
+    .map((href) => { try { return new URL(href, siteBase + '/') } catch { return null } })
+    .filter(Boolean)
+    .filter((url) => url.origin === origin.origin && !url.pathname.startsWith('/assets/'))
+    .map((url) => url.pathname + url.search)
+  const unique = [...new Set(sameOrigin)]
+  const unlabelled = []
+  for (const path of unique.slice(0, 40)) {
+    if (listed.has(pathKey(path))) continue
+    if (blockedByRobots(path)) continue
+    const page = await classify(`${siteBase}${path}`)
+    // Reachable, indexable, not listed — and its own canonical names a DIFFERENT
+    // path: that is Google's "Duplicate, Google chose different canonical" line, and
+    // the reason a crawl budget goes to a page nobody asked for.
+    if (indexable(page) && page.canonical && pathKey(page.canonical) !== pathKey(path)) {
+      unlabelled.push(`${path} -> canonical ${pathKey(page.canonical)}`)
+    }
+  }
+  note('links on the home page', `${unique.length} same-origin, ${listed.size} listed in sitemap.xml`)
+  if (unlabelled.length) {
+    for (const line of unlabelled.slice(0, 12)) note('reachable, indexable, not its own canonical', line)
+    check('nothing on the page is an unlabelled duplicate of another URL', false, `${unlabelled.length} found`)
+  } else {
+    check('nothing on the page is an unlabelled duplicate of another URL', true)
+  }
+
+  // 3. The parameter shapes. Google invents these once it sees one query URL that
+  //    answers 200, and an unbounded set of them is what a "Discovered" backlog of
+  //    hundreds is normally made of.
+  for (const probe of ['/?utm_source=google', '/results?q=test', '/browse/pov/?sort=newest']) {
+    const page = await classify(`${siteBase}${probe}`)
+    const path = new URL(page.href).pathname + new URL(page.href).search
+    const handled = !page.ok || page.status >= 400 || blockedByRobots(path) || !indexable(page)
+    check(`${probe} is not a second copy of a page`, handled,
+      `${page.status} tag=${page.tag || 'none'} canonical=${(page.canonical || '').replace(siteBase, '') || 'none'}`)
+  }
+
+  // 4. <lastmod> is the field that decides what gets re-crawled; a future date makes
+  //    Google stop trusting it for the whole file.
+  const lastmods = all(sitemap.body || '', /<lastmod>([^<]+)<\/lastmod>/g)
+  const future = lastmods.filter((day) => day > new Date().toISOString().slice(0, 10))
+  check('no <lastmod> claims a date that has not happened', lastmods.length === 0 || future.length === 0,
+    future.slice(0, 3).join(' '))
+  // Title collisions are the other half of "Discovered – currently not indexed": a
+  // page whose title repeats another's has nothing to be indexed for.
+  const titles = new Map()
+  for (const loc of locs.slice(0, 30)) {
+    const page = await classify(loc)
+    if (page.title) titles.set(page.title, (titles.get(page.title) || 0) + 1)
+  }
+  const dupeTitles = [...titles].filter(([, count]) => count > 1)
+  check('listed pages have distinct titles', dupeTitles.length === 0,
+    dupeTitles.slice(0, 3).map(([title, count]) => `${count}\u00d7 ${title}`).join(' | '))
+  if (locs.length > 30) note('spot-checked 30 of the listed pages for title collisions')
+}
+
 // -------------------------------------------------- IndexNow key file ----
 // The one file whose absence is invisible in the app and total for the engine: with it
 // missing, every submission the Worker makes is answered 403 and Bing keeps indexing
