@@ -4,7 +4,7 @@ import { asset } from '../lib/asset'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Check, Film, Image as ImageIcon, Link2, Loader2, X } from 'lucide-react'
-import { CATEGORIES } from '../data/seed'
+import CategorySelect from './CategorySelect'
 import { useEscape } from '../lib/hooks'
 import { useStore } from '../lib/store'
 import { fetchTelegramPoster, guessThumbnail, parseDuration, resolveSource, telegramPost } from '../lib/video'
@@ -14,7 +14,9 @@ interface CreateModalProps {
   onClose: () => void
 }
 
-const CATEGORY_OPTIONS = CATEGORIES.filter((category) => category !== 'All')
+// The category vocabulary lives in the picker (components/CategorySelect.tsx), which reads
+// it from the same seed the browse pages and the Worker do — this dialog used to keep its own
+// copy of that list in a <select>, and a select is why a clip could only ever have one row.
 
 export default function CreateModal({ open, onClose }: CreateModalProps) {
   const { addVideo } = useStore()
@@ -24,7 +26,9 @@ export default function CreateModal({ open, onClose }: CreateModalProps) {
   const [title, setTitle] = useState('')
   const [thumbnail, setThumbnail] = useState('')
   const [duration, setDuration] = useState('')
-  const [category, setCategory] = useState<string>('POV')
+  // The rows this clip will be filed under, main row first. `categories[0]` is what the
+  // card credits an uploader with, so the order is the owner's decision, not a detail.
+  const [categories, setCategories] = useState<string[]>(['POV'])
   const [error, setError] = useState('')
   const [fetching, setFetching] = useState(false)
   const [fetchedPoster, setFetchedPoster] = useState('')
@@ -50,7 +54,7 @@ export default function CreateModal({ open, onClose }: CreateModalProps) {
       setTitle('')
       setThumbnail('')
       setDuration('')
-      setCategory('POV')
+      setCategories(['POV'])
       setError('')
       setFetchedPoster('')
     }
@@ -124,7 +128,8 @@ export default function CreateModal({ open, onClose }: CreateModalProps) {
       title,
       videoUrl: rawUrl,
       channelId: '',
-      category,
+      category: categories[0],
+      categories,
       duration: parseDuration(duration) ?? duration.trim() ?? '',
       thumbnail: previewThumb,
     })
@@ -254,21 +259,18 @@ export default function CreateModal({ open, onClose }: CreateModalProps) {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label htmlFor="video-category" className="mb-1.5 block text-[13px] font-semibold text-ink">
-                  Category
-                </label>
-                <select
-                  id="video-category"
-                  value={category}
-                  onChange={(event) => setCategory(event.target.value)}
-                  className="h-11 w-full rounded-lg border border-line bg-surface px-3 text-[14px] text-ink transition focus:border-brand-500 focus:ring-4 focus:ring-brand-100"
-                >
-                  {CATEGORY_OPTIONS.map((option) => (
-                    <option key={option} value={option}>
-                      {option}
-                    </option>
-                  ))}
-                </select>
+                <span className="mb-1.5 block text-[13px] font-semibold text-ink">
+                  Categories{' '}
+                  <span className="font-normal text-muted">(the first is the main one)</span>
+                </span>
+                {/*
+                  The same chips editor the owner dashboard uses, so a clip added from a
+                  link can be filed in more than one browse row at the moment it is created
+                  instead of needing a second edit afterwards. A single <select> could only
+                  ever hold one value, which is the whole reason this dialog used to need a
+                  follow-up trip to /admin.
+                */}
+                <CategorySelect value={categories} onChange={setCategories} />
               </div>
               <div>
                 <label htmlFor="video-duration" className="mb-1.5 block text-[13px] font-semibold text-ink">

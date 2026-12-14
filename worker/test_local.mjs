@@ -3714,7 +3714,7 @@ async function main() {
       JSON.stringify({ texts: sentMessages.map((m) => (m.text || '').slice(0, 40)), ids: draftIds() }))
     check('and it prints the card, so one tap is still enough to publish',
       /🆕 Upload — waiting for you/.test(lastText()) && buttons().join('|').includes('✅ Publish=p:') &&
-        buttons().join('|').includes('🏷 Tags=t:') && buttons().join('|').includes('📂 Category=c:'),
+        buttons().join('|').includes('🏷 Tags=t:') && buttons().join('|').includes('📂 Categories=c:'),
       JSON.stringify({ text: lastText().slice(0, 60), buttons: buttons() }))
     const walked = await stored(walkId)
     check('the cancelled clip is still marked as needing its caption',

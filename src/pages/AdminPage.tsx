@@ -23,12 +23,15 @@ import {
   X,
 } from 'lucide-react'
 import { CATEGORIES } from '../data/seed'
+import CategorySelect from '../components/CategorySelect'
 import {
   admin,
   adminConfigured,
   AdminError,
+  categoriesOf,
   getToken,
   setToken,
+  withCategories,
   workerMissingFields,
   type AdminDailyViews,
   type KvStats,
@@ -222,7 +225,7 @@ export default function AdminPage() {
    * list computes separately and the raw record does not carry — are left alone, so a
    * rename never blanks a row's count.
    */
-  const EDITED_FIELDS = ['title', 'category', 'description', 'tags'] as const
+  const EDITED_FIELDS = ['title', 'category', 'categories', 'description', 'tags'] as const
   const applyVideoEdit = useCallback(
     (
       id: string,
@@ -279,10 +282,14 @@ export default function AdminPage() {
     setVideos((prev) => prev.filter((video) => !gone.has(video.id)))
     setViewsTotal((total) => Math.max(0, total - removedViews))
   }, [])
-  const applyVideoCategoryLocally = useCallback((ids: string[], category: string) => {
+  const applyVideoCategoriesLocally = useCallback((ids: string[], categories: string[]) => {
     const moved = new Set(ids)
-    if (!moved.size) return
-    setVideos((prev) => prev.map((video) => (moved.has(video.id) ? { ...video, category, updatedAt: Date.now() } : video)))
+    if (!moved.size || !categories.length) return
+    setVideos((prev) =>
+      prev.map((video) =>
+        moved.has(video.id) ? { ...withCategories(video, categories), updatedAt: Date.now() } : video,
+      ),
+    )
   }, [])
 
   const loadAll = useCallback(async () => {
@@ -831,18 +838,27 @@ export default function AdminPage() {
               )
             })
           }
-          onBulkCategory={(ids, category) =>
+          onBulkCategory={(ids, category, mode) =>
             run('bulk-category', async () => {
-              const result = await admin.bulkPatchVideos(ids, { category })
-              // Adopt the saved rows when the Worker sends them; otherwise patch the
-              // category in place. Either way: no full re-list.
-              if (result.videos.length) applyVideosFromServer(result.videos)
-              else applyVideoCategoryLocally([...result.updated, ...result.missing], category)
-              setNotice(
-                `Moved ${result.updated.length} video${result.updated.length === 1 ? '' : 's'} to ${category}` +
-                  (result.missing.length ? ` · ${result.missing.length} were already gone` : '') +
-                  '.',
+              // Two different intentions, one bar: MOVE refiles the clip (its main row and
+              // its uploader credit change), ADD gives every selected clip another row and
+              // leaves each one's existing rows exactly as they were. Getting this wrong on
+              // 130 clips is not recoverable, so the button says which one it is doing.
+              const result = await admin.bulkPatchVideos(
+                ids,
+                mode === 'add' ? { addCategories: [category] } : { category },
               )
+              // Adopt the saved rows when the Worker sends them; otherwise patch in place.
+              // Either way: no full re-list.
+              if (result.videos.length) applyVideosFromServer(result.videos)
+              else if (mode === 'move') applyVideoCategoriesLocally([...result.updated, ...result.missing], [category])
+              setNotice(
+                mode === 'add'
+                  ? `Added ${result.updated.length} video${result.updated.length === 1 ? '' : 's'} to ${category}`
+                  : `Moved ${result.updated.length} video${result.updated.length === 1 ? '' : 's'} to ${category}` +
+                    ' (their old category is gone)'
+              )
+              if (result.missing.length) setNotice((prev) => `${prev} · ${result.missing.length} were already gone`)
             })
           }
         />
@@ -1506,10 +1522,10 @@ function VideoManager({
   videos: AdminVideo[]
   viewsTotal: number
   busy: string
-  onSave: (id: string, patch: { title?: string; category?: string }) => Promise<boolean>
+  onSave: (id: string, patch: { title?: string; category?: string; categories?: string[] }) => Promise<boolean>
   onDelete: (id: string) => Promise<boolean>
   onBulkDelete: (ids: string[]) => Promise<boolean>
-  onBulkCategory: (ids: string[], category: string) => Promise<boolean>
+  onBulkCategory: (ids: string[], category: string, mode: 'add' | 'move') => Promise<boolean>
   /** Re-read the catalogue. Everything else here updates the rows in place. */
   onRefresh: () => void
 }) {
@@ -1522,6 +1538,10 @@ function VideoManager({
   const [draftTitle, setDraftTitle] = useState('')
   const [confirming, setConfirming] = useState<string | null>(null)
   const [bulkCategory, setBulkCategory] = useState('')
+  // 'add' cannot destroy anything, so it is the default; 'move' replaces each clip's main
+  // row, and with it the uploader credit that comes from it. Before multi-category that was
+  // the only thing this bar could do, and it did it to everything selected.
+  const [bulkMode, setBulkMode] = useState<'add' | 'move'>('add')
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false)
   const [copiedId, setCopiedId] = useState('')
 
@@ -1543,7 +1563,10 @@ function VideoManager({
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase()
     const list = videos.filter((video) => {
-      if (categoryFilter && video.category !== categoryFilter) return false
+      // Membership, not just the main row: filtering by MILF has to show the clip the owner
+      // tagged `#MILF` while filing it under POV, or the filter miscounts every page that a
+      // clip reaches through its second category.
+      if (categoryFilter && !categoriesOf(video).includes(categoryFilter)) return false
       if (onlyCaptions && !captionFlags.get(video.id)?.length) return false
       if (!needle) return true
       return [video.id, video.title, video.category, video.site || '', (video.tags || []).join(' ')]
@@ -1606,7 +1629,7 @@ function VideoManager({
 
   async function bulkRecategorise() {
     if (!bulkCategory) return
-    const ok = await onBulkCategory(selectedIds, bulkCategory)
+    const ok = await onBulkCategory(selectedIds, bulkCategory, bulkMode)
     if (ok) {
       setSelected(new Set())
       setBulkCategory('')
@@ -1719,12 +1742,21 @@ function VideoManager({
           <Layers size={14} className="text-brand-600" />
           <span className="text-[12px] font-bold text-brand-700">{selected.size} selected</span>
           <select
+            value={bulkMode}
+            aria-label="What to do with the category chosen next"
+            onChange={(event) => setBulkMode(event.target.value as 'add' | 'move')}
+            className="h-8 rounded-md border border-line bg-surface px-2 text-[12px] text-ink"
+          >
+            <option value="add">Add to</option>
+            <option value="move">Move to (replaces)</option>
+          </select>
+          <select
             value={bulkCategory}
             aria-label="Category for the selection"
             onChange={(event) => setBulkCategory(event.target.value)}
             className="h-8 rounded-md border border-line bg-surface px-2 text-[12px] text-ink"
           >
-            <option value="">Recategorise to…</option>
+            <option value="">category…</option>
             {CATEGORY_OPTIONS.map((category) => (
               <option key={category} value={category}>
                 {category}
@@ -1735,10 +1767,15 @@ function VideoManager({
             type="button"
             onClick={() => void bulkRecategorise()}
             disabled={!bulkCategory || busy === 'bulk-category'}
+            title={
+              bulkMode === 'add'
+                ? 'Put the selected clips on this browse page too, keeping the category each one is already in'
+                : 'Refile the selected clips: the category they are in now, and the uploader credit that comes with it, is replaced'
+            }
             className="flex h-8 items-center gap-1.5 rounded-full bg-brand-600 px-3 text-[11.5px] font-semibold text-white disabled:opacity-50"
           >
             {busy === 'bulk-category' ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}
-            Move
+            {bulkMode === 'add' ? 'Add' : 'Move'}
           </button>
           {confirmBulkDelete ? (
             <>
@@ -1876,8 +1913,8 @@ function VideoManager({
 
               <div className="flex items-center gap-2">
                 <CategorySelect
-                  value={video.category}
-                  onChange={(category) => void onSave(video.id, { category })}
+                  value={categoriesOf(video)}
+                  onChange={(categories) => void onSave(video.id, { categories })}
                 />
                 {isEditing ? (
                   <>
@@ -2280,22 +2317,7 @@ function Notice({ tone, children }: { tone: 'ok' | 'error' | 'warn'; children: R
   return <p className={`mt-3 rounded-lg px-3 py-2 text-[12.5px] font-medium ${styles}`}>{children}</p>
 }
 
-function CategorySelect({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  return (
-    <select
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-      className="h-8 rounded-md border border-line bg-surface px-2 text-[12px] text-ink"
-    >
-      {CATEGORY_OPTIONS.map((category) => (
-        <option key={category} value={category}>
-          {category}
-        </option>
-      ))}
-    </select>
-  )
-}
-
+/** The chips editor for one clip's categories lives in components/CategorySelect.tsx. */
 function DraftList({
   drafts,
   busy,
@@ -2309,7 +2331,7 @@ function DraftList({
   busy: string
   onPublish: (id: string) => void
   onDiscard: (id: string) => void
-  onSave: (id: string, patch: { title?: string; category?: string; description?: string; tags?: string[] }) => void
+  onSave: (id: string, patch: { title?: string; category?: string; categories?: string[]; description?: string; tags?: string[] }) => void
   onPublishAll: () => void
   onDiscardAll: () => void
 }) {
@@ -2469,7 +2491,10 @@ function DraftList({
               </div>
 
               <div className="flex items-center gap-2">
-                <CategorySelect value={draft.category} onChange={(category) => onSave(draft.id, { category })} />
+                <CategorySelect
+                  value={categoriesOf(draft)}
+                  onChange={(categories) => onSave(draft.id, { categories })}
+                />
                 {isEditing ? (
                   <>
                     <IconButton

@@ -26,7 +26,14 @@ export interface NewVideoInput {
   title: string
   videoUrl: string
   channelId: string
+  /** The main row. `categories`, when given, decides it — first one is the main one. */
   category: string
+  /**
+   * Every browse page this clip should appear on, main row first. Optional because the
+   * store's own records are the same shape as the catalogue's (`Video.categories`), and a
+   * clip created before multi-category has no key at all rather than an empty one.
+   */
+  categories?: string[]
   duration?: string
   thumbnail?: string
   description?: string
@@ -205,6 +212,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       addedAt: new Date().toISOString(),
       channelId: input.channelId,
       category: input.category,
+      // Kept in step with `category` rather than left undefined: this record is what the
+      // browse pages and the sitemap are built from for as long as it lives in this browser.
+      categories: input.categories?.length ? input.categories : [input.category],
       description: input.description?.trim() || undefined,
       tags: input.tags?.map((tag) => tag.trim()).filter(Boolean),
       // Generic and Telegram embeds are click-shielded by default so their

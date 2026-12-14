@@ -285,11 +285,70 @@ export function categoryPageUrl(siteUrl, name) {
 }
 
 /** Mirrors `videoMatchesCategory` in src/data/seed.ts: category OR a matching tag. */
-export function matchesCategory(video, name) {
-  const needle = String(name || '').trim().toLowerCase()
+/**
+ * One spelling rule for a category name, identical to `knownCategories()` in
+ * src/data/seed.ts: trimmed, lower-cased, runs of whitespace collapsed to one space. That is
+ * what lets a record's `Big  Tits` — typed with a doubled space on Telegram — reach the same
+ * row as `Big Tits`, while `Couch` still reaches nothing. This maps spellings; it does not
+ * guess meanings.
+ */
+function categoryKey(value) {
+  return String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+/**
+ * Every browse row a clip belongs to, main row first — the build-side mirror of
+ * `videoCategories()` in src/data/seed.ts: same inputs, same order, unknown names dropped.
+ *
+ * The tags are read as well as `categories` because that is the state of every record the bot
+ * wrote before this field existed: `#POV #MILF` was always the owner naming rows, it just only
+ * reached one of them. So a clip from last month appears in the rows its own hashtags name,
+ * with no republish and no rebuild — which is what "make it possible even for old videos"
+ * means on the build side.
+ */
+export function videoCategoryNames(video, names = CATEGORY_NAMES) {
+  const known = new Map(
+    (Array.isArray(names) ? names : CATEGORY_NAMES)
+      .filter((each) => each && each !== 'All')
+      .map((each) => [categoryKey(each), each]),
+  )
+  const out = []
+  const seen = new Set()
+  for (const value of [
+    video?.category,
+    ...(Array.isArray(video?.categories) ? video.categories : []),
+    ...(Array.isArray(video?.tags) ? video.tags : []),
+  ]) {
+    const key = categoryKey(value)
+    if (!key || key === 'all' || seen.has(key)) continue
+    const name = known.get(key)
+    if (!name) continue
+    seen.add(key)
+    out.push(name)
+  }
+  return out
+}
+
+/**
+ * The category row's path, written ABSOLUTE (`/browse/<slug>/`).
+ *
+ * `applyHead` puts a `<base href="/">` in the shell, but this markup is also read by checks and
+ * pasted into documents built without one, and a relative path inside /v/<slug>/ resolves
+ * against the clip's own directory. Absolute is correct from anywhere and equals what
+ * `src/data/seed.ts:browsePath()` produces — verify.mjs pins the two together.
+ */
+export const categoryHref = (name) => `/browse/${categorySlug(name)}/`
+
+/**
+ * Mirrors `videoMatchesCategory` in src/data/seed.ts, through the same helper shape: the clip's
+ * main category, its assigned `categories`, and any tag that names a real category. `verify.mjs`
+ * runs both sides over the same vectors, because this function decides which prerendered page
+ * and which sitemap entry a clip gets.
+ */
+export function matchesCategory(video, name, names = CATEGORY_NAMES) {
+  const needle = categoryKey(name)
   if (!needle || needle === 'all') return true
-  if (String(video?.category || '').trim().toLowerCase() === needle) return true
-  return (video?.tags || []).some((tag) => String(tag).trim().toLowerCase() === needle)
+  return videoCategoryNames(video, names).some((each) => categoryKey(each) === needle)
 }
 
 /**
@@ -306,7 +365,7 @@ export function categoryPages(videos, { minVideos = 2, names = CATEGORY_NAMES } 
     if (!name || name === 'All') continue
     const slug = categorySlug(name)
     if (!slug) continue
-    const list = videos.filter((video) => matchesCategory(video, name))
+    const list = videos.filter((video) => matchesCategory(video, name, names))
     if (list.length < minVideos) continue
     const lastmod = list.reduce((best, video) => {
       const day = isoDate(video.updatedAt || video.addedAt).slice(0, 10)
@@ -680,6 +739,7 @@ export function videoBody(video) {
   // "—" is the UI's placeholder for "unknown", not a fact to publish.
   const real = (value) => String(value ?? '').trim().replace(/^[\s\u2013\u2014-]+|[\s\u2013\u2014-]+$/g, '')
   const bits = [video.category, video.duration].map(real).filter((bit) => bit && bit !== 'All')
+  const rows = videoCategoryNames(video).filter((name) => categoryKey(name) !== categoryKey(video.category))
   return [
     `<main class="${STATIC.videoMain}">`,
     // The player box the app draws in this same spot, at the clip's own ratio.
@@ -693,6 +753,23 @@ export function videoBody(video) {
     caption ? `<p class="${STATIC.videoCaption}">${escapeHtml(caption)}</p>` : '',
     bits.length
       ? `<p class="${STATIC.videoMeta}">${bits.map((bit) => escapeHtml(bit)).join(' · ')}</p>`
+      : '',
+    /*
+     * Every OTHER row this clip is filed in, as plain crawler-visible links.
+     *
+     * The player page used to carry no internal links at all, which was fine while a clip had
+     * one category: there was nothing worth linking to. Now a clip that is `POV` and `Amateur`
+     * has a claim on two pages that are both in sitemap.xml, and Google only counts that claim
+     * when something links to it — 18 of 251 discovered URLs were crawled last round, so a link
+     * out of an already-indexed page is the cheapest crawl budget this site has.
+     *
+     * Rows only: no header, no related-clip rail, no Telegram button. The main row is already
+     * printed in the line above, so it is not repeated here.
+     */
+    rows.length
+      ? `<p class="${STATIC.videoMeta}">Also in ${rows
+          .map((name) => `<a class="${STATIC.listLink}" href="${categoryHref(name)}">${escapeHtml(name)}</a>`)
+          .join(' · ')}</p>`
       : '',
     '</main>',
   ]

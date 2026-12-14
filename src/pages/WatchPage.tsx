@@ -19,7 +19,7 @@ import WhatsAppCta from '../components/WhatsAppCta'
 import AdSlot from '../components/AdSlot'
 import PlayGate from '../components/PlayGate'
 import NotFoundPage from './NotFoundPage'
-import { channelPath, type Ad } from '../data/seed'
+import { browsePath, channelPath, videoCategories, type Ad } from '../data/seed'
 import { useCaptureShield, videoGuardProps } from '../lib/anticapture'
 import { avatarFallbackFor } from '../lib/avatars'
 import { channelForVideo, faceForVideo } from '../lib/uploader'
@@ -428,6 +428,41 @@ export default function WatchPage() {
           >
             {description}
           </p>
+
+          {(() => {
+            /*
+             * Every browse row this clip belongs to, as real links, above the tags.
+             *
+             * Two reasons, and the second is the one that decides the markup. For a
+             * person, one clip that is `POV` and `Amateur` should be reachable as both —
+             * that is what the owner meant when they said the hashtags are the
+             * categories. For Google, a clip is only *really* in a category when a page
+             * links to it there: the category rows are in sitemap.xml, and a row whose
+             * clips link back is a category that exists. So these are `<a href>` links to
+             * `/browse/<slug>/` — the same slug the sitemap writes (`browsePath`) — and
+             * `scripts/prerender.mjs` writes this row into the static page too, where a
+             * crawler reads it before any JavaScript runs.
+             *
+             * The tags row below stays what it has always been: search links, not rows.
+             */
+            const rows = videoCategories(video).filter(
+              (name) => name.toLowerCase() !== String(video.category || '').toLowerCase(),
+            )
+            return rows.length ? (
+              <div className="mt-3 flex flex-wrap items-center gap-1.5" aria-label="Categories">
+                <span className="text-[11.5px] font-semibold text-muted">Also in</span>
+                {rows.map((name) => (
+                  <Link
+                    key={name}
+                    to={browsePath(name)}
+                    className="rounded-full bg-surface px-2.5 py-1 text-[11.5px] font-semibold text-brand-700 ring-1 ring-brand-200 transition hover:bg-brand-50"
+                  >
+                    #{name.toLowerCase().replace(/[^a-z0-9]/g, '')}
+                  </Link>
+                ))}
+              </div>
+            ) : null
+          })()}
 
           {video.tags && video.tags.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Tags">

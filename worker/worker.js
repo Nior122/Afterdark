@@ -193,6 +193,42 @@ const CATEGORIES = [
   'Masturbation', 'OnlyFans',
 ]
 const DEFAULT_CATEGORY = 'Homemade'
+
+/**
+ * One clip, several browse rows — the owner's rule, stated on Telegram as hashtags.
+ *
+ * `primary` comes first and is never dropped: it is what a card credits an uploader with, what
+ * the watch page prints first, and what `spreadCategory()` counts when it fills a quiet row.
+ * The rest are additional rows the same clip sits on.
+ *
+ * Unknown names are DROPPED, never repaired, for the same reason `matchCategory()` refuses to
+ * guess: a category the owner never typed must not appear on their site. A record written
+ * before this field exists normalises to exactly one row — its old behaviour, unchanged — so
+ * nothing needs migrating and no clip has to be re-pasted.
+ *
+ * `knownCategories()` in src/data/seed.ts is the browser-side twin; verify.mjs pins them equal.
+ */
+function pickCategories(primary, extra) {
+  const out = []
+  const seen = new Set()
+  for (const value of [primary, ...(Array.isArray(extra) ? extra : [])]) {
+    // matchCategory, not a Set lookup: the owner writes `#onlyfans`, `#big_ass`, `MILF.` — every
+    // spelling the sheet already accepts has to reach the same row here, or the same word means
+    // two different things depending on which line of the caption it sat on.
+    const name = matchCategory(String(value || '').trim())
+    if (!name || name === 'All') continue
+    const key = name.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(name)
+  }
+  return out
+}
+
+/** `pickCategories`, with the one guarantee every stored record needs: never empty. */
+function normalizeCategories(primary, extra) {
+  return pickCategories(primary, extra).length ? pickCategories(primary, extra) : [DEFAULT_CATEGORY]
+}
 const BOT_MAX_FILE_BYTES = 20 * 1024 * 1024 // Telegram Bot API getFile limit
 
 /**
@@ -954,6 +990,10 @@ async function handleFeed(env, origin, request, ctx) {
         id: v.id,
         title: v.title,
         category: v.category,
+        // Derived per response rather than read off the record, so a clip published before this
+        // field existed still reports its one row and needs no backfill, while a clip the owner
+        // re-filed from the dashboard or the picker reports every row it claims.
+        categories: normalizeCategories(v.category, v.categories),
         // Pruned per response, like the link strip below it: the clips published before this
         // decision keep their stored record and still stop showing the retired tags — no
         // republish, no rebuild, nothing the owner has to click.
@@ -2516,6 +2556,7 @@ async function handleAdmin(request, env, url) {
           id: video.id,
           title: video.title,
           category: video.category,
+          categories: normalizeCategories(video.category, video.categories),
           tags: dropRetiredHashtags(video.tags || []),
           durationSec: video.durationSec || 0,
           width: video.width || 0,
@@ -2563,12 +2604,22 @@ async function handleAdmin(request, env, url) {
     if (!ids.length) {
       return json({ error: 'no-ids', message: 'Send "ids": an array of video ids (max 200 per call).' }, 400, cors)
     }
-    if (typeof body.category !== 'string' || !CATEGORIES.includes(body.category)) {
-      return json(
-        { error: 'bad-category', message: `Unknown category ${body.category === undefined ? '(missing)' : body.category}` },
-        400,
-        cors,
-      )
+    // Two bulk operations, one endpoint, because they are not the same act.
+    //
+    // `category` MOVES: every selected clip is refiled, and the clip it leaves loses its claim
+    // on that row (and on the uploader credit that row carries). `addCategories` ADDS rows and
+    // leaves each clip's main row exactly where it was — that is how 130 old clips get a second
+    // category without each one losing the first, which is what "recategorise" would destroy if
+    // it were used for that. Sending both is allowed: move, then add.
+    const move = typeof body.category === 'string' && body.category ? body.category : ''
+    const add = Array.isArray(body.addCategories) ? body.addCategories : []
+    if (!move && !add.length) {
+      return json({ error: 'no-patch', message: 'Send "category" to move, or "addCategories" to add a row.' }, 400, cors)
+    }
+    for (const name of [move, ...add]) {
+      if (name && !CATEGORIES.includes(name)) {
+        return json({ error: 'bad-category', message: `Unknown category ${name}` }, 400, cors)
+      }
     }
     const updated = []
     const missing = []
@@ -2579,7 +2630,8 @@ async function handleAdmin(request, env, url) {
         missing.push(id)
         continue
       }
-      video.category = body.category
+      if (move) video.category = move
+      video.categories = normalizeCategories(video.category, [...(video.categories || []), ...add])
       video.updatedAt = Date.now()
       await writeVideoRecord(env, id, video)
       updated.push(id)
@@ -2588,7 +2640,7 @@ async function handleAdmin(request, env, url) {
     // Patched, not dropped: a 200-clip bulk category move used to leave the next
     // dashboard open reading every record again.
     if (updated.length) await markCatalogChanged(env, { upsert: changed })
-    return json({ ok: true, updated, missing, category: body.category, videos: changed }, 200, cors)
+    return json({ ok: true, updated, missing, category: move || undefined, videos: changed }, 200, cors)
   }
 
   const videoMatch = /^videos\/([A-Za-z0-9-]+)$/.exec(path)
@@ -2613,6 +2665,21 @@ async function handleAdmin(request, env, url) {
       }
       existing.category = body.category
     }
+    // The full row list, from the dashboard's chips. `{categories:[A,B]}` means "A is the main
+    // row now too", so an owner can drop the old primary without the clip ending up filed
+    // nowhere; `{category, categories}` sets the primary explicitly.
+    if (Array.isArray(body.categories)) {
+      const wanted = pickCategories('', body.categories)
+      if (!wanted.length) {
+        return json({ error: 'bad-category', message: `Unknown categories: ${body.categories.join(', ') || '(none)'}` }, 400, cors)
+      }
+      if (typeof body.category !== 'string') existing.category = wanted[0]
+      existing.categories = wanted
+    }
+    // Whatever changed, the two fields agree on the way out: main row first, no repeats, never
+    // empty. An empty list is not a save, it is a clip disappearing from the site.
+    existing.categories = normalizeCategories(existing.category, existing.categories)
+    existing.category = existing.categories[0]
     if (typeof body.description === 'string') {
       existing.description = body.description.slice(0, 1200)
       // A dashboard edit wins over the agent's provenance; there is no
@@ -2730,6 +2797,19 @@ async function handleAdmin(request, env, url) {
         }
         draft.category = body.category
       }
+      // A draft can be filed in several rows before it is ever published: the hashtags on the
+      // caption already do it, and so can the dashboard's editor, which is the only way to fix a
+      // clip that arrived with the wrong sheet.
+      if (Array.isArray(body.categories)) {
+        const wanted = pickCategories('', body.categories)
+        if (!wanted.length) {
+          return json({ error: 'bad-category', message: `Unknown categories: ${body.categories.join(', ') || '(none)'}` }, 400, cors)
+        }
+        if (typeof body.category !== 'string') draft.category = wanted[0]
+        draft.categories = wanted
+      }
+      draft.categories = normalizeCategories(draft.category, draft.categories)
+      draft.category = draft.categories[0]
       await env.VIDEOS.put(`draft:${id}`, JSON.stringify(draft))
       return json({ ok: true, draft }, 200, cors)
     }
@@ -3256,6 +3336,8 @@ async function processMessage(msg, env) {
         'upload. The first caption line remains the title; links are removed. ' +
         'Paste more lines and it is a sheet: the line naming a category sets the category, ' +
         'the short lines after it are the tags, the rest is your description, word for word. ' +
+        'Hashtags ARE categories: `#POV #Amateur` files the clip in both browse rows (the first ' +
+        'one is the main row), and a hashtag that names no category stays a plain tag. ' +
         'Link imports and ' +
         '>20 MB files are skipped. ' +
         'See docs/ai-caption-agent.md for setup and the off switch.')
@@ -3360,7 +3442,8 @@ async function processMessage(msg, env) {
     // the owner is going to need, not with an id they have to turn into a URL.
     const page = siteVideoUrl(await siteForLinks(env), v)
     return send(env, chatId,
-      `✅ Posted to the website!\n"${v.title}" · ${v.category} · ${formatDuration(v.durationSec)}\n` +
+      `✅ Posted to the website!\n"${v.title}" · ${(v.categories?.length ? v.categories : [v.category]).join(', ')}`
+        + ` · ${formatDuration(v.durationSec)}\n` +
       (page ? `🔗 ${page}\n` : `Video id: ${v.id}\n`) +
       `(use /videos to rename or delete)${captionSummary(v)}`)
   }
@@ -3455,6 +3538,7 @@ async function ingest(env, video, caption, source) {
     const spread = await spreadCategory(env)
     if (spread !== parsed.category) {
       parsed.category = spread
+      parsed.categories = pickCategories(spread, parsed.categories)
       parsed.tags = [
         ...new Set([spread, ...parsed.tags.filter((t) => t.toLowerCase() !== DEFAULT_CATEGORY.toLowerCase())]),
       ]
@@ -3469,6 +3553,9 @@ async function ingest(env, video, caption, source) {
     title: parsed.title,
     description: '',
     category: parsed.category,
+    // Recomputed rather than copied from `parsed`, because the spread above may have just moved
+    // the primary, and the rows the owner named have to survive that.
+    categories: normalizeCategories(parsed.category, parsed.categories),
     tags: parsed.tags,
     durationSec: video.durationSec,
     width: video.width,
@@ -3745,6 +3832,17 @@ function parseCaption(caption, fileName) {
     ? uniqueHashtags([category, ...ownerTags])
     : [...userHashtags]
   if (!tags.some((t) => t.toLowerCase() === category.toLowerCase())) tags.unshift(category)
+  /*
+   * The hashtags are the categories. That is the owner's rule, in their words: the third line of
+   * the sheet is a list of hashtags, and a hashtag that names a row means "put this clip in that
+   * row too" — not "remember this word for the search box".
+   *
+   * Read off the OWNER's text only (their caption, their file name), never from the caption
+   * agent: a model that writes `#Threesome` because a description mentioned it would file the
+   * clip somewhere the owner never asked for, which is the failure `matchCategory()` exists to
+   * prevent.
+   */
+  const hashtagCategories = pickCategories('', hashtags)
   const fromFile = file
     .replace(/#([A-Za-z0-9_]+)/g, '')
     .replace(/\.[A-Za-z0-9]+$/, '')
@@ -3754,6 +3852,13 @@ function parseCaption(caption, fileName) {
     title: firstLine || fromFile || 'Telegram video',
     ownerDescription,
     category,
+    /*
+     * The rows the OWNER named, and only those — empty when they named none. That matters: a
+     * bare upload gets DEFAULT_CATEGORY as its primary, and if that fallback were also reported
+     * as a named row, the spread logic below would file every untagged clip in Homemade AND
+     * whatever row it was being spread to. Old uploads therefore behave exactly as they did.
+     */
+    categories: categoryExplicit ? pickCategories(category, hashtagCategories) : hashtagCategories,
     categoryExplicit,
     // uniqueHashtags rather than a bare Set, so the retired tags are refused here too — this is
     // the line that used to hand a caption's '#Vertical_Video' straight back to the record, and it
@@ -5790,7 +5895,10 @@ async function sendDraftCard(env, chatId, draft) {
     upload ? '🆕 Upload — waiting for you (nothing is live yet)' : '🆕 Draft — not published yet',
     '',
     `📝 ${draft.title}`,
-    `🏷 ${draft.category}${draft.durationSec ? ` · ⏱ ${formatDuration(draft.durationSec)}` : ''}${size}`,
+    // Every row the clip claims, main one first — the owner has to be able to see that
+    // `#POV #Amateur` landed as two categories BEFORE they press Publish.
+    `🏷 ${(draft.categories?.length ? draft.categories : [draft.category]).join(', ')}`
+      + `${draft.durationSec ? ` · ⏱ ${formatDuration(draft.durationSec)}` : ''}${size}`,
     draftTagLine(draft),
     upload ? (draft.site ? `🌐 ${draft.site}` : '') : (draft.site ? `🌐 ${draft.site}` : ''),
     upload ? '' : `🔗 ${draft.sourceUrl}`,
@@ -5804,7 +5912,7 @@ async function sendDraftCard(env, chatId, draft) {
     ],
     [
       { text: '🏷 Tags', callback_data: `t:${draft.id}` },
-      { text: '📂 Category', callback_data: `c:${draft.id}` },
+      { text: '📂 Categories', callback_data: `c:${draft.id}` },
     ],
     [{ text: '❌ Discard', callback_data: `x:${draft.id}` }],
   ])
@@ -5887,6 +5995,11 @@ async function publishDraft(env, draft) {
     delete record.needsTags
     record.title = String(record.title || 'Telegram video').slice(0, 180)
     record.description = stripCaptionLinks(record.description || '').slice(0, 1200)
+    // The rows survive review: an owner who wrote `#POV #Amateur` on the caption, or ticked them
+    // on the picker, gets both — and a draft that named none still lands in the one category it
+    // was filed in. Kept in step with `category` so the two can never disagree on the record.
+    record.categories = normalizeCategories(record.category, record.categories)
+    record.category = record.categories[0]
     record.tags = uniqueHashtags((record.tags || []).map((tag) => String(tag).trim()).filter(Boolean).slice(0, 12))
     if (record.category && !record.tags.some((tag) => tag.toLowerCase() === record.category.toLowerCase())) {
       record.tags = [record.category, ...record.tags]
@@ -5907,6 +6020,7 @@ async function publishDraft(env, draft) {
     width: draft.width || 0,
     height: draft.height || 0,
     category: draft.category || DEFAULT_CATEGORY,
+    categories: normalizeCategories(draft.category || DEFAULT_CATEGORY, draft.categories),
     tags: draft.tags?.length ? draft.tags : [draft.category || DEFAULT_CATEGORY],
     site: draft.site || '',
     // Where the file came from — the media proxy replays it as the upstream
@@ -6174,19 +6288,33 @@ async function deleteVideo(env, chatId, videoId, messageId) {
 
 /* ------------------------- category / edit state ------------------------- */
 
+/**
+ * The category keyboard. Twenty-five rows in fives, callback carrying the index (a name would
+ * blow the 64-byte callback limit as soon as an id was in there too).
+ *
+ * It is a MULTI-select now: the rows the clip is already in come back ticked, one tap adds a
+ * row, one tap takes it away. That is what makes the owner's sheet work — `#POV #Amateur` shows
+ * up here already ticked, and a clip from last month gains its second row without anyone
+ * re-uploading it.
+ */
 async function sendCategoryPicker(env, chatId, id, target) {
-  // 25 categories in rows of 5; callback carries the index to stay under 64 bytes.
+  const record = target === 'draft' ? await readDraft(env, id) : await readVideo(env, id)
+  if (!record) return send(env, chatId, target === 'draft' ? 'That draft expired.' : 'No such video.')
+  const held = normalizeCategories(record.category, record.categories)
+  const inRows = new Set(held.map((name) => name.toLowerCase()))
   const rows = []
   for (let index = 0; index < CATEGORIES.length; index += 5) {
     rows.push(
       CATEGORIES.slice(index, index + 5).map((category, offset) => ({
-        text: category,
+        text: inRows.has(category.toLowerCase()) ? `✓ ${category}` : category,
         callback_data: `${target === 'draft' ? 'k' : 'V'}:${id}:${index + offset}`,
       })),
     )
   }
   return sendWithKeyboard(env, chatId,
-    target === 'draft' ? '🏷 Pick a category for this draft:' : '🏷 Pick a new category:',
+    `🏷 Rows for ${target === 'draft' ? 'this draft' : 'this clip'} — tap to add or remove.\n`
+      + `Currently: ${held.join(', ')}\n`
+      + 'The first one is the main row: it picks the uploader and heads the page.',
     rows)
 }
 
@@ -6194,23 +6322,56 @@ async function setDraftCategory(env, chatId, draftId, index, messageId) {
   const draft = await readDraft(env, draftId)
   const category = CATEGORIES[index]
   if (!draft || !category) return send(env, chatId, 'That draft expired.')
-  draft.category = category
-  if (!draft.tags?.length) draft.tags = [category]
+  const held = normalizeCategories(draft.category, draft.categories)
+  const picked = category.toLowerCase()
+  const removing = held.some((name) => name.toLowerCase() === picked)
+  // The last row cannot be removed: a draft filed nowhere is a draft that publishes invisibly.
+  if (removing && held.length === 1) {
+    return send(env, chatId, `🏷 ${category} is the only row left — assign another one first.`)
+  }
+  const next = removing ? held.filter((name) => name.toLowerCase() !== picked) : [...held, category]
+  draft.categories = normalizeCategories(next[0], next)
+  draft.category = draft.categories[0]
+  // The tags line follows the rows, the way it always followed the main one, so the clip is
+  // findable by the word as well as filed under the page.
+  draft.tags = uniqueHashtags([...draft.categories, ...(draft.tags || [])])
   await env.VIDEOS.put(`draft:${draft.id}`, JSON.stringify(draft))
-  if (messageId) await editMessage(env, chatId, messageId, `🏷 Category set to ${category}. Publishing next?`)
+  if (messageId) await editMessage(env, chatId, messageId, removing ? `🏷 Out of ${category}.` : `🏷 Added to ${category}.`)
   return sendDraftCard(env, chatId, draft)
 }
 
+/**
+ * Toggle one browse row on a PUBLISHED clip.
+ *
+ * A row the clip is not in is added and the main row stays where it was — that is the whole
+ * request in one line: a clip can be POV *and* Amateur. A row it is in is removed, and the main
+ * row moves to the next one still held, because a clip filed nowhere is not a clip. The last
+ * remaining row cannot be removed, and says so rather than quietly doing nothing.
+ *
+ * This is also how an OLD clip gains rows: nothing is re-uploaded, the record is patched and the
+ * rebuild cue fires, so the next sitemap and category page show it in both places.
+ */
 async function setVideoCategory(env, chatId, videoId, index, messageId) {
   const video = await readVideo(env, videoId)
   const category = CATEGORIES[index]
   if (!video || !category) return send(env, chatId, 'No such video.')
-  video.category = category
+  const held = normalizeCategories(video.category, video.categories)
+  const picked = category.toLowerCase()
+  const removing = held.some((name) => name.toLowerCase() === picked)
+  if (removing && held.length === 1) {
+    return send(env, chatId, `🏷 ${category} is the only row left — assign another one first.`)
+  }
+  const next = removing ? held.filter((name) => name.toLowerCase() !== picked) : [...held, category]
+  video.categories = normalizeCategories(next[0], next)
+  video.category = video.categories[0]
   video.updatedAt = Date.now()
   await writeVideoRecord(env, video.id, video)
   await markCatalogChanged(env, { upsert: [video] })
-  if (messageId) await editMessage(env, chatId, messageId, `🏷 Category set to ${category}.`)
-  return send(env, chatId, `✅ "${truncate(video.title, 80)}" is now in ${category}.`)
+  if (messageId) await editMessage(env, chatId, messageId, removing ? `🏷 Out of ${category}.` : `🏷 Added to ${category}.`)
+  await send(env, chatId, `✅ "${truncate(video.title, 80)}" — rows: ${video.categories.join(', ')}.`)
+  // Straight back to the keyboard, ticked: assigning rows is a job you finish in one sitting,
+  // not one tap per trip to /videos.
+  return sendCategoryPicker(env, chatId, videoId, 'video')
 }
 
 async function beginEdit(env, chatId, userId, action, payload, target) {
@@ -6271,6 +6432,16 @@ function applyCaptionReply(draft, text) {
   if (parsed.title && parsed.title !== 'Telegram video') draft.title = parsed.title.slice(0, 180)
   if (parsed.ownerDescription) draft.description = stripCaptionLinks(parsed.ownerDescription).slice(0, 1200)
   if (parsed.categoryExplicit) draft.category = parsed.category
+  /*
+   * The hashtags in the caption the owner just pasted are ROWS, not just words — this is the
+   * step where `Rooftop at night / description / #POV #Amateur` gets typed. Unioned with
+   * whatever the picker had already set, so answering the caption question after ticking boxes
+   * loses neither, and the main row only moves when the caption itself said so.
+   */
+  if (parsed.categories.length || parsed.categoryExplicit) {
+    draft.categories = normalizeCategories(draft.category, [...(draft.categories || []), ...parsed.categories])
+    draft.category = draft.categories[0]
+  }
   if (parsed.userHashtags.length || parsed.ownerTags.length) draft.tags = parsed.tags
   draft.captionAgent = {
     ...(draft.captionAgent || {}),
@@ -6308,6 +6479,14 @@ function applyTagsReply(draft, text) {
     ...keep,
     ...given.filter((tag) => !keep.some((k) => k.toLowerCase() === tag.toLowerCase())),
   ])
+  // A typed tag that spells a real category names a ROW too, because that is what the owner
+  // means by `#Amateur` wherever they write it. Rows and tags stay separate fields: a row has a
+  // page, a tag has a search link, and that hashtag earns both.
+  const named = pickCategories('', given)
+  if (named.length) {
+    draft.categories = normalizeCategories(draft.category, [...(draft.categories || []), ...named])
+    draft.category = draft.categories[0]
+  }
   draft.hashtagAgent = { ...(draft.hashtagAgent || {}), source: 'manual', at: Date.now() }
   return draft
 }

@@ -20,7 +20,15 @@ import {
 export interface AdminVideo {
   id: string
   title: string
+  /** The main row: it heads the page title and attributes the uploader. */
   category: string
+  /**
+   * Every browse page this clip appears on, main one first — the hashtags the owner put on
+   * the sheet. Optional because a record written before the field existed carries no key:
+   * the Worker DERIVES the list per response (`normalizeCategories`) rather than keeping a
+   * second source of truth, and `videoCategories()` in seed.ts is what the site reads.
+   */
+  categories?: string[]
   tags: string[]
   durationSec: number
   /** Media pixel dimensions when known — the dashboard frames portrait thumbs portrait. */
@@ -39,11 +47,41 @@ export interface AdminVideo {
   updatedAt: number | null
 }
 
+/** The rows a record shows, in order, main one first. Never a guess: no rows, no list. */
+export function categoriesOf(video: { category?: string; categories?: string[] }): string[] {
+  const held = (Array.isArray(video.categories) ? video.categories : [])
+    .map((each) => String(each || '').trim())
+    .filter(Boolean)
+  const primary = String(video.category || '').trim()
+  if (primary && !held.some((each) => each.toLowerCase() === primary.toLowerCase())) return [primary, ...held]
+  return held.length ? held : primary ? [primary] : []
+}
+
+/**
+ * The local half of a category save, so the chips in front of the owner are already right
+ * while the request is in flight.
+ *
+ * `category` moves with `categories` because the site reads them through two paths — the
+ * card's uploader attribution off `category`, row membership off `categories` — and the clip
+ * being edited right now is exactly the one whose stale value is on screen. Saving an empty
+ * list is refused rather than filed nowhere.
+ */
+export function withCategories<T extends { category?: string; categories?: string[] }>(
+  video: T,
+  categories: string[],
+): T {
+  const next = categories.map((each) => String(each || '').trim()).filter(Boolean)
+  if (!next.length) return video
+  return { ...video, categories: next, category: next[0] }
+}
+
 export interface AdminDraft {
   id: string
   batchId?: string
   title: string
   category: string
+  /** Rows this clip will be published to, main one first — same contract as AdminVideo. */
+  categories?: string[]
   tags: string[]
   durationSec: number
   width?: number
@@ -516,7 +554,7 @@ export const admin = {
   },
   updateVideo: (
     id: string,
-    patch: Partial<Pick<AdminVideo, 'title' | 'category' | 'description' | 'tags'>>,
+    patch: Partial<Pick<AdminVideo, 'title' | 'category' | 'categories' | 'description' | 'tags'>>,
   ) =>
     request<{ ok: true; video?: Partial<AdminVideo> }>(`videos/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -541,7 +579,11 @@ export const admin = {
   /** Bulk recategorise; same chunking as the delete. */
   // `videos` is the set of saved rows, echoed so the dashboard can adopt them
   // instead of re-listing the catalogue (one KV read per clip you do not need).
-  bulkPatchVideos: async (ids: string[], patch: { category: string }) => {
+  //
+  // `category` MOVES the clip — its main row changes, which is what this endpoint has
+  // always done. `addCategories` ADDS rows and leaves each clip's main row where it was:
+  // that is how 130 old clips gain a second category without each one losing the first.
+  bulkPatchVideos: async (ids: string[], patch: { category?: string; addCategories?: string[] }) => {
     const updated: string[] = []
     const missing: string[] = []
     const videos: AdminVideo[] = []
@@ -583,7 +625,7 @@ export const admin = {
   // The same fields the bot asks for, so a clip held at 2am can be finished from a browser.
   updateDraft: (
     id: string,
-    patch: Partial<Pick<AdminDraft, 'title' | 'category' | 'description' | 'tags'>>,
+    patch: Partial<Pick<AdminDraft, 'title' | 'category' | 'categories' | 'description' | 'tags'>>,
   ) =>
     request<{ ok: true; draft: AdminDraft }>(`drafts/${encodeURIComponent(id)}`, {
       method: 'PATCH',

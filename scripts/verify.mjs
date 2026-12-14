@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadCatalogue, loadCatalogueModule } from './load-catalogue.mjs'
-import { escapeHtml, homeCopyHtml, SITE_NAME, STATIC, videoHref } from './seo.mjs'
+import { categoryHref, escapeHtml, homeCopyHtml, SITE_NAME, STATIC, videoCategoryNames, videoHref } from './seo.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'dist')
@@ -1364,6 +1364,97 @@ console.log('— category pages (the indexable ones)')
       && !matchesCategory({ category: 'Amateur', tags: ['POV'] }, 'MILF')
       && matchesCategory({ category: 'Anything', tags: [] }, 'All'))
 
+  /*
+   * A clip can now be filed in several browse rows at once, and the answer has to be the
+   * same on both sides of the build: the app decides what a visitor sees on /browse/<x>/,
+   * `scripts/seo.mjs` decides which pages exist, which canonical a clip declares and what
+   * goes into sitemap.xml. If those disagree, a clip is on a page that the sitemap does not
+   * name, or the sitemap names a page the app renders differently.
+   *
+   * The vectors below are deliberately the awkward ones — the shapes that used to be the
+   * only shapes: a record from before the field existed (just `category`, plus tags that
+   * happen to name rows), a record where the editor repeated the primary inside
+   * `categories`, a record with a name that is not a category at all. Each is run through
+   * both implementations, so drift is a red check rather than a silently wrong sitemap.
+   */
+  {
+    const VECTORS = [
+      { label: 'old record, one category', video: { category: 'POV', tags: [] } },
+      { label: 'old record, tags name other rows', video: { category: 'POV', tags: ['MILF', 'Amateur'] } },
+      { label: 'new record, assigned rows', video: { category: 'POV', categories: ['Amateur', 'MILF'], tags: [] } },
+      { label: 'primary repeated inside categories', video: { category: 'POV', categories: ['POV', 'Anal'], tags: [] } },
+      { label: 'categories empty', video: { category: 'Anal', categories: [], tags: ['Brunette'] } },
+      { label: 'unknown and retired names are not rows', video: { category: 'POV', categories: ['Couch', 'All'], tags: ['Telegram'] } },
+      { label: 'duplicated across fields', video: { category: 'MILF', categories: ['MILF'], tags: ['MILF'] } },
+      { label: 'no category at all', video: { category: '', tags: ['Webcam'] } },
+      { label: 'nothing to file', video: { category: '', tags: [] } },
+      { label: 'case and spacing differ', video: { category: 'pov', categories: [' milf '], tags: ['Big  Tits'] } },
+    ]
+    const names = new Set(seo.CATEGORY_NAMES)
+    let mismatch = 0
+    let orderWrong = 0
+    let invented = 0
+    let lost = 0
+    for (const { label, video } of VECTORS) {
+      const appRows = app.videoCategories(video)
+      const buildRows = seo.videoCategoryNames(video)
+      // The row SETS must match, and in the same order: both sides publish the first one as
+      // the clip's primary, so a reordered list is a different page title, not a cosmetic one.
+      if (appRows.join('|') !== buildRows.join('|')) {
+        mismatch += 1
+        if (!orderWrong && appRows.slice().sort().join('|') === buildRows.slice().sort().join('|')) orderWrong += 1
+      }
+      for (const name of [...appRows, ...buildRows]) if (!names.has(name)) invented += 1
+      // The primary has to survive on both sides when the record has one.
+      if (video.category && names.has(video.category) && appRows[0] !== video.category) lost += 1
+      for (const name of names) {
+        if (app.videoMatchesCategory(video, name) !== seo.matchesCategory(video, name)) mismatch += 1
+      }
+    }
+    check('the app and the build agree on every row of every clip',
+      mismatch === 0, `${mismatch} disagreement(s) across ${VECTORS.length} record shape(s)`)
+    check('and a record the bot wrote before multi-category still lands in one row only',
+      app.videoCategories({ category: 'POV', tags: [] }).length === 1
+        && seo.videoCategoryNames({ category: 'POV', tags: [] }).length === 1,
+      JSON.stringify([app.videoCategories({ category: 'POV', tags: [] }), seo.videoCategoryNames({ category: 'POV', tags: [] })]))
+    check('no implementation invents a category the site has no page for',
+      invented === 0, `${invented} unknown name(s) reached a row list`)
+    check('the main category stays first, on both sides',
+      lost === 0, `${lost} vector(s) where the primary moved`)
+    check('a tag that names a real category files the clip there; one that does not, cannot',
+      seo.matchesCategory({ category: 'POV', tags: ['MILF'] }, 'MILF')
+        && !seo.matchesCategory({ category: 'POV', tags: ['Couch'] }, 'Couch')
+        && app.videoCategories({ category: 'POV', tags: ['Couch'] }).join() === 'POV',
+      'unrelated hashtags must not create browse rows')
+  }
+
+  /*
+   * The bot is the other half of the promise: the owner's hashtags are the categories. That
+   * lives in worker/worker.js, which the dashboard cannot import and this file cannot run, so
+   * the shape is pinned here and the behaviour is pinned by worker/test_local.mjs.
+   */
+  check('the bot reads the caption hashtags as category rows',
+    /const hashtagCategories = pickCategories\('', hashtags\)/.test(workerSource)
+      && /categories: categoryExplicit \? pickCategories\(category, hashtagCategories\) : hashtagCategories/.test(workerSource),
+    'parseCaption must turn #POV #Amateur into two rows, and stay silent when the owner named none')
+  check('the bot never stores an empty or unknown category list',
+    /function normalizeCategories\(primary, extra\)/.test(workerSource)
+      && /return pickCategories\(primary, extra\)\.length \? pickCategories\(primary, extra\) : \[DEFAULT_CATEGORY\]/.test(workerSource),
+    'a clip filed nowhere is a clip nobody can find')
+  check('a published clip can gain a row without losing one',
+    /const removing = held\.some\(\(name\) => name\.toLowerCase\(\) === picked\)/.test(workerSource)
+      && /is the only row left/.test(workerSource),
+    'the picker toggles; it no longer overwrites')
+  check('the admin API accepts a list and a bulk ADD that does not move',
+    /if \(Array\.isArray\(body\.categories\)\)/.test(workerSource)
+      && /addCategories/.test(workerSource)
+      && /if \(move\) video\.category = move/.test(workerSource),
+    '130 old clips get a second category without each one losing the first')
+  check('the feed the site builds from carries the rows',
+    /categories: normalizeCategories\(v\.category, v\.categories\)/.test(workerSource)
+      && /categories: normalizeCategories\(video\.category, video\.categories\)/.test(workerSource),
+    'the public feed and the dashboard list both have to send the list, not just the primary')
+
   // The title rule: brand only while it fits.
   check('seoTitle keeps the brand while the title fits 60 characters',
     seoTitle('Short title') === `Short title — ${SITE_NAME}`, seoTitle('Short title'))
@@ -2048,6 +2139,12 @@ console.log('— crawler-visible text on video pages')
   let anchors = 0
   let placeholders = 0
   let wrongTitle = 0
+  // The only links allowed inside a prerendered player page, and the count of rows that
+  // should be linked. See the two checks under this loop for why the rule changed.
+  let foreignLinks = 0
+  let linkedRows = 0
+  let missingRows = 0
+  const examples = []
   for (const video of videos) {
     let html = ''
     try {
@@ -2059,11 +2156,46 @@ console.log('— crawler-visible text on video pages')
     if (!body) continue
     if (!new RegExp(`<h1[^>]*>${escapeHtml(String(video.title).trim()).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</h1>`).test(body)) wrongTitle += 1
     anchors += (body.match(/<a\s/g) || []).length
+    const hrefs = [...body.matchAll(/<a\b[^>]*href="([^"]*)"/g)].map((match) => match[1])
+    for (const href of hrefs) {
+      if (/^\/browse\/[a-z0-9-]+\/$/.test(href)) linkedRows += 1
+      else {
+        foreignLinks += 1
+        if (examples.length < 3) examples.push(`${video.id}: ${href}`)
+      }
+    }
+    // What the page SHOULD link, computed from the same rule the pages are built with.
+    const rows = videoCategoryNames(video).filter(
+      (name) => name.toLowerCase() !== String(video.category || '').trim().toLowerCase(),
+    )
+    const seen = hrefs.filter((href) => /^\/browse\/[a-z0-9-]+\/$/.test(href))
+    for (const name of rows) {
+      if (!seen.includes(categoryHref(name))) {
+        missingRows += 1
+        if (examples.length < 3) examples.push(`${video.id}: ${name} not linked`)
+      }
+    }
     if (/·\s*—|—\s*·|>\s*—\s*</.test(body)) placeholders += 1
     const caption = String(video.description || '').replace(/\s+/g, ' ').trim()
     if (caption && !body.includes(escapeHtml(caption))) placeholders += 1000
   }
   check('the heading is the page title the metadata claims', wrongTitle === 0, `${wrongTitle} page(s)`)
+  /*
+   * This used to read "no navigation links are added to a video page (the player stays a
+   * dead end, by design)", and that was right when a clip had exactly one category: with one
+   * row there was nothing worth linking, and any chrome link would have been the header
+   * leaking into a page that must not carry it.
+   *
+   * Multi-category changes the arithmetic, not the principle. A clip filed in POV and Amateur
+   * has a claim on two pages that are both in sitemap.xml, and Google only counts that claim
+   * when something links to it — 18 of 251 discovered URLs were crawled last round, so a link
+   * from an already-indexed page is the cheapest crawl budget there is. So the player page may
+   * link to its OWN rows, and to nothing else: still no header, no CTA, no related-clip rail.
+   */
+  check('a prerendered player page links to nothing but its own category rows',
+    foreignLinks === 0, examples.slice(0, 3).join(' · ') || `${linkedRows} row link(s), no other anchors`)
+  check('and every category beyond the main one is actually linked there',
+    missingRows === 0, examples.slice(0, 3).join(' · ') || `${linkedRows} row link(s) across ${videos.length} page(s)`)
   {
     // One adult label per document, coming from the shell — a page that adds its
     // own second copy is the kind of thing nobody notices until a crawler ignores
@@ -2086,8 +2218,12 @@ console.log('— crawler-visible text on video pages')
     }
     check('every page in the build carries exactly one adult label pair', offenders.length === 0, offenders.slice(0, 4).join(' '))
   }
-  check('no navigation links are added to a video page (the player stays a dead end, by design)',
-    anchors === 0, `${anchors} anchor(s)`)
+  // Superseded: the blanket ban on anchors lived here. What survives the change is the pair
+  // of checks above — a player page may link its own browse rows and nothing else — plus the
+  // per-page rule under '— video pages'. `anchors` is still counted so a regression that adds
+  // chrome links shows up as a number in that failure message rather than as a mystery.
+  check('the only anchors on a player page are the row links this round added',
+    anchors === linkedRows, `${anchors} anchor(s), ${linkedRows} of them category rows`)
   check('no placeholder dashes and the caption in full, on every video page',
     placeholders === 0, `${placeholders} problem(s)`)
 }
@@ -2135,7 +2271,20 @@ for (const video of videos) {
   check(`${video.id}: no link to another video`,
     !others.some((other) => html.includes(`/v/${other.id}`) || html.includes(`/watch/${other.id}/`)))
   check(`${video.id}: no other video ids`, !others.some((other) => html.includes(other.id)))
-  check(`${video.id}: no internal anchors`, !/<a\s[^>]*href="(\/|\.)/i.test(html))
+  /*
+   * This used to be `no internal anchors`: the player page was a dead end on purpose. A clip
+   * that is filed in three browse rows cannot be — the rows are in sitemap.xml and Google
+   * only credits the claim when something links to it, and 18 of 251 discovered URLs were
+   * crawled last round, so a link out of an already-indexed page is the cheapest crawl there
+   * is. What the rule was really protecting stays protected: no header, no related-clip rail,
+   * no escape hatch. The only internal link allowed is this clip's own category row.
+   */
+  {
+    const internal = [...html.matchAll(/<a\s[^>]*href="(\/|\.)[^"]*"/gi)].map((match) => match[0])
+    const rows = internal.filter((tag) => /href="\/browse\/[a-z0-9-]+\/"/.test(tag))
+    check(`${video.id}: its only internal links are its own category rows`,
+      rows.length === internal.length, internal.filter((tag) => !rows.includes(tag)).slice(0, 2).join(' ') || `${rows.length} row link(s)`)
+  }
 }
 
 console.log('— new-video fallback')
