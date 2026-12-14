@@ -2630,8 +2630,13 @@ async function handleAdmin(request, env, url) {
         missing.push(id)
         continue
       }
-      if (move) video.category = move
-      video.categories = normalizeCategories(video.category, [...(video.categories || []), ...add])
+      // A MOVE replaces the whole list — that is what the dashboard's own words promise
+      // ("Move to (replaces)"), and the alternative is a clip silently staying on the page its
+      // owner just asked to take it off. An ADD keeps everything and appends.
+      video.categories = move
+        ? normalizeCategories(move, add)
+        : normalizeCategories(video.category, [...(video.categories || []), ...add])
+      video.category = video.categories[0]
       video.updatedAt = Date.now()
       await writeVideoRecord(env, id, video)
       updated.push(id)
@@ -3538,7 +3543,10 @@ async function ingest(env, video, caption, source) {
     const spread = await spreadCategory(env)
     if (spread !== parsed.category) {
       parsed.category = spread
-      parsed.categories = pickCategories(spread, parsed.categories)
+      // The spread guess is the clip's MAIN row, and it is not a row the owner named: leaving
+      // it in `categories` would make a bot's tie-break permanent, so that a caption pasted a
+      // minute later could never take the clip off it.
+      parsed.categories = pickCategories('', parsed.categories)
       parsed.tags = [
         ...new Set([spread, ...parsed.tags.filter((t) => t.toLowerCase() !== DEFAULT_CATEGORY.toLowerCase())]),
       ]
@@ -3553,9 +3561,13 @@ async function ingest(env, video, caption, source) {
     title: parsed.title,
     description: '',
     category: parsed.category,
-    // Recomputed rather than copied from `parsed`, because the spread above may have just moved
-    // the primary, and the rows the owner named have to survive that.
-    categories: normalizeCategories(parsed.category, parsed.categories),
+    /*
+     * What the OWNER named, and nothing else — which can legitimately be empty, in which case
+     * the record's rows are just its main category, exactly as they were before this field
+     * existed. The projection derives `normalizeCategories(category, categories)` on every read,
+     * so an empty list here is never a clip filed nowhere.
+     */
+    categories: parsed.categories,
     tags: parsed.tags,
     durationSec: video.durationSec,
     width: video.width,
@@ -5962,7 +5974,7 @@ async function publishDraftById(env, chatId, draftId, messageId) {
   // sitemap advertises, so a clip shared from here is not a second address.
   const page = siteVideoUrl(await siteForLinks(env), video)
   const done =
-    `✅ Published\n📝 ${video.title}\n🏷 ${video.category}` +
+    `✅ Published\n📝 ${video.title}\n🏷 ${(video.categories?.length ? video.categories : [video.category]).join(', ')}` +
     `${video.durationSec ? ` · ${formatDuration(video.durationSec)}` : ''}\n` +
     (page ? `🔗 ${page}` : `id: ${video.id}\n🔗 no site link — set SITE_URL or press Link this domain in /admin/`)
   if (messageId) await editMessage(env, chatId, messageId, done)

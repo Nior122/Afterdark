@@ -1913,6 +1913,7 @@ function VideoManager({
 
               <div className="flex items-center gap-2">
                 <CategorySelect
+                  className="max-w-[210px] justify-end"
                   value={categoriesOf(video)}
                   onChange={(categories) => void onSave(video.id, { categories })}
                 />
@@ -2492,6 +2493,7 @@ function DraftList({
 
               <div className="flex items-center gap-2">
                 <CategorySelect
+                  className="max-w-[210px] justify-end"
                   value={categoriesOf(draft)}
                   onChange={(categories) => onSave(draft.id, { categories })}
                 />

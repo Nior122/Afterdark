@@ -3745,6 +3745,185 @@ async function main() {
         headers: { Authorization: 'Bearer admin-secret' } })).json()))
   }
 
+  const CATEGORIES_LOCAL = ['POV', 'Amateur', 'MILF', 'Blowjob', 'Big Tits', 'Big Ass', 'Latina', 'Brunette', 'Pornstar', 'Hardcore', 'Anal', 'Homemade', 'Mature', 'Big Dick', 'Cumshot', 'Creampie', 'Threesome', 'Lesbian', 'Ebony', 'Interracial', 'Hotwife', 'Webcam', 'ASMR', 'Toys', '4K Ultra HD', 'Masturbation', 'OnlyFans']
+  console.log('— one clip, several browse rows (the hashtags are the categories)')
+  {
+    const menv = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: new MockKV(), ADMIN_TOKEN: 'admin-secret', FEED_MEMO_MS: 0 }
+    const madmin = (path, method = 'POST', body) =>
+      call(menv, `https://worker.test/api/admin/${path}`, {
+        method,
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin-secret' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      })
+    const draftOf = async (id) =>
+      JSON.parse(await menv.VIDEOS.get(`draft:${id || [...menv.VIDEOS.map.keys()].find((k) => k.startsWith('draft:')).slice(6)}`))
+    // A webhook turn can send more than one bubble (the notice, then the keyboard), so the
+    // copy assertions read the whole turn rather than whichever message happened to land last.
+    const allText = () => sentMessages.map((m) => m.text || '').join('\n')
+    await webhook(menv, textMsg(111, '/start'))
+
+    /*
+     * The sheet, as the owner types it: a title, a description, and a third line of hashtags.
+     * Two of those hashtags name categories, one does not. The two that do are the rows the clip
+     * lands in — that is the entire request — and the one that does not stays a tag, because a
+     * word that names no page must not invent one.
+     */
+    sentMessages = []
+    await webhook(menv, msg(111, {
+      caption: 'Poolside in Camps Bay\nSun, then a towel and no plans.\n#POV #Amateur #CampsBay',
+      video: {
+        file_id: 'vid-rows1', file_unique_id: 'rows1', file_name: 'pool.mp4', duration: 61,
+        width: 720, height: 1280, file_size: 4 * 1048576, thumbnail: { file_id: 'thumb-rows1' },
+      },
+    }))
+    const rowsDraft = await draftOf()
+    check('a caption naming two categories files the clip in both',
+      rowsDraft.categories?.join('|') === 'POV|Amateur', JSON.stringify(rowsDraft.categories))
+    check('the first hashtag is the main row, and the category line still wins over it',
+      rowsDraft.category === 'POV', JSON.stringify(rowsDraft.category))
+    check('a hashtag that names no category is not turned into one',
+      !(rowsDraft.categories || []).includes('CampsBay'), JSON.stringify(rowsDraft.categories))
+    check('and the review card shows both rows before anything is published',
+      /🏷 POV, Amateur/.test(allText()), allText().slice(0, 200))
+    check('the tags line still carries every hashtag, rows included',
+      rowsDraft.tags?.includes('CampsBay') && rowsDraft.tags?.includes('POV'), JSON.stringify(rowsDraft.tags))
+
+    // The keyboard is a multi-select: what the clip is in comes back ticked.
+    sentMessages = []
+    await webhook(menv, callback(111, `c:${rowsDraft.id}`))
+    const ticked = lastKeyboard().flat().map((b) => b.text)
+    check('the picker ticks the rows the clip is already in',
+      ticked.includes('✓ POV') && ticked.includes('✓ Amateur') && !ticked.includes('✓ MILF'),
+      ticked.slice(0, 8).join(','))
+
+    // A third row, added by tap on the draft — nothing already assigned is lost.
+    const milfButton = lastKeyboard().flat().find((b) => b.text === 'MILF')
+    sentMessages = []
+    await webhook(menv, callback(111, milfButton.callback_data))
+    check('tapping a row adds it and keeps the main one',
+      (await draftOf()).categories?.join('|') === 'POV|Amateur|MILF', JSON.stringify((await draftOf()).categories))
+    // ...and taking it away again, by tapping the same row.
+    await webhook(menv, callback(111, `c:${rowsDraft.id}`))
+    const untick = lastKeyboard().flat().find((b) => b.text === '✓ MILF')
+    sentMessages = []
+    await webhook(menv, callback(111, untick.callback_data))
+    check('tapping it again takes the row back off',
+      (await draftOf()).categories?.join('|') === 'POV|Amateur', JSON.stringify((await draftOf()).categories))
+
+    // A second clip, in its own catalogue, because this one is about the ORDER the owner sends
+    // things in: file first, caption a minute later. Sharing the env above would make the picker
+    // assertions below read whichever draft happened to sort first.
+    const m2env = { BOT_TOKEN: TOKEN, WEBHOOK_SECRET: SECRET, VIDEOS: new MockKV(), ADMIN_TOKEN: 'admin-secret', FEED_MEMO_MS: 0 }
+    const draft2Of = async (id) => JSON.parse(await m2env.VIDEOS.get(`draft:${id}`))
+    /*
+     * The same sheet arriving as a REPLY rather than with the file — which is how most uploads
+     * actually come in, because the bot asks. The rows have to be read off that reply too, or a
+     * caption pasted a minute late files the clip in one row and the owner never finds out.
+     */
+    sentMessages = []
+    await webhook(m2env, textMsg(111, '/start'))
+    await webhook(m2env, msg(111, {
+      video: {
+        file_id: 'vid-rows2', file_unique_id: 'rows2', file_name: 'balcony.mp4', duration: 44,
+        width: 720, height: 1280, file_size: 3 * 1048576, thumbnail: { file_id: 'thumb-rows2' },
+      },
+    }))
+    const lateId = [...m2env.VIDEOS.map.keys()].find((k) => k.startsWith('draft:')).slice(6)
+    const lateDraft = await draft2Of(lateId)
+    check('an upload with nothing on it is filed in its main row and claims no others',
+      (lateDraft.categories || []).length === 0 && lateDraft.category === 'POV',
+      JSON.stringify({ c: lateDraft.categories, p: lateDraft.category }))
+    sentMessages = []
+    await webhook(m2env, callback(111, `e:${lateId}`))
+    await webhook(m2env, textMsg(111, 'Balcony, 3am\nKirstenbosch at dusk.\n#MILF #Big_Ass #balcony'))
+    const lateRows = (await draft2Of(lateId)).categories
+    check('a caption pasted as a reply still files every row it names',
+      lateRows?.join('|') === 'MILF|Big Ass', JSON.stringify(lateRows))
+    // The bot's tie-break row is NOT left behind as a second page: the owner named rows, and a
+    // guess they never saw should not become a permanent category.
+    check('and the row the bot guessed does not survive as a row the owner never named',
+      !(lateRows || []).includes('POV'), JSON.stringify(lateRows))
+    check('and the hashtag that names no row is left out of it',
+      !(lateRows || []).includes('balcony') && !(lateRows || []).includes('Balcony'), JSON.stringify(lateRows))
+    // 🏷 Tags is the other place a row gets named, because owners type categories there too.
+    await webhook(m2env, callback(111, `t:${lateId}`))
+    await webhook(m2env, textMsg(111, 'latina, verified, balcony'))
+    const taggedRows = (await draft2Of(lateId)).categories
+    check('a tag typed on the tags step that spells a category becomes a row',
+      taggedRows?.includes('MILF') && taggedRows?.includes('OnlyFans') && taggedRows?.[0] === 'MILF',
+      JSON.stringify(taggedRows))
+
+
+    // Publish, and the same two rows are what the site is served.
+    sentMessages = []
+    await webhook(menv, callback(111, `p:${rowsDraft.id}`))
+    const rowsFeed = await feedOf(menv)
+    const published = rowsFeed.find((v) => v.id === rowsDraft.id)
+    check('publishing keeps every row', published?.categories?.join('|') === 'POV|Amateur', JSON.stringify(published?.categories))
+    // The confirmation is the message the card was EDITED into, not a new bubble, so this reads
+    // the edit rather than the send — otherwise it passes for the wrong reason whenever the
+    // keyboard still shows the rows.
+    check('and the reply to the owner lists them too',
+      /🏷 POV, Amateur/.test((editedMessages.at(-1)?.text || '') + allText()),
+      JSON.stringify({ edit: editedMessages.at(-1)?.text, sent: allText().slice(0, 120) }))
+
+    // Toggling on a PUBLISHED clip: add a row without moving the main one.
+    await webhook(menv, callback(111, `V:${published.id}:${CATEGORIES_LOCAL.indexOf('Latina')}`))
+    const afterAdd = await feedOf(menv)
+    const added = afterAdd.find((v) => v.id === published.id)
+    check('a published clip gains a row without losing its main one',
+      added?.categories?.join('|') === 'POV|Amateur|Latina' && added?.category === 'POV',
+      JSON.stringify({ c: added?.categories, p: added?.category }))
+
+    // The main row can be handed over — but never to nothing.
+    await webhook(menv, callback(111, `V:${published.id}:${CATEGORIES_LOCAL.indexOf('POV')}`))
+    const demoted = (await feedOf(menv)).find((v) => v.id === published.id)
+    check('removing the main row hands it to the next one still held',
+      demoted?.category === 'Amateur' && demoted?.categories?.join('|') === 'Amateur|Latina',
+      JSON.stringify({ c: demoted?.category, list: demoted?.categories }))
+    const onlyId = demoted.id
+    await madmin('videos/bulk-patch', 'POST', { ids: [onlyId], category: 'Anal' })
+    const emptied = (await feedOf(menv)).find((v) => v.id === onlyId)
+    check('a MOVE replaces the rows it is given, which is what the button says',
+      emptied?.categories?.join('|') === 'Anal' && emptied?.category === 'Anal',
+      JSON.stringify({ c: emptied?.categories, p: emptied?.category }))
+
+    // Refusal, tested while the clip genuinely has one row: tapping it off would file the clip
+    // nowhere, which is a disappearing clip rather than a deselected checkbox.
+    sentMessages = []
+    await webhook(menv, callback(111, `V:${onlyId}:${CATEGORIES_LOCAL.indexOf('Anal')}`))
+    check('the only row left cannot be removed by tapping it',
+      (await feedOf(menv)).find((v) => v.id === onlyId)?.categories?.join('|') === 'Anal'
+        && /only row left/.test(allText()), allText().slice(0, 160))
+    await madmin('videos/bulk-patch', 'POST', { ids: [onlyId], addCategories: ['Homemade'] })
+    const afterMove = (await feedOf(menv)).find((v) => v.id === onlyId)
+    check('and an ADD puts it on a second page without moving it off the first',
+      afterMove?.categories?.join('|') === 'Anal|Homemade' && afterMove?.category === 'Anal',
+      JSON.stringify(afterMove?.categories))
+
+    // A record written before this field existed — the whole back catalogue, until tonight.
+    // Written straight to KV plus the index, the way a clip published by an older Worker sits:
+    // no `categories` key at all, because there was no such key when it was saved.
+    await menv.VIDEOS.put('v:legacy-row', JSON.stringify({
+      id: 'legacy-row', kind: 'link', title: 'From last year', sourceKind: 'file',
+      sourceUrl: 'https://worker.test/legacy.mp4', category: 'Ebony', tags: ['Ebony'],
+      durationSec: 40, createdAt: 1_700_000_000_000, width: 720, height: 1280,
+    }))
+    await menv.VIDEOS.put('idx', JSON.stringify(['legacy-row', ...JSON.parse(await menv.VIDEOS.get('idx') || '[]')]))
+    const legacy = (await feedOf(menv)).find((v) => v.id === 'legacy-row')
+    check('a clip with no categories key reports exactly one row, derived at read time',
+      legacy?.categories?.join('|') === 'Ebony', JSON.stringify(legacy?.categories))
+    const legacyPatch = await madmin('videos/legacy-row', 'PATCH', { categories: ['Ebony', 'Interracial'] })
+    check('so editing an old clip from the dashboard gives it its second row',
+      legacyPatch.status === 200
+        && (await feedOf(menv)).find((v) => v.id === 'legacy-row')?.categories?.join('|') === 'Ebony|Interracial',
+      JSON.stringify(await legacyPatch.json()))
+    const badPatch = await madmin('videos/legacy-row', 'PATCH', { categories: ['Couch'] })
+    check('a name that is not a category is refused, not filed', badPatch.status === 400, String(badPatch.status))
+    const emptyPatch = await madmin('videos/legacy-row', 'PATCH', { categories: [] })
+    check('and an empty list cannot file a clip nowhere', emptyPatch.status === 400, String(emptyPatch.status))
+  }
+
   console.log('\n' + `${passed} passed, ${failed} failed`)
   process.exit(failed ? 1 : 0)
 }

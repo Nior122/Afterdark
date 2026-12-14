@@ -22,15 +22,19 @@ export default function CategorySelect({
   value,
   onChange,
   disabled,
+  className = '',
 }: {
   value: string[]
   onChange: (value: string[]) => void
   disabled?: boolean
+  /** Where the row it sits in wants the chips to live (the dashboard right-aligns them). */
+  className?: string
 }) {
   const held = value.length ? value : [CATEGORY_OPTIONS[0]]
   const open = CATEGORY_OPTIONS.filter((each) => !held.some((got) => got.toLowerCase() === each.toLowerCase()))
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-1" data-categories={held.join('|')}>
+    <div className={'flex min-w-0 flex-wrap items-center gap-1 ' + className} data-categories={held.join('|')}
+      data-main={held[0] || ''}>
       {held.map((category, index) => (
         <button
           key={category}
@@ -42,6 +46,8 @@ export default function CategorySelect({
               : `Also filed under ${category}. Tap to take it off this row.`
           }
           aria-label={index === 0 ? `${category}, main category` : category}
+          // The main chip has nothing to do: it is already the main row, and firing a save to
+          // write back the list unchanged would make the dashboard say "Saved." about nothing.
           onClick={() => onChange(index === 0 ? held : [category, ...held.filter((each) => each !== category)])}
           className={
             'inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[11.5px] font-semibold transition-colors disabled:opacity-50 ' +

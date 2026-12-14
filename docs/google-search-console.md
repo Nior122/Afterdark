@@ -445,6 +445,34 @@ node scripts/check-domain.mjs https://amateurbae.com             # the live host
 preview answers `/shorts` the way Pages does (200, shell, `noindex, follow`) instead of
 404ing — which is what makes the last two lines comparable.
 
+## 8c · One category, several categories: what changed in the crawl surface
+
+A clip can now be filed in more than one browse row, and the owner assigns those rows as
+hashtags on the caption (`#POV #Big_Tits #Amateur`). Two things follow for this report, and
+neither of them is markup you have to paste anywhere:
+
+- **A clip's page links its own rows.** The player page used to carry no internal links at all.
+  It now links `/browse/<category>/` for every category beyond its main one — and nothing else,
+  still no header and no related-clip rail. That matters here because of §8b: 251 URLs
+  discovered against 18 crawled is a crawl-rate problem, and a link out of a page Google already
+  indexes is the cheapest way to spend that budget on the pages we want. Expect the category
+  rows' crawl counts to move before their index counts do.
+- **Rows come from the data, not from a rebuild.** A clip published last month already lands in
+  the rows its own hashtags named, because membership reads `category`, `categories` and the
+  hashtags together. Nothing needs re-pasting to get an old clip onto a second page — ticking it
+  in `/admin` (or 📂 Categories on Telegram) is the whole job, and the next build picks it up.
+
+What to look for after the next deploy, in this order: `site:amateurbae.com inurl:/browse/`
+should still list the 13 pages that clear the two-clip bar; the sitemap is unchanged at 27 URLs
+(adding a second category to existing clips does not create pages, it fills them); and a category
+page that was "Crawled – currently not indexed" should start reading more populated, which is the
+thing that actually changes its odds.
+
+A category with one clip still gets no page — that rule is deliberate and checked
+(`categoryPages({ minVideos: 2 })`). Multi-category makes rows fuller, never thinner: it is the
+opposite of splitting one page into twenty near-empty ones, which is the failure mode §9 warns
+about.
+
 ## 9 · Realistic expectations for an adult site
 
 - Google's SafeSearch filters adult content out of most mainstream queries and

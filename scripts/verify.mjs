@@ -1447,13 +1447,89 @@ console.log('— category pages (the indexable ones)')
     'the picker toggles; it no longer overwrites')
   check('the admin API accepts a list and a bulk ADD that does not move',
     /if \(Array\.isArray\(body\.categories\)\)/.test(workerSource)
-      && /addCategories/.test(workerSource)
-      && /if \(move\) video\.category = move/.test(workerSource),
+      && /Array\.isArray\(body\.addCategories\)/.test(workerSource)
+      // MOVE builds the list from what it was given; ADD starts from what the clip already
+      // claims. If those two ever share a branch again, a bulk "add" silently refiles 130 clips.
+      && /video\.categories = move\s*\?\s*normalizeCategories\(move, add\)\s*:\s*normalizeCategories\(video\.category, \[\.\.\.\(video\.categories \|\| \[\]\), \.\.\.add\]\)/.test(workerSource),
     '130 old clips get a second category without each one losing the first')
   check('the feed the site builds from carries the rows',
     /categories: normalizeCategories\(v\.category, v\.categories\)/.test(workerSource)
       && /categories: normalizeCategories\(video\.category, video\.categories\)/.test(workerSource),
     'the public feed and the dashboard list both have to send the list, not just the primary')
+
+  // The last mile: the Worker can send `categories` and the app can still throw it away.
+  // `mapFeedVideo` is the only place a feed record becomes a `Video`, so this is the pin that
+  // says a clip the bot filed in two rows is offered as two rows in the browser.
+  const feedSource = await readFile(join(root, 'src', 'lib', 'telegramFeed.ts'), 'utf8')
+  check('the app reads the rows off the feed instead of only the main one',
+    /const categories = knownCategories\(\[category, \.\.\.\(v\.categories \|\| \[\]\), \.\.\.\(v\.tags \|\| \[\]\)\]\)/.test(feedSource)
+      && /categories,/.test(feedSource) && /categories\?: string\[\]/.test(feedSource),
+    'src/lib/telegramFeed.ts must map FeedVideo.categories into Video.categories')
+
+  /*
+   * The owner's other half of the request: "even from the admin side", and "make it possible
+   * even for old videos so I can edit the old videos too". Both are the dashboard, and the
+   * failure mode here is silent — a <select> holds one value, so the owner picks a second
+   * category, the box shows it, and the clip is still on one page.
+   */
+  const pickerSource = await readFile(join(root, 'src', 'components', 'CategorySelect.tsx'), 'utf8')
+  const adminPage = await readFile(join(root, 'src', 'pages', 'AdminPage.tsx'), 'utf8')
+  const createModal = await readFile(join(root, 'src', 'components', 'CreateModal.tsx'), 'utf8')
+  check('the category editor takes a LIST and offers one more',
+    /value: string\[\]/.test(pickerSource) && /onChange: \(value: string\[\]\)/.test(pickerSource)
+      && /\+ category/.test(pickerSource),
+    'chips for what is assigned, a dropdown for what is not')
+  check('so both places that file a clip use that one editor',
+    /from '\.\.\/components\/CategorySelect'/.test(adminPage)
+      && /from '\.\/CategorySelect'/.test(createModal)
+      && adminPage.includes('value={categoriesOf(video)}') && adminPage.includes('value={categoriesOf(draft)}')
+      && /categoriesOf\(draft\)/.test(adminPage),
+    'a second copy of the control is a second definition of the main row')
+  check('the dashboard can add a bulk category without moving the old one',
+    /bulkMode/.test(adminPage) && /addCategories: \[category\]/.test(adminPage)
+      && /<option value="add">Add to<\/option>/.test(adminPage)
+      && /<option value="move">Move to \(replaces\)<\/option>/.test(adminPage),
+    'the bar used to be able to do one thing, and it was the destructive one')
+  check('a filter on a row counts the clips ON that row',
+    /categoriesOf\(video\)\.includes\(categoryFilter\)/.test(adminPage),
+    'otherwise the count disagrees with the page the owner just opened')
+
+  /*
+   * The owner reads this repository's docs to learn what to type on the caption, and this
+   * feature is invisible unless the sheet says so: they have to know the category line is a
+   * LIST, that the first hashtag is the main row, and that a name that is not a category is
+   * dropped rather than guessed. Asserted as prose, because a check on an identifier passes
+   * while the sentence the owner reads still says "the category".
+   */
+  const botDoc = await readFile(join(root, 'docs', 'telegram-bot-setup.md'), 'utf8')
+  const gscDoc = await readFile(join(root, 'docs', 'google-search-console.md'), 'utf8')
+  check('the bot guide says the category line is a list of hashtags',
+    /The category line is a list/.test(botDoc) && /#POV #Big_Tits #Amateur/.test(botDoc)
+      && /main/.test(botDoc.split('The category line is a list')[1].slice(0, 700)),
+    'docs/telegram-bot-setup.md still describes one category per clip')
+  check('and it documents the two rules that never bend',
+    /A clip always keeps at least one row/.test(botDoc) && /never guessed at/.test(botDoc)
+      && /Add to/.test(botDoc) && /Move to \(replaces\)/.test(botDoc),
+    'the destructive bulk action has to be labelled differently from the additive one')
+  check('the search-console guide says what multi-category changes about crawling',
+    /links its own rows/.test(gscDoc) && /minVideos: 2/.test(gscDoc)
+      && !/creates new pages/.test(gscDoc),
+    'the owner reads this file before reading GSC')
+
+  /*
+   * The static page is only worth building if the app renders the same thing. Strip this block
+   * and the prerendered links vanish the moment React hydrates — a crawler would see rows the
+   * owner never gets, and the check that pins the prerender (above) would still pass, because it
+   * reads the file the build wrote, not the file the browser runs.
+   */
+  const watchPage = await readFile(join(root, 'src', 'pages', 'WatchPage.tsx'), 'utf8')
+  check("the watch page links the clip's rows through the shipped slug builder",
+    /videoCategories\(video\)/.test(watchPage) && /to=\{browsePath\(name\)\}/.test(watchPage)
+      && /aria-label="Categories"/.test(watchPage),
+    'hrefs must come from browsePath(), not from a hand-written /browse/ string')
+  check('and it links the rows BEYOND the main one, which the page already prints',
+    /name\.toLowerCase\(\) !== String\(video\.category \|\| ''\)\.toLowerCase\(\)/.test(watchPage),
+    'a chip list that repeats the main row is a chip list that hides which one is main')
 
   // The title rule: brand only while it fits.
   check('seoTitle keeps the brand while the title fits 60 characters',
