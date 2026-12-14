@@ -5,3 +5,8 @@ export { SEED_VIDEOS } from '../src/data/seed'
 // imports these so it can compare the app's rule with the build's — a copy of a
 // rule nobody runs against the original is a rule that drifts.
 export { CATEGORIES, categorySlug, browsePath, videoMatchesCategory } from '../src/data/seed'
+
+// The caption rule, for the same reason: scripts/seo.mjs holds a copy of it (the
+// build runs in plain node and cannot import TypeScript), and a copy that nobody
+// runs against the original is a copy that drifts. verify.mjs pins the two.
+export { captionIssues, captionReason, needsCaption } from '../src/lib/captions'

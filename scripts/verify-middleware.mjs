@@ -534,6 +534,59 @@ console.log('\n— link previews on the in-app /watch/ route')
   }
 }
 
+// ------------------------------------------- the paths that are not pages ----
+//
+// `/shorts`, `/results`, `/library` … are routes inside one single-page app. They
+// have no file, so Pages answers them with the catalogue document — the same bytes
+// as `/`, whose `<link rel=canonical>` and `<meta name=robots>` both say "the home
+// page". Left alone, Google crawls all ten of them, reads them as copies of the root,
+// and spends the crawl budget the video pages needed. The header is the only
+// instrument that can tell them apart, and the list is `SHELL_ROUTES` in
+// scripts/seo.mjs so the header file, robots.txt and this code agree by construction.
+console.log('\n\u2014 the paths that are not pages')
+{
+  const settings = { mode: 'public', redirectUrl: 'https://ads.example.com/offer', ads: { enabled: false } }
+  for (const path of [
+    '/explore', '/shorts', '/trending', '/subscriptions', '/library', '/history',
+    '/watch-later', '/liked', '/results', '/results?q=amateur', '/channel/some-channel', '/v/_shell.html',
+  ]) {
+    const res = await run(path, { settings })
+    check(`${path} is marked noindex so it cannot compete with /`,
+      res.status === 200 && res.headers.get('x-robots-tag') === 'noindex, follow',
+      `${res.status} ${res.headers.get('x-robots-tag')}`)
+  }
+  // The other direction is the one that can take the site out of the index: a real
+  // page must never pick up the tag.
+  for (const path of ['/', '/browse/pov/', '/watch/tg-1/clip-title/', '/v/tg-1/']) {
+    const res = await run(path, { settings })
+    check(`${path} is a page and is left indexable`, !res.headers.get('x-robots-tag'),
+      `${res.status} x-robots-tag: ${res.headers.get('x-robots-tag')}`)
+  }
+  const admin = await run('/admin', { settings })
+  check('the dashboard keeps its own noindex answer', (admin.headers.get('x-robots-tag') || '').includes('noindex'),
+    admin.headers.get('x-robots-tag'))
+
+  const junkFeed = [{
+    id: 'w-junk-clip',
+    title: 'Telegram video',
+    createdAt: Date.now(),
+    thumbUrl: `${WORKER}/api/videos/w-junk-clip/thumb.jpg`,
+    streamUrl: `${WORKER}/api/videos/w-junk-clip/stream.mp4`,
+  }]
+  const junk = await run('/watch/w-junk-clip/', { settings, feed: junkFeed, missing: ['/watch/w-junk-clip/'] })
+  const junkHtml = await junk.text()
+  check('a clip published after the build with no caption is noindex on its live page',
+    junk.status === 200 && junk.headers.get('x-robots-tag') === 'noindex, follow',
+    `${junk.status} ${junk.headers.get('x-robots-tag')}`)
+  check('and it still carries the card, because noindex is a search instruction, not a preview one',
+    junkHtml.includes('property="og:title" content="Telegram video"') && junkHtml.includes('og:image'),
+    junkHtml.slice(junkHtml.indexOf('<title>'), junkHtml.indexOf('<title>') + 60))
+  const namedFeed = [{ ...junkFeed[0], id: 'w-named-clip', title: 'A caption worth ranking' }]
+  const named = await run('/watch/w-named-clip/', { settings, feed: namedFeed, missing: ['/watch/w-named-clip/'] })
+  check('a captioned clip is indexable from its first minute',
+    named.status === 200 && !named.headers.get('x-robots-tag'), named.headers.get('x-robots-tag'))
+}
+
 globalThis.fetch = realFetch
 console.log(`\n${failed ? `${failed} check(s) failed` : `all ${passed} checks passed`}`)
 process.exit(failed ? 1 : 0)

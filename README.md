@@ -276,9 +276,19 @@ Discovery never depends on internal links, in either mode:
 - `sitemap.xml` lists **every** video page with `<lastmod>` = the date it was added. It is
   generated at build time from the catalogue plus the bot feed, so it changes when videos are
   added or removed.
-- `robots.txt` is `User-agent: *` / `Allow: /` / `Disallow: /admin` / `Sitemap: …/sitemap.xml` —
-  the public catalogue is fully open, the admin console is kept out of the index, and crawlers get
-  exactly the same HTML visitors get (no cloaking).
+- `robots.txt` is `User-agent: *` / `Allow: /` / `Disallow: /admin` / a `Noindex:` line per app
+  view mode / `Disallow: /*?*` / `Sitemap: …/sitemap.xml` — the public catalogue is fully open, the
+  admin console is kept out of the index, and crawlers get exactly the same HTML visitors get (no
+  cloaking). The parameter rule is there because Google invents query-string variants once it finds
+  one, and every real page on this site is a clean path.
+- **The app's view modes are labelled, not left to be discovered.** `/explore`, `/shorts`,
+  `/trending`, `/results`, `/library`, `/channel/…` have no file: the host answers them with the
+  catalogue document, whose canonical says "the home page". `dist/_headers` (generated from
+  `SHELL_ROUTES` in `scripts/seo.mjs`) sends `X-Robots-Tag: noindex, follow` for exactly those
+  paths — a header is the only instrument that can tell them apart from `/`, because they are the
+  same bytes — and `functions/_middleware.ts` stamps the same list on the responses it builds
+  itself. Without it, ten duplicate URLs per deploy sit in Search Console as *Discovered –
+  currently not indexed* and eat the crawl budget the clips need.
 - **The pre-mount paint.** The build writes real headings and links *inside*
   `<div id="root">` for crawlers, and the browser paints that before React can replace
   it — so it is written in the app's own classes, and `index.html` carries an inline
@@ -297,6 +307,15 @@ Discovery never depends on internal links, in either mode:
 - `/v/<id>/` is built too and answers 200, because links already sent in Telegram point at it. It is
   an **alias**: the same head, `rel=canonical` pointing at the watch URL, and no sitemap entry — two
   addresses, one document.
+- **A clip whose title says nothing is not advertised.** `sitemapPlan()` in `scripts/seo.mjs`
+  withholds a clip from `sitemap.xml` when its title is a placeholder (`Telegram video`), a filename
+  (`IMG 5365`), digits (`4`), symbols only, or a repeat of another clip's caption — and
+  `buildHead()` marks that page `noindex, follow` instead, while keeping every Open Graph tag (a
+  chat card is not a search result). The rule is the mirror of `src/lib/captions.ts`, which is what
+  the dashboard's **Needs a caption** filter reads, so the build log, the chip and the sitemap all
+  count the same clips. The page is still live for anyone holding the link; caption it, rebuild, and
+  it is back in the sitemap. That is the whole point: a sitemap is a promise about quality, and 28
+  `<loc>` entries that all read `Telegram video` is how a sitemap starts being ignored.
 - The 404 shell and `/admin/` are `noindex` (still `follow`), and
   `/admin` is also disallowed in `robots.txt`; a `/v/<id>/` URL that no video owns answers a
   real `404` instead of a soft one.
@@ -545,7 +564,8 @@ src/
   Root.tsx       one BrowserRouter: /v/<id>/ alias, /admin/, and the app's own route table
   pages/         one component per route (DirectVideoPage, AdminPage, NotFoundPage…)
 scripts/
-  prerender.mjs       static /watch/<id>/<slug>/ + /v/<id>/ pages, sitemap.xml, robots.txt, 404 shell,
+  prerender.mjs       static /watch/<id>/<slug>/ + /v/<id>/ pages, sitemap.xml, robots.txt,
+                      _headers (X-Robots-Tag for the app's view modes), 404 shell,
                       and the IndexNow key file the engines read to accept submissions
                       written in the app’s own classes (STATIC in seo.mjs) — see “the pre-mount paint”
   verify.mjs          checks the built HTML against the indexing rules
@@ -668,7 +688,7 @@ The app is a static build — `npm run build` emits `dist/` with no server requi
 **clean paths** (`/watch/<id>/<slug>/`, `/browse/<slug>/`, `/shorts`, `/results?q=…`), and every
 page that has to be indexable is a **real file**: `dist/watch/<id>/<slug>/index.html` per video,
 `dist/v/<id>/index.html` for the old links, `dist/browse/<slug>/index.html` per category,
-`dist/admin/index.html`, `404.html`, `sitemap.xml` and `robots.txt`.
+`dist/admin/index.html`, `404.html`, `sitemap.xml`, `robots.txt` and `_headers`.
 
 Routes that are *not* built as files (`/explore`, `/shorts`, `/results?q=…`) need the host to
 answer with the shell, which is what `public/_redirects` says for Cloudflare Pages and what

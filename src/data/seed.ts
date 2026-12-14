@@ -420,6 +420,14 @@ export const RECOMMENDED_ADS: Ad[] = []
 export const TRENDING_ADS: Ad[] = []
 
 export const SEED_VIDEOS: Video[] = [
+  // The `addedAt` dates below feed sitemap.xml's <lastmod> and the VideoObject
+  // `uploadDate`, so none of them may be in the future: Google's documented answer to
+  // a <lastmod> it has not reached yet is to stop trusting <lastmod> for the whole
+  // sitemap, which throws away the only field that tells it which URL to re-crawl.
+  // The nine "Just added" imports were stamped 2026-10-30 — a date that had not
+  // happened — so they are on the day before the rest of the catalogue's newest row,
+  // in three batches, which is what "just added" means next to `publishedAt`.
+  // scripts/verify.mjs fails a build that puts a future date into the sitemap.
   // --- Link-only imports (embed URL + remote thumbnail + metadata only, no files stored) ---
   {
     id: 'v-darknaija-bdsm-blowjob-115072',
@@ -428,7 +436,7 @@ export const SEED_VIDEOS: Video[] = [
     duration: '—',
     views: '',
     publishedAt: 'Just added',
-    addedAt: '2026-10-30T10:07:00Z',
+    addedAt: '2026-10-21T10:07:00Z',
     channelId: '',
     category: 'Blowjob',
     videoUrl: 'https://srv-darknaija.com/wp-content/uploads/2026/10/ng-porn-5512-vd149.mp4',
@@ -442,7 +450,7 @@ export const SEED_VIDEOS: Video[] = [
     duration: '—',
     views: '',
     publishedAt: 'Just added',
-    addedAt: '2026-10-30T10:07:00Z',
+    addedAt: '2026-10-21T10:07:00Z',
     channelId: '',
     category: 'Amateur',
     videoUrl: 'https://srv-darknaija.com/wp-content/uploads/2026/10/ng-porn-5512-vd150.mp4',
@@ -456,7 +464,7 @@ export const SEED_VIDEOS: Video[] = [
     duration: '—',
     views: '',
     publishedAt: 'Just added',
-    addedAt: '2026-10-30T10:07:00Z',
+    addedAt: '2026-10-21T10:07:00Z',
     channelId: '',
     category: 'Amateur',
     videoUrl: 'https://cdn-darknaija.com/wp-content/uploads/2026/10/ng-porn-5512-vd147.mp4',
@@ -470,7 +478,7 @@ export const SEED_VIDEOS: Video[] = [
     duration: '10:30',
     views: '',
     publishedAt: 'Just added',
-    addedAt: '2026-10-30T09:51:56Z',
+    addedAt: '2026-10-21T09:51:56Z',
     channelId: '',
     category: 'Threesome',
     videoUrl: 'https://www.pornhub.com/embed/ph5e8cc83e2b2b2',
@@ -489,7 +497,7 @@ export const SEED_VIDEOS: Video[] = [
     duration: '12:00',
     views: '',
     publishedAt: 'Just added',
-    addedAt: '2026-10-30T09:51:56Z',
+    addedAt: '2026-10-21T09:51:56Z',
     channelId: '',
     category: 'Ebony',
     videoUrl: 'https://www.pornhub.com/embed/ph5d15003539cc5',
@@ -508,7 +516,7 @@ export const SEED_VIDEOS: Video[] = [
     duration: '31:43',
     views: '',
     publishedAt: 'Just added',
-    addedAt: '2026-10-30T09:51:56Z',
+    addedAt: '2026-10-21T09:51:56Z',
     channelId: '',
     category: 'Blowjob',
     videoUrl: 'https://www.pornhub.com/embed/2137091694',
@@ -527,7 +535,7 @@ export const SEED_VIDEOS: Video[] = [
     duration: '12:01',
     views: '',
     publishedAt: 'Just added',
-    addedAt: '2026-10-30T09:26:32Z',
+    addedAt: '2026-10-21T09:26:32Z',
     channelId: '',
     category: 'Homemade',
     videoUrl: 'https://www.eporner.com/embed/FLYDkTYmsaz/',
@@ -546,7 +554,7 @@ export const SEED_VIDEOS: Video[] = [
     duration: '6:26',
     views: '',
     publishedAt: 'Just added',
-    addedAt: '2026-10-30T09:26:32Z',
+    addedAt: '2026-10-21T09:26:32Z',
     channelId: '',
     category: 'Homemade',
     videoUrl: 'https://www.eporner.com/embed/f6rgPs3Li8w/',
@@ -565,7 +573,7 @@ export const SEED_VIDEOS: Video[] = [
     duration: '9:11',
     views: '',
     publishedAt: 'Just added',
-    addedAt: '2026-10-30T09:26:32Z',
+    addedAt: '2026-10-21T09:26:32Z',
     channelId: '',
     category: 'Homemade',
     videoUrl: 'https://www.eporner.com/embed/weRIQSlrEHx/',

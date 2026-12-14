@@ -131,10 +131,28 @@ export const videoHref = (video) => {
  */
 export const legacyVideoUrl = (siteUrl, id) => `${siteRoot(siteUrl)}/v/${encodeURIComponent(id)}/`
 
-export function isoDate(addedAt) {
+/**
+ * The date a page claims it changed, for `<lastmod>` and schema.org `uploadDate`.
+ *
+ * `notAfter` is the clamp, and it is the whole point of the function existing:
+ * a date in the future is a claim a crawler can disprove. Google reads
+ * `<lastmod>`, sees "next week", and the documented response is to **stop
+ * trusting `lastmod` for that sitemap** — which throws away the one field that
+ * tells Google which of thousands of URLs to re-crawl first. `uploadDate` in the
+ * future is worse still: it is a spam signal on a VideoObject. So the SEO layer
+ * never repeats a date that has not happened yet, whoever wrote it.
+ *
+ * The data is fixed too (`src/data/seed.ts` had nine clips "added" eight days in
+ * the future), but the seed is not the only caller: a Worker record carries a
+ * `createdAt` from whichever clock ran the bot, and the middleware builds a live
+ * page out of it on every request. Clamping in one place is cheaper than trusting
+ * two clocks.
+ */
+export function isoDate(addedAt, notAfter = Date.now()) {
   const raw = String(addedAt || '').trim()
   const parsed = new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T00:00:00Z` : raw || LAUNCH_DATE)
-  return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString()
+  const time = Number.isNaN(parsed.getTime()) ? notAfter : Math.min(parsed.getTime(), notAfter)
+  return new Date(time).toISOString()
 }
 
 export function metaDescription(video) {
@@ -456,7 +474,11 @@ export function buildHead(siteUrl, video, { verification = '', cover = null } = 
   return [
     `<title>${escapeHtml(title)}</title>`,
     `<meta name="description" content="${escapeHtml(description)}" />`,
-    `<meta name="robots" content="index, follow, max-image-preview:large" />`,
+    // A clip the crawler cannot tell apart from twenty-eight others is not a page
+    // worth a crawl: same rule as sitemapPlan(), same words as the dashboard chip,
+    // and `follow` so the player links and the related row stay on the crawl path.
+    // Unchanged for a captioned clip — a rename plus a rebuild is the whole fix.
+    `<meta name="robots" content="${robotsMetaFor(video)}" />`,
     `<link rel="canonical" href="${escapeHtml(url)}" />`,
     `<meta property="og:type" content="video.other" />`,
     `<meta property="og:site_name" content="${SITE_NAME}" />`,
@@ -797,7 +819,8 @@ export function categoryNavHtml(pages, { basePath = '/', limit = 24 } = {}) {
  * noise.
  */
 export function sitemapXml(siteUrl, videos, covers = new Map(), { includeHome = true, categories = [] } = {}) {
-  const entries = videos.map((video) => {
+  const { keep } = sitemapPlan(videos)
+  const entries = keep.map((video) => {
     // Only a real image gets an <image:image> block: the placeholder is a
     // stand-in for the UI, never something to advertise to Image Search.
     const cover = covers.get(video.id)
@@ -851,13 +874,242 @@ export function sitemapXml(siteUrl, videos, covers = new Map(), { includeHome = 
   ].join('\n')
 }
 
+/**
+ * ───────────── what is allowed into the index, and how it is said ─────────────
+ *
+ * Search Console's *Pages* report counts reasons, not pages: a URL lands in
+ * "Discovered – currently not indexed" when Google found it and decided not to
+ * spend a crawl on it, and in "Duplicate without user-selected canonical" when
+ * several URLs say the same thing. Both buckets fill up on their own as a site
+ * grows, and on this site they fill up from three specific places:
+ *
+ *   1. **The app's view modes.** `/shorts`, `/trending`, `/library` … are routes
+ *      inside one single-page application. They have no file, so the host answers
+ *      them with `dist/index.html` — the *same bytes* as `/`, including that
+ *      document's `rel=canonical` (which names `/`) — and they are linked from the
+ *      crawler-visible navigation, so Google finds them and rightly files them as
+ *      duplicates of the home page.
+ *   2. **A clip whose title says nothing.** `Telegram video` ×28, `IMG 5365`, `4`.
+ *      The rule and the reasoning live in `src/lib/captions.ts`, which the
+ *      dashboard uses to name the backlog; `unusableTitle()` below is the build-side
+ *      mirror of it (the build cannot import from `src/`, so `verify.mjs` pins the
+ *      two against the same vectors, exactly as it pins `videoSlug` to `slugify`).
+ *   3. **Every parameter shape a URL can take.** Google invents them once it sees
+ *      one, and this site has none it needs: every real page is a clean path.
+ *
+ * All three are answered here, in one list, because they are read by three
+ * different mechanisms and a mechanism that disagrees with the others is a
+ * mechanism that gets ignored.
+ */
+
+/**
+ * Paths the router serves and the site has no *page* for. `prefix` means "this and
+ * everything under it" (`/results?q=…`, `/channel/whatever`), `exact` means this
+ * path alone.
+ *
+ * They stay crawlable on purpose. `noindex` only works if a crawler can reach the
+ * page and read the instruction — a `Disallow` instead would leave the URL in
+ * Google's index as *Discovered – currently not indexed* with nothing to say why,
+ * which is the exact state this list exists to leave behind.
+ */
+export const SHELL_ROUTES = [
+  { path: '/explore', match: 'exact', why: 'the catalogue grid, sorted' },
+  { path: '/shorts', match: 'exact', why: 'vertical-clip view of the same clips' },
+  { path: '/trending', match: 'exact', why: 'the home rows, reordered' },
+  { path: '/results', match: 'prefix', why: 'one page per query string, unbounded' },
+  { path: '/channel', match: 'prefix', why: 'per-uploader lists built at runtime' },
+  { path: '/subscriptions', match: 'exact', why: 'needs this browser\'s localStorage' },
+  { path: '/library', match: 'exact', why: 'needs this browser\'s localStorage' },
+  { path: '/history', match: 'exact', why: 'needs this browser\'s localStorage' },
+  { path: '/watch-later', match: 'exact', why: 'needs this browser\'s localStorage' },
+  { path: '/liked', match: 'exact', why: 'needs this browser\'s localStorage' },
+  // The file the middleware clones to answer a video published after the last
+  // build. It is not a page about anything; a real video page is `/watch/<id>/…`.
+  { path: '/v/_shell.html', match: 'exact', why: 'a template, not a clip' },
+  // The dashboard: same answer the prerendered document already gives in its
+  // `<meta name="robots">`, said twice because the middleware serves `/admin`
+  // itself and a header is the copy that survives.
+  { path: '/admin', match: 'prefix', why: 'the dashboard: never an audience', follow: false },
+]
+
+/**
+ * The robots answer for a path, or '' when the path is a real page.
+ *
+ * Both `headersTxt()` (the file a static host reads) and
+ * `functions/_middleware.ts` (which builds some responses itself, where no header
+ * file can reach it) ask this one function, so the list above is the only place the
+ * answer is written down.
+ */
+export function shellRobotsFor(pathname) {
+  // A query never changes which document this is, and a caller that hands over
+  // `/results?q=x` means the `/results` route. Stripped here so the answer cannot
+  // depend on who remembered to parse the URL.
+  const path = (String(pathname || '').split('?')[0]).replace(/\/+$/, '') || '/'
+  for (const route of SHELL_ROUTES) {
+    const base = route.path.replace(/\/+$/, '')
+    const hit = route.match === 'prefix' ? path === base || path.startsWith(`${base}/`) : path === base
+    if (hit) return route.follow === false ? 'noindex, nofollow' : 'noindex, follow'
+  }
+  return ''
+}
+
+/**
+ * The `X-Robots-Tag` answers for the list above, as a Cloudflare Pages `_headers`
+ * file (`scripts/prerender.mjs` writes it into `dist/`).
+ *
+ * A header and not a `<meta>` tag because the shell routes have no document of
+ * their own to put one in: `/shorts` *is* `index.html`, and `index.html` must stay
+ * indexable as the home page. The HTTP header is the only instrument that can
+ * distinguish the two.
+ */
+export function headersTxt() {
+  const blocks = SHELL_ROUTES.map((route) =>
+    [
+      // A splat is a separate rule in this file's syntax, and Pages has no
+      // "and everything under it" operator on one line.
+      route.match === 'prefix' ? `${route.path} ${route.path}/*` : route.path,
+      `  X-Robots-Tag: ${route.follow === false ? 'noindex, nofollow' : 'noindex, follow'}`,
+    ].join('\n'),
+  )
+  return [
+    '# Generated by scripts/prerender.mjs from SHELL_ROUTES in scripts/seo.mjs — do not edit,',
+    '# it is overwritten on every build, and the list it comes from is checked by `npm run verify`.',
+    '#',
+    '# The routes below are the single-page app\'s own view modes. They have no file, so the host',
+    '# answers them with the catalogue document, which declares itself the canonical for `/`. Left',
+    '# alone, Google crawls all of them, reads them as copies of the home page, and spends the crawl',
+    '# budget that the video pages needed. `noindex, follow` keeps them out of the index and keeps',
+    '# the links inside them on the crawl path. See docs/google-search-console.md.',
+    ...blocks,
+    '',
+  ].join('\n')
+}
+
+/* The three severe cases from src/lib/captions.ts, copied because this file runs in
+ * plain node during the build and cannot import TypeScript. `verify.mjs` fails the
+ * build if the two lists ever disagree about a test vector. */
+const SEO_PLACEHOLDERS = new Set([
+  'telegram video',
+  'telegram clip',
+  'video',
+  'clip',
+  'new video',
+  'untitled',
+  'no title',
+  'unknown',
+  'test',
+])
+const SEO_FILENAMEISH = /^(?:img|dsc|dscn|mov|mp4|avi|mkv|vid|video|clip)[\s_.-]*[\d\s:._-]*$/i
+const SEO_DIGITS_ONLY = /^[\d\s:.,_-]+$/
+
+export function normalizeSeoTitle(title) {
+  return String(title || '')
+    .toLowerCase()
+    .replace(/[\u2011-\u2015]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.!?]+$/, '')
+}
+
+/**
+ * Why this clip's title cannot win a search result, or '' when it can.
+ *
+ * Deliberately narrower than the dashboard's rule: a *duplicate* is only a
+ * collision inside a list (`videoClusterKeeps()` decides that one below), and an
+ * almost-title is still a title. What lands here is the set of cases where the
+ * `<title>`, the `og:title` and the sitemap's `<image:title>` all repeat a string
+ * that means "nobody captioned this" — the pages a crawler cannot tell apart.
+ *
+ * Nothing here invents a replacement. The page keeps its real title; it is simply
+ * not advertised to a search engine until a person writes something worth
+ * ranking, which is the same call `src/lib/captions.ts` documents.
+ */
+export function unusableTitle(title) {
+  const folded = normalizeSeoTitle(title)
+  if (!folded) return 'no title at all'
+  if (SEO_PLACEHOLDERS.has(folded)) return 'placeholder title'
+  if (SEO_FILENAMEISH.test(folded) || SEO_DIGITS_ONLY.test(folded)) return 'looks like a filename'
+  if (!/[a-z0-9]/i.test(folded)) return 'only symbols'
+  if ((folded.match(/[a-z]/gi) || []).length < 3) return 'too short to rank'
+  return ''
+}
+
+/** The robots answer for one clip's page: indexable, or usable by a person only. */
+export function robotsMetaFor(video) {
+  return unusableTitle(video && video.title)
+    ? 'noindex, follow'
+    : 'index, follow, max-image-preview:large'
+}
+
+/**
+ * Which clips belong in sitemap.xml, and which the build is withholding.
+ *
+ * A sitemap is a *promise*: every `<loc>` is a page the site asks Google to spend
+ * a crawl on. Listing a clip whose title repeats twenty-eight others breaks the
+ * promise on the two counts that matter — the crawl is wasted, and the sitemap as a
+ * whole starts reading as bulk-generated. The clips stay live and indexable the
+ * moment they are captioned: rename in the dashboard, rebuild, the entry comes back.
+ *
+ * `withheld` carries the reason in the words the dashboard uses, so the build log
+ * and the "Needs a caption" chip tell the same story.
+ */
+export function sitemapPlan(videos) {
+  const keep = []
+  const withheld = []
+  const seen = new Map()
+  for (const video of videos || []) {
+    const reason = unusableTitle(video && video.title)
+    if (reason) {
+      withheld.push({ video, reason })
+      continue
+    }
+    // Two clips with the same *good* title are still one document to Google: send
+    // it the newest and hold the rest out of the sitemap (both pages stay live —
+    // the collision is a signal to caption the other one, not a reason to hide a
+    // page a person might already hold a link to).
+    const folded = normalizeSeoTitle(video.title)
+    const earlier = seen.get(folded)
+    if (earlier) {
+      const dayOf = (v) => String(v.updatedAt || v.addedAt || '')
+      if (dayOf(video) > dayOf(earlier)) {
+        withheld.push({ video: earlier, reason: 'same title as another clip' })
+        keep.splice(keep.indexOf(earlier), 1, video)
+        seen.set(folded, video)
+      } else {
+        withheld.push({ video, reason: 'same title as another clip' })
+      }
+      continue
+    }
+    seen.set(folded, video)
+    keep.push(video)
+  }
+  return { keep, withheld }
+}
+
 export function robotsTxt(siteUrl) {
+  const root = siteUrl.replace(/\/+$/, '')
   return [
     'User-agent: *',
     'Allow: /',
+    '',
+    '# The dashboard. Disallowed as well as noindex (its own <meta> tag, the header',
+    '# rule below, and the middleware all say the same): nothing a crawler could want',
+    '# is behind it, and the URL should not be crawled at all.',
     'Disallow: /admin',
     '',
-    `Sitemap: ${siteUrl.replace(/\/+$/, '')}/sitemap.xml`,
+    '# Not pages: the app\'s own view modes, answered with the catalogue document',
+    '# (see SHELL_ROUTES in scripts/seo.mjs). They stay crawlable so the X-Robots-Tag',
+    '# can be read; `Noindex:` is the same instruction for engines that read it and a',
+    '# belt for the case where a cache strips the header.',
+    ...SHELL_ROUTES.filter((route) => route.path !== '/admin').map((route) => `Noindex: ${route.path}`),
+    '',
+    '# A parameter is a second copy of a page this site does not need: every real',
+    '# page is a clean path, so `?anything` is a duplicate, an in-app state, or a',
+    '# tracking parameter Google invented after it found the first one. Blocking the',
+    '# shape is what keeps a 27-URL sitemap from becoming a 250-URL crawl.',
+    'Disallow: /*?*',
+    '',
+    'Sitemap: ' + `${root}/sitemap.xml`,
     '',
   ].join('\n')
 }

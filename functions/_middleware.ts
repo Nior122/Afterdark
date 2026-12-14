@@ -29,7 +29,7 @@
 
 // Same head the build writes (scripts/prerender.mjs) — one source of truth.
 // @ts-ignore — bundler resolves the .mjs; tsc never looks at this folder.
-import { applyHead, buildHead, feedToSeoVideo } from '../scripts/seo.mjs'
+import { applyHead, buildHead, feedToSeoVideo, shellRobotsFor, unusableTitle } from '../scripts/seo.mjs'
 
 interface Env {
   VITE_TELEGRAM_FEED_URL?: string
@@ -174,6 +174,34 @@ async function serveBrowseRow(context: Context, url: URL): Promise<Response> {
 
 /** Anything with a file extension is an asset request, never a page. */
 const HAS_EXTENSION = /\.[a-z0-9]{2,5}$/i
+
+/**
+ * Add an `X-Robots-Tag` to a response Pages already produced.
+ *
+ * Needed because `/shorts`, `/results`, `/library` and the rest have no file: Pages
+ * answers them from `_redirects` with `dist/index.html` — byte-identical to `/`,
+ * canonical for `/`, `index, follow`. A `<meta>` tag cannot tell those two URLs
+ * apart, and the header is the only instruction that travels per-URL. The rule
+ * itself lives in `SHELL_ROUTES` (scripts/seo.mjs) so the header file, robots.txt
+ * and this function can never disagree about which paths are not pages.
+ *
+ * A response that already carries one wins: the `/admin` branch above sets it
+ * deliberately, and `serveVideo` sets it from the clip's own title.
+ */
+async function withRobotsTag(response: Response, tag: string): Promise<Response> {
+  if (!tag || response.headers.get('X-Robots-Tag')) return response
+  if (response.status < 200 || response.status >= 300) return response
+  const headers = new Headers(response.headers)
+  headers.set('X-Robots-Tag', tag)
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+}
+
+/** Ask the asset host for the path, then say what kind of path it was. */
+async function serveStatic(context: Context, url: URL): Promise<Response> {
+  const response = await context.next()
+  const tag = shellRobotsFor(url.pathname)
+  return tag ? withRobotsTag(response, tag) : response
+}
 
 const CACHE_TTL_SECONDS = 60
 
@@ -353,13 +381,17 @@ async function serveVideo(context: Context, url: URL): Promise<Response> {
       const siteUrl = siteOrigin(context.env, url)
       const head = buildHead(siteUrl, match, {})
       const html = applyHead(shellHtml, head, {})
-      return new Response(context.request.method === 'HEAD' ? null : html, {
-        status: 200,
-        headers: {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'public, max-age=60',
-        },
-      })
+      const headers: Record<string, string> = {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'public, max-age=60',
+      }
+      // buildHead() already wrote the matching `<meta name="robots">`; this is the
+      // copy of the same decision that travels as an HTTP header, for the same
+      // reason the shell routes need one (see serveStatic). A clip titled
+      // `Telegram video` is a page for the person holding the link and not a page
+      // for Google — caption it in the dashboard and both flip on the next build.
+      if (unusableTitle(match.title)) headers['X-Robots-Tag'] = 'noindex, follow'
+      return new Response(context.request.method === 'HEAD' ? null : html, { status: 200, headers })
     }
     // Known feed, unknown id: a real 404 (the app still renders its
     // not-found state from the body).
@@ -434,10 +466,16 @@ export async function onRequest(context: Context): Promise<Response> {
     })
   }
 
+  // The fallback template is not a clip's page: it is the file `serveVideo` clones
+  // to answer one. Served as what it is, so it picks up the `noindex` header
+  // SHELL_ROUTES gives it instead of being treated as a video URL — a crawler that
+  // found `/v/_shell.html` would otherwise read a page with no title of its own.
+  if (url.pathname === '/v/_shell.html') return serveStatic(context, url)
+
   if (VIDEO_ANY.test(url.pathname) || WATCH_ANY.test(url.pathname)) return serveVideo(context, url)
 
   const origin = feedOrigin(env)
-  if (!origin) return BROWSE_PATH.test(url.pathname) ? serveBrowseRow(context, url) : context.next()
+  if (!origin) return BROWSE_PATH.test(url.pathname) ? serveBrowseRow(context, url) : serveStatic(context, url)
 
   if (!isNavigation(request, url.pathname)) return context.next()
 
@@ -455,5 +493,5 @@ export async function onRequest(context: Context): Promise<Response> {
 
   if (BROWSE_ROW(request, url)) return serveBrowseRow(context, url)
 
-  return context.next()
+  return serveStatic(context, url)
 }

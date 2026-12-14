@@ -127,10 +127,13 @@ console.log('— shared SEO module (functions/_middleware.ts imports the same)')
   check('the per-video head adds no ownership token of its own',
     !/msvalidate/.test(head), head.slice(0, 60))
   check('verification meta stays out when unset', !buildHead('https://x.test', { id: 'a', title: 'T', videoUrl: '' }).includes('google-site-verification'))
-  const sm = sitemapXml('https://x.test', [{ id: 'a', title: 'T', thumbnail: 't.jpg', addedAt: '2026-01-02', updatedAt: '2026-05-05T10:00:00Z' }])
+  // A caption-grade title, on purpose: sitemapXml() withholds a clip whose title
+  // says nothing (see the sitemap gate below), so a fixture titled 'T' tests the
+  // gate instead of the date it is meant to be about.
+  const sm = sitemapXml('https://x.test', [{ id: 'a', title: 'A caption worth ranking', thumbnail: 't.jpg', addedAt: '2026-01-02', updatedAt: '2026-05-05T10:00:00Z' }])
   check('lastmod prefers the update date', sm.includes('<lastmod>2026-05-05</lastmod>'), sm)
   check('sitemap URLs are absolute, carry the title and end in a slash',
-    sm.includes('<loc>https://x.test/watch/a/t/</loc>'), sm)
+    sm.includes(`<loc>https://x.test/${videoHref({ id: 'a', title: 'A caption worth ranking' })}</loc>`), sm)
   check('feed items without a source are skipped', feedToSeoVideo({ id: 'x' }) === null && feedToSeoVideo({ id: 'y', streamUrl: 's' }) !== null)
 }
 
@@ -3454,7 +3457,197 @@ console.log('— the URL carries the title, and all three writers agree on it')
     'clean URLs without a fallback are a 404 on refresh')
 }
 
-console.log('— summary')
+/*
+ * ── what a crawler is allowed to treat as a page ─────────────────────────────
+ *
+ * "Discovered – currently not indexed" is not one problem, it is the shape of a
+ * crawl that found more URLs than it had budget for. Two of the sources are inside
+ * this repository and can be shut from here — the app's own view modes, which the
+ * host answers with the home page, and the clips whose title says nothing. These
+ * checks cover both, plus the one field that tells Google which URL to re-crawl
+ * first (`<lastmod>`), which was quietly untrustworthy until it stopped claiming
+ * dates that had not happened yet.
+ */
+{
+  const { SHELL_ROUTES, headersTxt, isoDate, robotsTxt, shellRobotsFor, sitemapPlan, sitemapXml, unusableTitle, buildHead } =
+    await import('./seo.mjs')
+  const redirects = await readFile(join(root, 'public', '_redirects'), 'utf8')
+  const middlewareSource = await readFile(join(root, 'functions', '_middleware.ts'), 'utf8')
+
+  // 1. `_headers` is the only instrument that can tell /shorts from / — the two are
+  //    the same bytes — so it has to ship, and it has to cover every path the host
+  //    rewrites to the app shell. Derived from `_redirects`, so a route added there
+  //    without a header rule is a red check rather than a page Google indexes by
+  //    accident.
+  const headersFile = await readFile(join(dist, '_headers'), 'utf8').catch(() => '')
+  check('dist/_headers ships at the site root', Boolean(headersFile), 'the build writes it from SHELL_ROUTES')
+  const headerPaths = headersFile
+    .split('\n')
+    .filter((line) => line && !line.startsWith(' ') && !line.startsWith('#'))
+    .flatMap((line) => line.trim().split(/\s+/))
+    .map((path) => path.replace(/\/\*$/, ''))
+  const rewritten = [...new Set(
+    redirects
+      .split('\n')
+      .map((line) => line.trim().split(/\s+/))
+      .filter(([, , status]) => status === '200')
+      .map(([from]) => from.replace(/\/\*$/, '')),
+  )]
+  const unguarded = rewritten.filter(
+    (path) => !headerPaths.includes(path) && !existsSync(join(dist, path, 'index.html')),
+  )
+  check('every path the host answers with the app shell is told apart from / by a header',
+    unguarded.length === 0, unguarded.join(' '))
+  check('the header file says noindex and nothing stronger',
+    (headersFile.match(/X-Robots-Tag: noindex, follow/g) || []).length +
+      (headersFile.match(/X-Robots-Tag: noindex, nofollow/g) || []).length === SHELL_ROUTES.length &&
+      !/X-Robots-Tag: none|noindex, noindex/.test(headersFile),
+    `${(headersFile.match(/X-Robots-Tag/g) || []).length} rule(s) for ${SHELL_ROUTES.length} route(s)`)
+  // A mistake in the other direction is the one that hides the site: if a watch or
+  // browse path ever lands on this list, the catalogue drops out of the index.
+  // Probed through the matcher rather than compared against the list, because the
+  // dangerous entry is the one that *looks* safe: `{ path: '/watch', match: 'prefix' }`
+  // is not a page path, and an entry like that takes the entire catalogue out of the
+  // index while every name-based check still passes. So ask the real URLs.
+  const REAL_PAGES = ['/', '/watch/v-1/', '/watch/v-1/a-clip/', '/browse/pov/', '/v/v-1/', '/watch/v-1/a-clip/?t=40']
+  const swallowed = REAL_PAGES.filter((path) => shellRobotsFor(path))
+  check('and no real page is on the noindex list',
+    swallowed.length === 0 &&
+      !/X-Robots-Tag/.test((headersFile.split('\n').find((line) => line.startsWith('/watch')) || '')),
+    swallowed.join(' '))
+
+  // 2. Three mechanisms, one list. robots.txt is read by engines that ignore headers,
+  //    the header is read by engines that ignore robots, and the middleware stamps it
+  //    on the responses no file covers. They must not disagree.
+  const robots = await read('robots.txt')
+  check('robots.txt names the same paths the header file does',
+    SHELL_ROUTES.every((route) => robots.includes(`Noindex: ${route.path}`) || robots.includes(`Disallow: ${route.path}`)),
+    SHELL_ROUTES.filter((route) => !robots.includes(route.path)).map((route) => route.path).join(' '))
+  check('the dashboard is still disallowed, and the sitemap is still the last line',
+    robots.includes('Disallow: /admin') && /Sitemap: \S+\/sitemap\.xml\s*$/.test(robots.trim()), robots.slice(-60))
+  check('the parameter shape is blocked once, not per parameter name',
+    robots.includes('Disallow: /*?*') && !/utm_source|utm_medium/.test(robots),
+    'a list of parameter names is a list that is never updated')
+  check('the middleware asks the same list, and does not keep its own copy',
+    /shellRobotsFor/.test(middlewareSource) && !/const SHELL/.test(middlewareSource),
+    'functions/_middleware.ts must import the rule, not re-type it')
+
+  // 3. <lastmod> is the field that decides what gets re-crawled. A date in the
+  //    future is a claim Google can disprove, and its documented response is to stop
+  //    trusting lastmod for the whole sitemap.
+  const today = new Date().toISOString().slice(0, 10)
+  // The clamp, tested directly. With the seed dates fixed, nothing in `dist/` carries
+  // a future date any more, so a build that dropped the clamp would pass every check
+  // below and ship a future <lastmod> the moment a bot's clock drifted — which is the
+  // exact state the nine 2026-10-30 rows were in.
+  check('a date that has not happened yet cannot be shipped',
+    isoDate(new Date(Date.now() + 400 * 864e5).toISOString()).slice(0, 10) <= today &&
+      isoDate('2026-01-05') === '2026-01-05T00:00:00.000Z',
+    isoDate(new Date(Date.now() + 400 * 864e5).toISOString()))
+  const lastmods = [...sitemap.matchAll(/<lastmod>([^<]+)<\/lastmod>/g)].map((m) => m[1])
+  check('no <lastmod> is in the future', lastmods.length > 0 && lastmods.every((day) => day <= today),
+    `${lastmods.filter((day) => day > today).join(' ')} vs today ${today}`)
+  const uploads = await Promise.all(videos.map(async (video) => {
+    const html = await read(canonicalFile(video))
+    return (/"uploadDate":\s*"([^"]+)"/.exec(html) || [])[1] || ''
+  }))
+  const futureUploads = uploads.filter((day) => day.slice(0, 10) > today)
+  check('no VideoObject uploadDate is in the future either', futureUploads.length === 0, futureUploads.join(' '))
+  check('the seed holds no date the clamp had to hide',
+    videos.every((video) => !Date.parse(video.addedAt) || Date.parse(video.addedAt) <= Date.now()),
+    videos.filter((video) => Date.parse(video.addedAt) > Date.now()).map((video) => video.id).join(' '))
+
+  // 4. The sitemap is a promise about quality. A clip titled `Telegram video` is
+  //    twenty-eight clips to a crawler, and advertising all of them is how a sitemap
+  //    starts reading as bulk. Same rule as the dashboard's chip, pinned below.
+  const JUNK = ['Telegram video', 'IMG 5365', '4', '🥵🥵', '   ', 'video 2025 03 05 10 4', 'clip']
+  const GOOD = ['BDSM Blowjob In DarkNaija Porn', 'Twerking Aunty']
+  check('unusable titles are named, and good ones are left alone',
+    JUNK.every((title) => unusableTitle(title)) && GOOD.every((title) => !unusableTitle(title)),
+    JUNK.filter((title) => !unusableTitle(title)).join(' | '))
+  {
+    const app = await loadCatalogueModule()
+    const reasons = [...JUNK, ...GOOD].map((title) =>
+      app.captionReason ? app.captionReason({ title }, [{ title }]).split(' · ')[0] : `MISSING:${title}`)
+    const buildSide = [...JUNK, ...GOOD].map((title) => unusableTitle(title))
+    check('the build\'s rule and the dashboard\'s rule are the same rule',
+      reasons.length === buildSide.length &&
+        buildSide.every((reason, index) => (reason || '') === (reasons[index] || '')),
+      JSON.stringify(buildSide) + ' vs ' + JSON.stringify(reasons))
+    // Scoped to the copied block: seo.mjs mentions captions.ts in three places, so a
+    // whole-file grep stays green after someone deletes the pointer from the very
+    // constants they are reading.
+    const seoSource = await readFile(join(root, 'scripts', 'seo.mjs'), 'utf8')
+    const mirrorBlock = seoSource.slice(
+      Math.max(0, seoSource.indexOf('const SEO_PLACEHOLDERS') - 500),
+      seoSource.indexOf('const SEO_DIGITS_ONLY') + 40,
+    )
+    check('and the mirror says where it came from',
+      seoSource.includes('const SEO_PLACEHOLDERS') && /src\/lib\/captions\.ts/.test(mirrorBlock),
+      'the constants copied out of captions.ts must name the file they came from')
+  }
+  {
+    const plan = sitemapPlan([
+      { id: 'a', title: 'Telegram video', addedAt: '2026-01-01' },
+      { id: 'b', title: 'Telegram video', addedAt: '2026-01-02' },
+      { id: 'c', title: 'IMG 5365' },
+      { id: 'd', title: 'A caption worth ranking', addedAt: '2026-01-03' },
+      { id: 'e', title: 'A caption worth ranking', addedAt: '2026-02-03' },
+    ])
+    check('a placeholder title never reaches the sitemap',
+      plan.keep.every((video) => !/Telegram video|IMG/.test(video.title)) &&
+        plan.withheld.length === 4 &&
+        plan.withheld.map((item) => item.video.id).sort().join(',') === 'a,b,c,d',
+      plan.withheld.map((item) => `${item.video.id}:${item.reason}`).join(' '))
+    check('a repeated caption keeps exactly one clip, the newest',
+      plan.keep.length === 1 && plan.keep[0].id === 'e', plan.keep.map((video) => video.id).join(' '))
+    const xml = sitemapXml('https://x.test', [
+      { id: 'a', title: 'Telegram video', thumbnail: 't.jpg', addedAt: '2026-01-01' },
+      { id: 'd', title: 'A caption worth ranking', thumbnail: 't.jpg', addedAt: '2026-01-03' },
+    ])
+    check('and sitemapXml applies the gate itself, not only its caller',
+      xml.includes('/watch/d/') && !xml.includes('/watch/a/'), xml.split('\n').length + ' lines')
+    check('the live catalogue is not caught by its own gate',
+      sitemapPlan(videos).withheld.length === 0,
+      sitemapPlan(videos).withheld.map((item) => `${item.id || item.video.id}:${item.reason}`).join(' '))
+  }
+  // 5. Withheld from the index, never from the visitor: the page still carries the
+  //    card a chat app needs, and `follow` so the crawl path survives.
+  {
+    const head = buildHead('https://x.test', { id: 'a', title: 'Telegram video', videoUrl: 'https://example.com/a.mp4' })
+    check('an uncaptioned clip is noindex but still followable',
+      /content="noindex, follow"/.test(head) && !/content="index, follow/.test(head), head.slice(0, 80))
+    const clean = buildHead('https://x.test', { id: 'd', title: 'A caption worth ranking' })
+    check('a captioned one is unchanged', /content="index, follow, max-image-preview:large"/.test(clean))
+    check('and a noindex page keeps the tags a chat preview needs',
+      /og:title" content="Telegram video"/.test(head) && /og:image/.test(head),
+      'noindex is a search-engine instruction, not a licence to break the card')
+  }
+  // The prose is part of the mechanism: an owner who reads "why is my index stuck at
+  // 8" in this repository has to be told what these two rules do, or they will undo
+  // them as noise. Same failure mode as every other doc check here — code that moves
+  // without the manual is code nobody deploys correctly.
+  {
+    const gsc = await readFile(join(root, 'docs', 'google-search-console.md'), 'utf8')
+    check('the Search Console doc explains the crawl surface in the same words the build uses',
+      gsc.includes('SHELL_ROUTES') && gsc.includes('sitemapPlan') &&
+        gsc.includes('Discovered') && gsc.includes('check-domain.mjs'),
+      'docs/google-search-console.md must name the two gates and the tool that reads them')
+    // Matched on prose rather than on `VITE_SITE_URL` (which appears throughout the
+    // file, so asserting it would pass vacuously): the section has to say plainly that
+    // two of the fixes live outside the repository.
+    check('and says out loud which half is not in this repository',
+      gsc.includes('not* in this repository') && gsc.includes('Request indexing'),
+      'the owner has to be able to tell a repo fix from a dashboard click')
+  }
+  check('shellRobotsFor answers the list, not a pattern',
+    shellRobotsFor('/shorts') === 'noindex, follow' && shellRobotsFor('/results?q=anything') === 'noindex, follow' &&
+      shellRobotsFor('/channel/x/') === 'noindex, follow' && shellRobotsFor('/watch/v-1/slug/') === '' &&
+      shellRobotsFor('/browse/pov/') === '' && shellRobotsFor('/') === '',
+    [shellRobotsFor('/shorts'), shellRobotsFor('/watch/v-1/slug/')].join(' | '))
+}
+
+
 check(`all ${videos.length} video pages prerendered`, pages === videos.length, `${pages} page(s)`)
 console.log(failures ? `\n${failures} check(s) failed` : `\nall checks passed (${pages} video page(s))`)
 process.exit(failures ? 1 : 0)
