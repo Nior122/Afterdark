@@ -452,8 +452,9 @@ hashtags on the caption (`#POV #Big_Tits #Amateur`). Two things follow for this 
 neither of them is markup you have to paste anywhere:
 
 - **A clip's page links its own rows.** The player page used to carry no internal links at all.
-  It now links `/browse/<category>/` for every category beyond its main one — and nothing else,
-  still no header and no related-clip rail. That matters here because of §8b: 251 URLs
+  It now says `Filed under POV · Amateur · Big Ass`, every row as a link to `/browse/<category>/`
+  including the main one, next to the related-clip rail. Nothing else is allowed in that document:
+  still no header, no Telegram button, no footer. That matters here because of §8b: 251 URLs
   discovered against 18 crawled is a crawl-rate problem, and a link out of a page Google already
   indexes is the cheapest way to spend that budget on the pages we want. Expect the category
   rows' crawl counts to move before their index counts do.

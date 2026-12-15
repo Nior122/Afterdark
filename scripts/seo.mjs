@@ -63,6 +63,34 @@ export const escapeHtml = (value) =>
 
 export const escapeXml = escapeHtml
 
+/**
+ * Age-ambiguous wording must never reach a served page, slug, sitemap or
+ * structured data, whatever a caption or import wrote into the catalogue.
+ * This is a publishing guard, not a rename: the owner's record is unchanged
+ * (fix that in the dashboard), but nothing public repeats the wording.
+ */
+export function sanitizeAgeWording(value) {
+  return String(value || '')
+    .replace(/\byoung\s*(?:&|and)\s*fresh\b/gi, '')
+    .replace(/\bafter[\s-]+school\b/gi, '')
+    .replace(/\b(?:teen|teens|teenager|teenagers|underage|schoolgirl|schoolgirls)\b/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .trim()
+}
+
+export function sanitizeSeoVideo(video) {
+  if (!video) return video
+  const tags = (video.tags || []).map((tag) => sanitizeAgeWording(tag)).filter(Boolean)
+  return {
+    ...video,
+    title: sanitizeAgeWording(video.title) || video.title,
+    description: sanitizeAgeWording(video.description),
+    category: sanitizeAgeWording(video.category) || video.category,
+    tags: [...new Set(tags)],
+  }
+}
+
 export const absoluteUrl = (siteUrl, path) => {
   if (!path) return `${siteUrl}/thumbnails/placeholder.svg`
   if (/^https?:\/\//i.test(path)) return path
@@ -374,6 +402,37 @@ export function categoryPages(videos, { minVideos = 2, names = CATEGORY_NAMES } 
     out.push({ name, slug, videos: list, lastmod })
   }
   return out
+}
+
+/** Unique descriptive copy per category page (body copy, not meta). */
+export const CATEGORY_COPY = {
+  POV: 'Point-of-view clips shot from one participant\'s perspective, so the camera is their eyes rather than a third person watching.',
+  Amateur: 'Non-studio clips filmed by real people on phones, with ordinary lighting and no crew.',
+  MILF: 'Clips featuring older, mature performers, filed here so the row is easy to find.',
+  Blowjob: 'Oral clips collected in one listing, newest first, each with its own page and preview.',
+  'Big Tits': 'Clips filed under this body-type row, newest first, each linking to its own watch page.',
+  'Big Ass': 'Clips filed under this body-type row, newest first, each linking to its own watch page.',
+  Latina: 'Clips tagged Latina by the owner, collected in one listing with previews and durations.',
+  Brunette: 'Clips featuring brunette performers, newest first, each with its own page.',
+  Pornstar: 'Clips featuring named performers, collected here rather than scattered through the catalogue.',
+  Hardcore: 'The more explicit end of the catalogue, listed newest first with previews.',
+  Anal: 'Clips tagged anal by the owner, in one listing with durations and previews.',
+  Homemade: 'Filmed at home in ordinary rooms, with no set and no editing beyond trimming the ends.',
+  Mature: 'Clips featuring mature performers, newest first.',
+  'Big Dick': 'Clips filed under this row by the owner, newest first with previews.',
+  Cumshot: 'Clips tagged cumshot, collected in one listing, newest first.',
+  Creampie: 'Clips tagged creampie by the owner, newest first with previews.',
+  Threesome: 'Three-performer clips collected in one listing, newest first.',
+  Lesbian: 'Clips featuring two women, newest first, each with its own page.',
+  Ebony: 'Clips tagged ebony by the owner, collected in one listing with previews.',
+  Interracial: 'Clips tagged interracial, newest first, each linking to its own watch page.',
+  Hotwife: 'Clips filed under hotwife by the owner, newest first.',
+  Webcam: 'Clips recorded from webcam-style setups, listed with previews and durations.',
+  ASMR: 'Audio-led clips where sound is the point, collected in one listing.',
+  Toys: 'Clips featuring toys, newest first, each with its own page and preview.',
+  '4K Ultra HD': 'The higher-resolution end of the catalogue; resolution is recorded per clip.',
+  Masturbation: 'Solo clips — one performer, one camera, no partner.',
+  OnlyFans: 'Clips from creators who publish on subscription platforms; what is here plays free in your browser.',
 }
 
 /**
@@ -734,43 +793,58 @@ export const STATIC = {
 }
 
 
-export function videoBody(video) {
+export function videoBody(video, { related = [], basePath = '/' } = {}) {
   const caption = String(video.description || '').replace(/\s+/g, ' ').trim()
-  // "—" is the UI's placeholder for "unknown", not a fact to publish.
   const real = (value) => String(value ?? '').trim().replace(/^[\s\u2013\u2014-]+|[\s\u2013\u2014-]+$/g, '')
   const bits = [video.category, video.duration].map(real).filter((bit) => bit && bit !== 'All')
-  const rows = videoCategoryNames(video).filter((name) => categoryKey(name) !== categoryKey(video.category))
+  const thumb = String(video.thumbnail || '').trim()
+  /*
+   * Every browse row this clip is filed in, main row first, as links — one paragraph, not two.
+   *
+   * #101 added "More in <category>" for the main row; this round added the rows beyond it. Those
+   * are the same sentence: a clip that is `POV` and `Amateur` has a claim on two pages that are
+   * both in sitemap.xml, and Google only counts that claim when something links to it (18 of 251
+   * discovered URLs were crawled last round, so a link out of an already-indexed page is the
+   * cheapest crawl budget this site has). Linking the main row here also means the row list is
+   * never a partial answer to a question the page is already asking.
+   */
+  const rows = videoCategoryNames(video)
+  const rowLinks = rows.length
+    ? `<p class="${STATIC.videoMeta}">Filed under ${rows
+        .map((name) => `<a class="${STATIC.listLink}" href="${basePath}browse/${categorySlug(name)}/">${escapeHtml(name)}</a>`)
+        .join(' \u00b7 ')}</p>`
+    : ''
+  const rel = (related || []).filter((item) => item && item.id !== video.id).slice(0, 8)
+
+  const relHtml = rel.length
+    ? [
+        `<nav aria-label="Related clips">`,
+        `  <h2 class="${STATIC.headingSub}">Related clips</h2>`,
+        `  <ul class="${STATIC.list}">`,
+        ...rel.map((item) => {
+          const note = [item.category, item.duration].map(real).filter(Boolean).join(' \u00b7 ')
+          const img = String(item.thumbnail || '').trim()
+            ? `<img src="${escapeHtml(String(item.thumbnail).trim())}" alt="${escapeHtml(String(item.title || '').trim())}" loading="lazy" style="width:96px;height:54px;object-fit:cover;border-radius:8px;vertical-align:middle;margin-right:8px" />`
+            : ''
+          return `    <li>${img}<a class="${STATIC.listLink}" href="${basePath}${videoHref(item)}">${escapeHtml(String(item.title || '').trim())}</a>${note ? `<span class="${STATIC.listNote}"> \u2014 ${escapeHtml(note)}</span>` : ''}</li>`
+        }),
+        '  </ul>',
+        '</nav>',
+      ].join('\n    ')
+    : ''
   return [
     `<main class="${STATIC.videoMain}">`,
-    // The player box the app draws in this same spot, at the clip's own ratio.
-    // Without it the title sits at the top of the page and then drops by a player's
-    // height the moment React mounts: the styled flash becomes a shifting one, which
-    // reads just as broken. Padding-bottom rather than `aspect-video`, because the
-    // ratio IS known here — the app cannot know it until the file's metadata arrives,
-    // so this is the one moment the box can be right from the first pixel.
     playerPlaceholder(video),
+    thumb
+      ? `<img src="${escapeHtml(thumb)}" alt="${escapeHtml(String(video.title || '').trim())}" loading="lazy" style="max-width:100%;height:auto;border-radius:12px;margin-top:12px" />`
+      : '',
     `<h1 class="${STATIC.videoH1}">${escapeHtml(String(video.title || '').trim())}</h1>`,
     caption ? `<p class="${STATIC.videoCaption}">${escapeHtml(caption)}</p>` : '',
     bits.length
-      ? `<p class="${STATIC.videoMeta}">${bits.map((bit) => escapeHtml(bit)).join(' · ')}</p>`
+      ? `<p class="${STATIC.videoMeta}">${bits.map((bit) => escapeHtml(bit)).join(' \u00b7 ')}</p>`
       : '',
-    /*
-     * Every OTHER row this clip is filed in, as plain crawler-visible links.
-     *
-     * The player page used to carry no internal links at all, which was fine while a clip had
-     * one category: there was nothing worth linking to. Now a clip that is `POV` and `Amateur`
-     * has a claim on two pages that are both in sitemap.xml, and Google only counts that claim
-     * when something links to it — 18 of 251 discovered URLs were crawled last round, so a link
-     * out of an already-indexed page is the cheapest crawl budget this site has.
-     *
-     * Rows only: no header, no related-clip rail, no Telegram button. The main row is already
-     * printed in the line above, so it is not repeated here.
-     */
-    rows.length
-      ? `<p class="${STATIC.videoMeta}">Also in ${rows
-          .map((name) => `<a class="${STATIC.listLink}" href="${categoryHref(name)}">${escapeHtml(name)}</a>`)
-          .join(' · ')}</p>`
-      : '',
+    rowLinks,
+    relHtml,
     '</main>',
   ]
     .filter(Boolean)
@@ -828,7 +902,11 @@ export function categoryBody(page, { basePath = '/' } = {}) {
     .reverse()
     .map((video) => {
       const bits = [video.duration, video.category].filter(Boolean).map((bit) => String(bit).trim()).join(' · ')
-      return `      <li><a class="${STATIC.listLink}" href="${basePath}${videoHref(video)}">${escapeHtml(String(video.title).trim())}</a>${
+      const thumb = String(video.thumbnail || '').trim()
+      const img = thumb
+        ? `<img src="${escapeHtml(thumb)}" alt="${escapeHtml(String(video.title).trim())}" loading="lazy" style="width:120px;height:68px;object-fit:cover;border-radius:8px;vertical-align:middle;margin-right:8px" />`
+        : ''
+      return `      <li>${img}<a class="${STATIC.listLink}" href="${basePath}${videoHref(video)}">${escapeHtml(String(video.title).trim())}</a>${
         bits ? `<span class="${STATIC.listNote}"> — ${escapeHtml(bits)}</span>` : ''
       }</li>`
     })
@@ -849,6 +927,7 @@ export function categoryBody(page, { basePath = '/' } = {}) {
     '</nav>',
     `<h1 class="${STATIC.headingH1}">${escapeHtml(page.name)}</h1>`,
     `<p class="${STATIC.headingSub}">${escapeHtml(meta.description)}</p>`,
+    CATEGORY_COPY[page.name] ? `<p class="${STATIC.headingSub}">${escapeHtml(CATEGORY_COPY[page.name])}</p>` : '',
     `<nav aria-label="Clips in ${escapeHtml(page.name)}">`,
     `  <ul class="${STATIC.list}">`,
     items,
@@ -903,6 +982,21 @@ export function sitemapXml(siteUrl, videos, covers = new Map(), { includeHome = 
     const cover = covers.get(video.id)
     const poster = (cover && cover.path) || video.thumbnail
     const thumb = poster ? absoluteUrl(siteUrl, poster) : ''
+    const player = playerUrls(video)
+    const dur = isoDuration(video.duration)
+    const durSec = dur ? String(video.duration).split(':').map(Number).reduce((acc, n) => acc * 60 + (Number.isFinite(n) ? n : 0), 0) : 0
+    const videoBlock = thumb
+      ? '    <video:video>\n'
+        + `      <video:thumbnail_loc>${escapeXml(thumb)}</video:thumbnail_loc>\n`
+        + `      <video:title>${escapeXml(video.title)}</video:title>\n`
+        + `      <video:description>${escapeXml(metaDescription(video))}</video:description>\n`
+        + (player.contentUrl ? `      <video:content_loc>${escapeXml(player.contentUrl)}</video:content_loc>\n` : '')
+        + (player.embedUrl ? `      <video:player_loc>${escapeXml(player.embedUrl)}</video:player_loc>\n` : '')
+        + (durSec ? `      <video:duration>${durSec}</video:duration>\n` : '')
+        + `      <video:publication_date>${isoDate(video.addedAt)}</video:publication_date>\n`
+        + '      <video:family_friendly>no</video:family_friendly>\n'
+        + '    </video:video>'
+      : ''
     return [
       '  <url>',
       `    <loc>${escapeXml(videoPageUrl(siteUrl, video))}</loc>`,
@@ -913,6 +1007,7 @@ export function sitemapXml(siteUrl, videos, covers = new Map(), { includeHome = 
           + `      <image:title>${escapeXml(video.title)}</image:title>\n`
           + '    </image:image>'
         : '',
+      videoBlock,
       '  </url>',
     ].filter(Boolean).join('\n')
   }).join('\n')
@@ -944,7 +1039,7 @@ export function sitemapXml(siteUrl, videos, covers = new Map(), { includeHome = 
     .join('\n')
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
-    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1" xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">',
     [homeEntry, categoryEntries, entries].filter(Boolean).join('\n'),
     '</urlset>',
     '',
@@ -1199,9 +1294,10 @@ export function robotsTxt(siteUrl) {
 export function feedToSeoVideo(v) {
   if (!v || !v.id || !(v.streamUrl || v.sourceUrl)) return null
   const poster = String(v.thumbUrl || '')
-  return {
+  return sanitizeSeoVideo({
     id: String(v.id),
     title: String(v.title || 'Video'),
+    tags: Array.isArray(v.tags) ? v.tags.map((tag) => String(tag)) : [],
     // Metadata asks the proxy for the biggest poster it holds (see the Worker's
     // handleMedia): a preview card needs an image large enough to be shown as
     // one. Only our own proxy URL gets the flag — a third-party poster URL is
@@ -1222,7 +1318,7 @@ export function feedToSeoVideo(v) {
     // dressed up as a fix. Zero stays zero — an unknown ratio draws no box.
     width: Number(v.width) || 0,
     height: Number(v.height) || 0,
-  }
+  })
 }
 
 /**

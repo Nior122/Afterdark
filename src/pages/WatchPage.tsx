@@ -440,17 +440,22 @@ export default function WatchPage() {
              * links to it there: the category rows are in sitemap.xml, and a row whose
              * clips link back is a category that exists. So these are `<a href>` links to
              * `/browse/<slug>/` — the same slug the sitemap writes (`browsePath`) — and
-             * `scripts/prerender.mjs` writes this row into the static page too, where a
+             * `scripts/prerender.mjs` writes the same list into the static page, where a
              * crawler reads it before any JavaScript runs.
+             *
+             * The MAIN row is in the list too. It used to be left out on the theory that the
+             * page already says which category it is in, and that was true of the words and
+             * false of the link: nothing on this page pointed at the row that credits the
+             * uploader, so a viewer who wanted more from that channel had no way to get there
+             * and the row got no internal link. Same sentence as the prerender builds
+             * (`Filed under …`), so the static page and the mounted one are one page.
              *
              * The tags row below stays what it has always been: search links, not rows.
              */
-            const rows = videoCategories(video).filter(
-              (name) => name.toLowerCase() !== String(video.category || '').toLowerCase(),
-            )
+            const rows = videoCategories(video)
             return rows.length ? (
               <div className="mt-3 flex flex-wrap items-center gap-1.5" aria-label="Categories">
-                <span className="text-[11.5px] font-semibold text-muted">Also in</span>
+                <span className="text-[11.5px] font-semibold text-muted">Filed under</span>
                 {rows.map((name) => (
                   <Link
                     key={name}

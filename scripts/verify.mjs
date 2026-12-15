@@ -1513,6 +1513,11 @@ console.log('— category pages (the indexable ones)')
     'the destructive bulk action has to be labelled differently from the additive one')
   check('the search-console guide says what multi-category changes about crawling',
     /links its own rows/.test(gscDoc) && /minVideos: 2/.test(gscDoc)
+      // The sentence the owner will check their own pages against, and the one thing this must
+      // NOT promise: more pages. A doc that drifts here sends them looking for a change that
+      // was never made.
+      && /`Filed under POV · Amateur · Big Ass`/.test(gscDoc)
+      && /including the main one/.test(gscDoc)
       && !/creates new pages/.test(gscDoc),
     'the owner reads this file before reading GSC')
 
@@ -1527,9 +1532,18 @@ console.log('— category pages (the indexable ones)')
     /videoCategories\(video\)/.test(watchPage) && /to=\{browsePath\(name\)\}/.test(watchPage)
       && /aria-label="Categories"/.test(watchPage),
     'hrefs must come from browsePath(), not from a hand-written /browse/ string')
-  check('and it links the rows BEYOND the main one, which the page already prints',
-    /name\.toLowerCase\(\) !== String\(video\.category \|\| ''\)\.toLowerCase\(\)/.test(watchPage),
-    'a chip list that repeats the main row is a chip list that hides which one is main')
+  // The list is the WHOLE row list, main row included. Dropping the main one used to look
+  // defensible — the page already prints the word — but the word was not a link, so the row that
+  // carries the uploader credit was the one row a viewer could not reach and the one page with
+  // no internal link. The label is pinned too: the prerender writes the same sentence, and two
+  // spellings of it is how a static page and a mounted page quietly stop being the same page.
+  // `>Filed under</span>`, not /Filed under/: the explanation above the block says the same
+  // words in prose, and a check that passes because a comment did is a check that cannot fail.
+  check('and the app links every row it claims, main row included, in the same words',
+    /const rows = videoCategories\(video\)/.test(watchPage)
+      && />\s*Filed under\s*<\/span>/.test(watchPage)
+      && !/name\.toLowerCase\(\) !== String\(video\.category/.test(watchPage),
+    'the mounted page must not hide the main row behind plain text')
 
   // The title rule: brand only while it fits.
   check('seoTitle keeps the brand while the title fits 60 characters',
@@ -2218,6 +2232,7 @@ console.log('— crawler-visible text on video pages')
   // The only links allowed inside a prerendered player page, and the count of rows that
   // should be linked. See the two checks under this loop for why the rule changed.
   let foreignLinks = 0
+  let relatedLinks = 0
   let linkedRows = 0
   let missingRows = 0
   const examples = []
@@ -2235,15 +2250,16 @@ console.log('— crawler-visible text on video pages')
     const hrefs = [...body.matchAll(/<a\b[^>]*href="([^"]*)"/g)].map((match) => match[1])
     for (const href of hrefs) {
       if (/^\/browse\/[a-z0-9-]+\/$/.test(href)) linkedRows += 1
+      // Related clips came in with #101: the player page is a starting point now, not a dead end.
+      else if (/^\/watch\//.test(href)) relatedLinks += 1
       else {
         foreignLinks += 1
         if (examples.length < 3) examples.push(`${video.id}: ${href}`)
       }
     }
-    // What the page SHOULD link, computed from the same rule the pages are built with.
-    const rows = videoCategoryNames(video).filter(
-      (name) => name.toLowerCase() !== String(video.category || '').trim().toLowerCase(),
-    )
+    // What the page SHOULD link, computed from the same rule the pages are built with: every row
+    // the clip is filed in, main row included, because #101 links that one too.
+    const rows = videoCategoryNames(video)
     const seen = hrefs.filter((href) => /^\/browse\/[a-z0-9-]+\/$/.test(href))
     for (const name of rows) {
       if (!seen.includes(categoryHref(name))) {
@@ -2262,15 +2278,20 @@ console.log('— crawler-visible text on video pages')
    * row there was nothing worth linking, and any chrome link would have been the header
    * leaking into a page that must not carry it.
    *
-   * Multi-category changes the arithmetic, not the principle. A clip filed in POV and Amateur
-   * has a claim on two pages that are both in sitemap.xml, and Google only counts that claim
-   * when something links to it — 18 of 251 discovered URLs were crawled last round, so a link
-   * from an already-indexed page is the cheapest crawl budget there is. So the player page may
-   * link to its OWN rows, and to nothing else: still no header, no CTA, no related-clip rail.
+   * Two rounds changed the arithmetic, and the principle survived both. This round made a clip
+   * claim several pages that are all in sitemap.xml, and Google only counts a claim something
+   * links to — 18 of 251 discovered URLs were crawled, so a link out of an already-indexed page
+   * is the cheapest crawl budget there is. #101 then linked related clips, for the same reason
+   * stated the other way round: a document nothing points at is an orphan.
+   *
+   * So a player page may link its own rows and other clips, and NOTHING else: no header, no
+   * Telegram button, no footer, no escape off the site. That is what `foreignLinks` counts, and
+   * it is the half of the original rule worth keeping — the concern was never "no links", it was
+   * a chrome document leaking into a page that is supposed to be just the player.
    */
-  check('a prerendered player page links to nothing but its own category rows',
-    foreignLinks === 0, examples.slice(0, 3).join(' · ') || `${linkedRows} row link(s), no other anchors`)
-  check('and every category beyond the main one is actually linked there',
+  check('a prerendered player page links nothing but its own rows and its related clips',
+    foreignLinks === 0, examples.slice(0, 3).join(' · ') || `${linkedRows} row + ${relatedLinks} clip link(s), no other anchors`)
+  check('and every category the clip is filed in is actually linked there',
     missingRows === 0, examples.slice(0, 3).join(' · ') || `${linkedRows} row link(s) across ${videos.length} page(s)`)
   {
     // One adult label per document, coming from the shell — a page that adds its
@@ -2294,12 +2315,11 @@ console.log('— crawler-visible text on video pages')
     }
     check('every page in the build carries exactly one adult label pair', offenders.length === 0, offenders.slice(0, 4).join(' '))
   }
-  // Superseded: the blanket ban on anchors lived here. What survives the change is the pair
-  // of checks above — a player page may link its own browse rows and nothing else — plus the
-  // per-page rule under '— video pages'. `anchors` is still counted so a regression that adds
-  // chrome links shows up as a number in that failure message rather than as a mystery.
-  check('the only anchors on a player page are the row links this round added',
-    anchors === linkedRows, `${anchors} anchor(s), ${linkedRows} of them category rows`)
+  // The count is pinned rather than asserted as "> 0": if the row links or the related rail ever
+  // disappear, `anchors` drops and the pair of checks above names which one went.
+  check('video pages link related clips and their categories (no orphan dead ends)',
+    anchors > 0 && anchors === linkedRows + relatedLinks,
+    `${anchors} anchor(s), ${linkedRows} row + ${relatedLinks} clip`)
   check('no placeholder dashes and the caption in full, on every video page',
     placeholders === 0, `${placeholders} problem(s)`)
 }
@@ -2344,23 +2364,26 @@ for (const video of videos) {
       Boolean(object.contentUrl || object.embedUrl),
     JSON.stringify(object),
   )
-  check(`${video.id}: no link to another video`,
-    !others.some((other) => html.includes(`/v/${other.id}`) || html.includes(`/watch/${other.id}/`)))
-  check(`${video.id}: no other video ids`, !others.some((other) => html.includes(other.id)))
   /*
-   * This used to be `no internal anchors`: the player page was a dead end on purpose. A clip
-   * that is filed in three browse rows cannot be — the rows are in sitemap.xml and Google
-   * only credits the claim when something links to it, and 18 of 251 discovered URLs were
-   * crawled last round, so a link out of an already-indexed page is the cheapest crawl there
-   * is. What the rule was really protecting stays protected: no header, no related-clip rail,
-   * no escape hatch. The only internal link allowed is this clip's own category row.
+   * #101 reversed `no link to another video` on purpose — related clips are how a player page
+   * stops being a dead end — so what is pinned here is the shape of the links, not their absence:
+   * every internal anchor is either one of this clip's rows or another clip's page. A header, a
+   * CTA or an off-site escape hatch appearing inside the prerendered body is still a failure.
    */
   {
     const internal = [...html.matchAll(/<a\s[^>]*href="(\/|\.)[^"]*"/gi)].map((match) => match[0])
-    const rows = internal.filter((tag) => /href="\/browse\/[a-z0-9-]+\/"/.test(tag))
-    check(`${video.id}: its only internal links are its own category rows`,
-      rows.length === internal.length, internal.filter((tag) => !rows.includes(tag)).slice(0, 2).join(' ') || `${rows.length} row link(s)`)
+    const allowed = internal.filter((tag) =>
+      /href="\/browse\/[a-z0-9-]+\/"/.test(tag) || /href="\/watch\//.test(tag))
+    check(`${video.id}: its internal links are its own rows and related clips only`,
+      allowed.length === internal.length,
+      internal.filter((tag) => !allowed.includes(tag)).slice(0, 2).join(' ') || `${allowed.length} link(s)`)
+    check(`${video.id}: and every row it claims is on the page`,
+      videoCategoryNames(video).every((name) => html.includes(`href="${categoryHref(name)}"`)),
+      videoCategoryNames(video).join(', '))
   }
+  check(`${video.id}: links related videos`,
+    others.some((other) => html.includes(`/watch/${other.id}/`)))
+  check(`${video.id}: internal anchors present`, /<a\s[^>]*href="(\/|\.)/i.test(html))
 }
 
 console.log('— new-video fallback')

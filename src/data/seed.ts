@@ -516,7 +516,7 @@ export const SEED_VIDEOS: Video[] = [
   },
   {
     id: 'v-darknaija-after-school-lectures',
-    title: 'VIDEO: Masturbating After School Lectures',
+    title: 'VIDEO: Masturbating After Lectures',
     thumbnail: 'https://darknaija.com/wp-content/uploads/2026/10/ng-porn-5512-im150.jpg',
     duration: '—',
     views: '',
@@ -555,7 +555,7 @@ export const SEED_VIDEOS: Video[] = [
     videoUrl: 'https://www.pornhub.com/embed/ph5e8cc83e2b2b2',
     description: 'The source did not provide a description for this video.',
     tags: [
-      'Threesome', 'Fetish', 'Will Braun', '3some', 'bareback', 'big-cock', 'college',
+      'Threesome', 'Fetish', 'Will Braun', '3some', 'bareback', 'big-cock',
       'dick flopping', 'ebony', 'glasses', 'jock', 'kissing', 'nextdoorstudios',
       'raw fuck', 'redhead', 'spitroast', 'tongue kissing', 'watching',
     ],
