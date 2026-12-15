@@ -154,9 +154,14 @@ until you press ✅ Publish, and whatever the upload did not carry is asked for 
   ```text
   She keeps the lights off.              ← 1. the caption (the title on the card)
   Filmed at home in Lagos, no crew.      ← 2. the description, published as written
-  Big Tits                               ← 3. the category (the one YOU chose)
+  #POV #Big_Tits #Amateur                ← 3. the CATEGORIES — hashtags, as many as apply
   nylon, secretary, lagos                ← 4. tags — optional
   ```
+
+  **The category line is a list.** Every hashtag on it that names a category files the clip on
+  that browse page, and the first one is the **main** row (it heads the page title and picks the
+  uploader the card credits). `#POV #Big_Tits #Amateur` puts the clip on three pages. Spaces in a
+  category are typed the way Telegram types them: `#Big_Tits`, `#4K_Ultra_HD`.
 
   The same sheet with the description left out works too, and so does one typed with a
   blank line between every field — that is how most people type it on a phone:
@@ -191,15 +196,20 @@ until you press ✅ Publish, and whatever the upload did not carry is asked for 
   stripped from it; line 1 wins, hashtags never end up in the title even when its line
   has none), **later caption lines = the description**, **`#hashtags` = the tags**.
   Sent in one message; you are not asked for a title and then again for tags.
-- `#Hashtags` one matching a site category set the **category** (any sheet line does the same
-  job without the `#`) — `#POV`, `#MILF`, `#Big_Ass`, `#Masturbation`, `#OnlyFans`. Neither a category
-  hashtag nor a category line →
+- `#Hashtags` matching a site category set the **categories** — all of them, not just the first
+  (`#POV`, `#MILF`, `#Big_Ass`, `#Masturbation`, `#OnlyFans`). A plain line naming one category
+  still works and still sets the main row, so a sheet typed the old way files the clip the old
+  way: one row. Hashtags that name no category stay tags and get no page — a word is not a
+  category, and the site will not invent a row for it. Neither a category hashtag nor a
+  category line →
   **automatic placement**: the video lands in whichever category currently (a category you add to the list starts empty, and an empty row is
   still a working page: the build only pages categories holding two or more clips, and the
   middleware answers the rest from the app so the chip never 404s)
   holds the fewest videos, so untagged posts spread themselves evenly over
   the browse rows instead of piling into one fallback. The reply tells you
-  where it landed; `/category` (bot) or the dashboard moves it anytime.
+  where it landed; 📂 **Categories** (on the card), `/category` (bot) or the dashboard changes
+  it anytime — and none of those are one-choice-any-more: they add and remove rows, so a clip
+  published last month can join a second page without leaving the first.
 - With the Workers AI binding the **description and hashtags are written per
   video** by the caption agent — as a *suggestion* on the card, never as the
   published text without your tap. Anything you send yourself wins and is marked
@@ -261,7 +271,7 @@ summary) and buttons:
 | --- | --- |
 | ✅ Publish | Publishes that one draft |
 | ✏️ Edit title | Bot asks for a new title, then shows the updated card |
-| 🏷 Category | Category picker (25 site categories) |
+| 📂 Categories | The 25 site categories as a checklist: the rows this clip is on come back `✓`, tap to add one, tap again to remove it |
 | ❌ Cancel | Discards the draft — nothing is published |
 
 For a gallery: **✅ Publish all**, **🔎 Review each**, or **❌ Cancel all**.
@@ -271,6 +281,32 @@ Some sites block server-side requests (403 / JavaScript challenge). When that
 happens the bot says so and suggests the alternative: paste the direct
 embed/player link (e.g. `…/embed/abc123/`), forward the file, or share a
 public `t.me` post.
+
+### One clip, several categories
+
+A clip is filed on as many browse pages as you name, from any of the three places you work in.
+Nothing about this needs a re-upload: **the back catalogue is editable today**, which is the
+point — the 130-odd clips already published join their second rows the moment you tick them.
+
+| Where | How |
+| --- | --- |
+| Telegram caption | `#POV #Big_Tits #Amateur` on the sheet — the first is the main row |
+| Telegram card | 📂 Categories → tap rows to add, tap a `✓` row to remove |
+| Dashboard (`/admin`) | the chips on the clip's row: **+ category** adds, tapping a chip removes, tapping another chip makes it the main row |
+| Dashboard, many clips at once | select them, then **Add to** (keeps what each clip already has) — **Move to (replaces)** is the one that takes the old category away |
+
+Three rules that never bend:
+
+- **The main row is the first one.** It decides the uploader the card credits and the headline
+  of the page. Removing it hands the job to the next row you still have.
+- **A clip always keeps at least one row.** The last one cannot be unticked, from the bot or the
+  dashboard — a clip filed nowhere is a clip that quietly vanished.
+- **A name that is not a category is dropped, never guessed at.** `#Couch` stays a tag; it does
+  not become `MILF` because that was nearby. If a line looked like a category but was not one,
+  the reply says so.
+
+Two clips that name the same rows are two clips on that page, which is the whole reason to use
+it: a category page needs more than one clip before it is worth showing anybody.
 
 ### Review before anything goes live
 

@@ -23,7 +23,23 @@ export interface Video {
   /** ISO date or timestamp when the video was added — ordering, sitemap and schema uploadDate. */
   addedAt?: string
   channelId: string
+  /**
+   * The clip's MAIN browse category: the row whose card credits an uploader, the one printed
+   * first on the watch page, and the one the bot's least-filled-category rule counts. Never
+   * empty — a clip has to be somewhere.
+   */
   category: string
+  /**
+   * EVERY browse row the clip belongs to, main row first. Optional because the catalogue is
+   * older than the field: a clip imported before multi-category (or a record written by an
+   * older Worker) simply has none, and `videoCategories()` reads that as "just its main row"
+   * — the same clip on the same one page, no migration, no rebuild.
+   *
+   * This is what the owner assigns from the dashboard and from the bot. On Telegram it is the
+   * hashtags: `#POV #Amateur #MILF` on the caption files the clip in three browse rows, not
+   * one, because a hashtag that names a row IS a row.
+   */
+  categories?: string[]
   /** Raw URL supplied by the user. Empty for seeded/demo videos. */
   videoUrl?: string
   /** Site-side description. Link-only imports whose source has none say so here. */
@@ -398,20 +414,75 @@ export function browsePath(category: string): string {
 }
 
 /**
- * A video belongs to a browse category when its primary category matches,
- * or when one of its source categories/tags matches. This lets the single
- * `POV` catalogue videos also appear under e.g. MILF, Latina or Blowjob.
+ * The one place a category name is checked: keep the rows this site has, in the order given,
+ * without repeats, `All` excluded, and always spelled the way `CATEGORIES` spells it.
+ *
+ * A name is matched on its letters, not on its meaning: trimmed, lower-cased, runs of spaces
+ * collapsed, so `big  tits` and `Big Tits` are the same row. An unknown name is DROPPED, never
+ * repaired — a typo in a record is not a category, and mapping a word to something near it is
+ * how a clip ends up in `Threesome` because a description mentioned it. That is the same rule
+ * `matchCategory()` applies to the owner's sheet in the bot.
+ */
+export function knownCategories(values: readonly (string | undefined | null)[]): string[] {
+  const known = new Map<string, string>()
+  for (const name of CATEGORIES) {
+    const key = categoryKey(name)
+    if (key && key !== 'all') known.set(key, name)
+  }
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const value of values || []) {
+    const key = categoryKey(value)
+    if (!key || seen.has(key)) continue
+    const name = known.get(key)
+    if (!name) continue
+    seen.add(key)
+    out.push(name)
+  }
+  return out
+}
+
+/** The spelling rule `knownCategories()` matches on — one place, both sides of a name. */
+function categoryKey(value: string | undefined | null): string {
+  return String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+/**
+ * Every browse row a clip is on, main row first, without repeats.
+ *
+ * Three shapes have to land on one answer, because all three exist in the wild: a record
+ * written today (`category` + `categories`), a record written before this field existed (just
+ * `category`, and tags that name rows), and a record whose editor put the main row inside
+ * `categories` as well. `tags` stay a fallback deliberately — the catalogue has always appeared
+ * under MILF/Latina/Blowjob through matching hashtags, and those pages are in the live sitemap;
+ * the fallback is also how the owner's hashtags reach a clip the bot wrote last month, which is
+ * the whole point of `categories` being optional.
+ *
+ * `scripts/seo.mjs:videoCategoryNames` is the build-side mirror of this function and must agree
+ * with it row for row — it decides which prerendered pages and which sitemap entries a clip
+ * gets. verify.mjs runs both over the same record shapes.
+ */
+export function videoCategories(
+  video: Pick<Video, 'category'> & Partial<Pick<Video, 'categories' | 'tags'>>,
+): string[] {
+  return knownCategories([
+    video.category,
+    ...(video.categories || []),
+    ...(video.tags || []),
+  ])
+}
+
+/**
+ * A video belongs to a browse category when ANY of its rows match — the main one, an assigned
+ * extra, or a hashtag that names a row. This is what a /browse/<category>/ page filters on.
  */
 export function videoMatchesCategory(
-  video: Pick<Video, 'category' | 'tags'>,
+  video: Pick<Video, 'category'> & Partial<Pick<Video, 'categories' | 'tags'>>,
   category: string,
 ): boolean {
-  const needle = category.trim().toLowerCase()
+  const needle = categoryKey(category)
   if (!needle || needle === 'all') return true
-  return (
-    video.category.toLowerCase() === needle ||
-    (video.tags?.some((tag) => tag.trim().toLowerCase() === needle) ?? false)
-  )
+  return videoCategories(video).some((name) => categoryKey(name) === needle)
 }
 
 /** No ad/demo videos: the catalogue contains only the curated videos below. */

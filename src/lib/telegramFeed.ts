@@ -1,4 +1,4 @@
-import { CATEGORIES, filterRetiredTags, stripRetiredHashtagsFromText, type Video } from '../data/seed'
+import { CATEGORIES, filterRetiredTags, knownCategories, stripRetiredHashtagsFromText, type Video } from '../data/seed'
 import { brandText } from './site'
 import { asset } from './asset'
 import { channelForVideo } from './uploader'
@@ -22,6 +22,10 @@ interface FeedVideo {
   id: string
   title?: string
   category?: string
+  /** Every browse row the clip belongs to, primary first. Absent from a Worker that
+   *  predates multi-category, and from a clip the owner never filed twice — in which
+   *  case the app falls back to `category` plus the hashtags in `tags`. */
+  categories?: string[]
   tags?: string[]
   durationSec?: number
   createdAt?: number
@@ -124,6 +128,17 @@ export function mapFeedVideo(v: FeedVideo, thumbs: Set<string> | null = null): V
   const category =
     declaredCategory ??
     channelForVideo({ id: v.id, channelId: '', category: '' }).category
+  /**
+   * Every row this clip claims, primary first, unknown names dropped.
+   *
+   * The owner assigns categories as hashtags on Telegram, so the feed carries the list
+   * from this build on. `tags` are folded in on purpose: a clip published by an older
+   * Worker — or before the field existed — already has `#MILF` in its tags, and that
+   * hashtag was always the owner naming a row. So editing an old video is not the only
+   * way an old video gets a second category; the edge-cached feed cannot make one clip
+   * appear in three rows and the next one appear in one.
+   */
+  const categories = knownCategories([category, ...(v.categories || []), ...(v.tags || [])])
   // Scraped videos carry their own description; only fill in the generic line
   // when the source had nothing to say. The generic line names nothing about
   // where the file lives — no 'Source: Telegram' text on viewer-facing pages.
@@ -146,6 +161,9 @@ export function mapFeedVideo(v: FeedVideo, thumbs: Set<string> | null = null): V
       : undefined,
     channelId: '',
     category,
+    // The full list. `category` above stays the primary (cards, uploader attribution and
+    // the watch page's first chip read position 0 of this array — see `videoCategories`).
+    categories,
     videoUrl: v.streamUrl || v.sourceUrl,
     // The Worker prunes the retired tags now; this is the site's own copy of that rule. The feed
     // is cached at the edge and the live Worker is whatever was pasted last, so a retired tag can
