@@ -943,8 +943,13 @@ export function categoryBody(page, { basePath = '/' } = {}) {
  * The category bar as links, inside the catalogue page's raw HTML. The app
  * renders the same bar (components/CategoryBar.tsx); this is the copy a crawler
  * reads without executing script, and the reason a category page has inlinks.
+ *
+ * The cap is the vocabulary's own size, not a round number. It used to be 24 on a list of 27,
+ * which silently dropped the three rows at the end of the file — the two added last (Masturbation,
+ * OnlyFans) and whatever sat above them — from the only category links a crawler reads without
+ * running script. A cap below the vocabulary is how a category exists on the site and not on it.
  */
-export function categoryNavHtml(pages, { basePath = '/', limit = 24 } = {}) {
+export function categoryNavHtml(pages, { basePath = '/', limit = CATEGORY_NAMES.length } = {}) {
   const picks = pages.slice(0, limit)
   if (!picks.length) return ''
   const items = picks

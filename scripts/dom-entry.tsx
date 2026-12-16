@@ -39,6 +39,10 @@ export function mount(container: HTMLElement) {
 // store imports, so the harness can never drift from shipped behaviour.
 export { msUntilNextBucket, reshuffleBucket, seededShuffle, legacyHashTarget }
 
+// The category vocabulary and the one index built from it, so the DOM check can demand that the
+// shipped pages list every row rather than a copy of the list somebody kept up to date.
+export { CATEGORIES, CATEGORY_ROWS, categoryIndex, categorySlug, browsePath } from '../src/data/seed'
+
 // The head the browser writes for itself. The build writes the same tags into the
 // raw HTML (scripts/seo.mjs), and a page that disagrees between those two is a
 // page a crawler has to choose between — so the DOM check exercises them here.

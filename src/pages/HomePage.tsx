@@ -5,7 +5,7 @@ import HomeCopy from '../components/HomeCopy'
 import Section from '../components/Section'
 import ShortsGrid from '../components/ShortsGrid'
 import VideoGrid from '../components/VideoGrid'
-import { browsePath, CATEGORIES, videoMatchesCategory } from '../data/seed'
+import { browsePath, categoryIndex } from '../data/seed'
 import { isShortVideo } from '../lib/video'
 import { useStore } from '../lib/store'
 import { usePageTitle } from '../lib/hooks'
@@ -23,12 +23,10 @@ export default function HomePage() {
   const shorts = latest.filter((video) => isShortVideo(video))
   const longForm = latest.filter((video) => !isShortVideo(video))
 
-  const popularCategories = CATEGORIES.filter((category) => category !== 'All')
-    .map((category) => ({
-      category,
-      count: allVideos.filter((video) => videoMatchesCategory(video, category)).length,
-    }))
-    .slice(0, 12)
+  // The twelve rows with the most clips — not the first twelve names in the vocabulary file.
+  // Slicing before sorting used to mean a row could sit on a hundred clips and still never appear
+  // here, which is how "Popular categories" came to list twelve of twenty-seven and call it popular.
+  const popularCategories = categoryIndex(allVideos).slice(0, 12)
 
   return (
     <>
@@ -65,21 +63,21 @@ export default function HomePage() {
       )}
 
       <Section title="Popular categories" viewAllTo="/explore">
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 feed:grid-cols-4">
+        <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 feed:grid-cols-6">
           {popularCategories.map(({ category, count }) => (
             <Link
               key={category}
               to={browsePath(category)}
-              className="group flex items-center justify-between gap-3 rounded-xl border border-line bg-panel px-4 py-3.5 transition hover:border-brand-200 hover:bg-brand-50"
+              className="group flex h-[54px] items-center justify-between gap-1.5 rounded-lg border border-line bg-panel px-2.5 transition hover:border-brand-200 hover:bg-brand-50"
             >
               <span className="min-w-0">
-                <span className="block truncate text-[14px] font-semibold text-ink">{category}</span>
-                <span className="block text-[12px] text-muted">
-                  {count} {count === 1 ? 'video' : 'videos'}
+                <span className="block truncate text-[12.5px] font-semibold text-ink">{category}</span>
+                <span className="block text-[11px] text-muted">
+                  {count === 0 ? 'no clips yet' : `${count} ${count === 1 ? 'video' : 'videos'}`}
                 </span>
               </span>
               <ChevronRight
-                size={17}
+                size={14}
                 className="shrink-0 text-muted transition group-hover:translate-x-0.5 group-hover:text-brand-700"
               />
             </Link>

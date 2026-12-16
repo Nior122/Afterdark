@@ -485,6 +485,36 @@ export function videoMatchesCategory(
   return videoCategories(video).some((name) => categoryKey(name) === needle)
 }
 
+/**
+ * The rows a viewer can browse — `CATEGORIES` without the `All` home chip, in the same order.
+ *
+ * Every surface that offers categories walks THIS list rather than a list of its own. Each one
+ * used to carry a hand-written subset (fourteen tiles on Explore, eight links in the sidebar,
+ * twelve cards on the home page, all of them copies made when the vocabulary was shorter), and
+ * the result was that most of the catalogue's rows — Anal, Webcam, Toys, Threesome, Ebony, ASMR,
+ * Mature, Big Dick, Cumshot, Hotwife, Lesbian, Interracial, Creampie — existed in the feed, in
+ * the bot, in the sitemap and in the address bar while being absent from the page whose tab is
+ * literally labelled "Categories". A row the owner hashtags has to appear the moment it ships,
+ * and the only way to guarantee that is for there to be no second list that can fall behind.
+ */
+export const CATEGORY_ROWS: string[] = CATEGORIES.filter((name) => name !== 'All')
+
+/**
+ * Every browse row with how many clips sit on it, in catalogue order, counts descending.
+ *
+ * Ordering by count rather than by name is what makes the index honest: a row nobody has tagged
+ * yet still belongs on the page (the owner added it, and the middleware answers the URL), but it
+ * belongs below the rows that hold something. `count` is the clip count from the SAME predicate
+ * a browse page filters with, so a tile can never promise a number the page then contradicts.
+ */
+export function categoryIndex(videos: readonly Video[]): { category: string; count: number }[] {
+  const order = CATEGORY_ROWS.indexOf.bind(CATEGORY_ROWS)
+  return CATEGORY_ROWS.map((category) => ({
+    category,
+    count: videos.filter((video) => videoMatchesCategory(video, category)).length,
+  })).sort((a, b) => b.count - a.count || order(a.category) - order(b.category))
+}
+
 /** No ad/demo videos: the catalogue contains only the curated videos below. */
 export const RECOMMENDED_ADS: Ad[] = []
 

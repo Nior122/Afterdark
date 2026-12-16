@@ -12,6 +12,12 @@ export { CATEGORIES, categorySlug, browsePath, videoMatchesCategory } from '../s
 // never names. verify.mjs runs both over the same record shapes.
 export { knownCategories, videoCategories } from '../src/data/seed'
 
+// The category index — the one list every surface that offers categories walks. verify.mjs runs it
+// so "the site lists all of them" is a fact checked against the shipped code, not a claim in a
+// comment: four surfaces used to keep their own hand-written subsets (fourteen, twelve, eight), and
+// that is exactly how rows that hold clips ended up absent from the tab labelled "Categories".
+export { CATEGORY_ROWS, categoryIndex } from '../src/data/seed'
+
 // The caption rule, for the same reason: scripts/seo.mjs holds a copy of it (the
 // build runs in plain node and cannot import TypeScript), and a copy that nobody
 // runs against the original is a copy that drifts. verify.mjs pins the two.
