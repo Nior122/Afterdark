@@ -210,6 +210,15 @@ until you press ✅ Publish, and whatever the upload did not carry is asked for 
   where it landed; 📂 **Categories** (on the card), `/category` (bot) or the dashboard changes
   it anytime — and none of those are one-choice-any-more: they add and remove rows, so a clip
   published last month can join a second page without leaving the first.
+- **Several rows per clip needs the Worker to BE the current build.** The bot files `#POV #Amateur` as
+  two browse rows from build `2026-12-16.1` onward. On an older paste the sheet still parses, the clip
+  still publishes, and one row survives — quietly, because that code has never heard of the field. Two
+  ways to see which one you are running: open `https://<your-worker>/health`, which answers
+  `build 2026-12-16.1 · features video-categories+bulk-add-categories`; or read the top of the
+  **Videos** tab of `/admin`, which says the same thing in words and refuses to print "Saved." over a
+  save the Worker dropped. The fix is the usual paste: Cloudflare dashboard → Workers → your bot →
+  **Code**, replace the whole file with `worker/worker.js` from this repository, press **Deploy**. No
+  new variables, and clips already published keep whatever rows your Worker stored for them.
 - With the Workers AI binding the **description and hashtags are written per
   video** by the caption agent — as a *suggestion* on the card, never as the
   published text without your tap. Anything you send yourself wins and is marked

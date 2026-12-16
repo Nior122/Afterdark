@@ -535,6 +535,22 @@ async function main() {
     // tell which code is live. It must name the build, not just say "ok".
     const health = await (await call(env, 'https://worker.test/health')).text()
     check('health reports the deploy stamp (YYYY-MM-DD.N)', /ok · build \d{4}-\d{2}-\d{2}\.\d+/.test(health), health)
+  // The stamp alone proved nothing the last time this mattered: multi-category shipped without the
+  // stamp moving, so /health said `2026-12-12.9` whether the paste was the new file or the old one,
+  // and "did my paste take?" had no answer. The features are named next to it now, so one GET tells
+  // the owner whether the Worker in front of them can hold several browse rows per clip.
+  check('health names the features this build carries',
+    /features [a-z+-]+/.test(health) && /video-categories/.test(health) && /bulk-add-categories/.test(health), health)
+  {
+    const rank = (v) => {
+      const parts = /^(\d{4})-(\d{2})-(\d{2})\.(\d+)$/.exec(String(v).trim())
+      return parts ? Number(parts[1] + parts[2] + parts[3]) * 1000 + Number(parts[4]) : 0
+    }
+    const shipped = /build (\d{4}-\d{2}-\d{2}\.\d+)/.exec(health)?.[1] || '0'
+    check('and it is stamped at least as new as the build the dashboard requires for categories',
+      rank(shipped) >= rank('2026-12-16.1'),
+      `running ${shipped}; src/lib/admin.ts refuses a category save it cannot verify below 2026-12-16.1`)
+  }
     // SITE_URL is otherwise invisible from the outside — a variable that only ever
     // surfaces inside a Telegram message. /health is where you can read it.
     check('health says when the site origin is unset, and what to do about it',
@@ -3914,10 +3930,46 @@ async function main() {
     check('a clip with no categories key reports exactly one row, derived at read time',
       legacy?.categories?.join('|') === 'Ebony', JSON.stringify(legacy?.categories))
     const legacyPatch = await madmin('videos/legacy-row', 'PATCH', { categories: ['Ebony', 'Interracial'] })
+    // Read the reply ONCE: a Response body is single-use, and this file's detail strings are eager
+    // arguments, so a second `.json()` in a later check throws instead of informing.
+    const legacySaved = await legacyPatch.json()
     check('so editing an old clip from the dashboard gives it its second row',
       legacyPatch.status === 200
         && (await feedOf(menv)).find((v) => v.id === 'legacy-row')?.categories?.join('|') === 'Ebony|Interracial',
-      JSON.stringify(await legacyPatch.json()))
+      JSON.stringify(legacySaved))
+    // The dashboard's whole ability to tell a saved edit from an ignored one rests on this echo: it is
+    // the only reply a PATCH gets, and the rows have to be in it — spelled as stored, main row first.
+    // Without it "Saved." is printed over a row nobody checked, which is the report this round exists
+    // for: "I set the categories, it says Saved, and when I refresh it goes back to its default one."
+    check('the PATCH answers with the record it stored, browse rows included, main row first',
+      legacySaved.video?.categories?.join('|') === 'Ebony|Interracial'
+        && legacySaved.video?.category === 'Ebony',
+      JSON.stringify({ c: legacySaved.video?.category, list: legacySaved.video?.categories }))
+    // What the dashboard reads to know whether to trust the endpoint at all — a Worker without this
+    // key cannot promise the field exists, so the app says so instead of pretending.
+    const caps = await (await madmin('settings', 'GET')).json()
+    check('the settings snapshot tells the dashboard what this Worker can do',
+      Array.isArray(caps.capabilities)
+        && caps.capabilities.includes('video-categories')
+        && caps.capabilities.includes('bulk-add-categories')
+        && typeof caps.build === 'string' && /^\d{4}-\d{2}-\d{2}\.\d+$/.test(caps.build),
+      JSON.stringify({ caps: caps.capabilities, build: caps.build }))
+    const bulkAdd = await madmin('videos/bulk-patch', 'POST', { ids: ['legacy-row'], addCategories: ['Toys'] })
+    const bulkEcho = await bulkAdd.json()
+    check('bulk APPEND echoes the rows it added, so the dashboard can prove 130 clips took them',
+      (bulkEcho.videos || []).find((v) => v.id === 'legacy-row')?.categories?.join('|') === 'Ebony|Interracial|Toys',
+      JSON.stringify((bulkEcho.videos || []).map((v) => [v.id, v.categories])))
+    // A bulk call that asked for nothing must not answer "updated": the dashboard's own count of
+    // saved rows is read straight off this reply, and a 200 here would be printed as a success over
+    // 130 untouched clips. Same rule as the single-clip PATCH refusing an empty row list.
+    const verbless = await madmin('videos/bulk-patch', 'POST', { ids: ['legacy-row'] })
+    const verblessEcho = await verbless.json()
+    check('bulk-patch with neither verb is an error, not an empty success',
+      verbless.status === 400 && verblessEcho.error === 'no-patch',
+      JSON.stringify({ status: verbless.status, body: verblessEcho }))
+    const badAdd = await madmin('videos/bulk-patch', 'POST', { ids: ['legacy-row'], addCategories: 'Toys' })
+    check('a bulk append given something that is not a list is refused, not guessed at',
+      badAdd.status === 400, String(badAdd.status))
     const badPatch = await madmin('videos/legacy-row', 'PATCH', { categories: ['Couch'] })
     check('a name that is not a category is refused, not filed', badPatch.status === 400, String(badPatch.status))
     const emptyPatch = await madmin('videos/legacy-row', 'PATCH', { categories: [] })

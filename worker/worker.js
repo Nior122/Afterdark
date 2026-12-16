@@ -159,7 +159,22 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-12.9'
+const WORKER_BUILD = '2026-12-16.1'
+
+/**
+ * What this build can do, by name — the machine-readable half of the stamp.
+ *
+ * `video-categories`: a clip holds several browse rows (`categories`, main row first), written by the
+ * dashboard, the picker and the caption's hashtag line, and echoed back on every read.
+ * `bulk-add-categories`: bulk selection can APPEND rows (`addCategories`) instead of only replacing.
+ *
+ * The dashboard reads these off `GET /api/admin/settings` and refuses to claim a save worked on a
+ * Worker that has not promised the feature. Round 87 shipped both without touching `WORKER_BUILD`, so
+ * a stale paste looked exactly like a current one — `/health` said `2026-12-12.9` either way, and the
+ * owner's complaint came back as "the categories don't save, they go back on refresh" with nothing on
+ * the site to explain why. Names, not dates, are what the app can check.
+ */
+const WORKER_CAPABILITIES = ['video-categories', 'bulk-add-categories']
 
 /**
  * The site's visible name. It used to be AfterDark, which is what the domain amateurbae.com is short
@@ -424,7 +439,7 @@ async function routeRequest(request, env, ctx, url, pathname) {
         nowLine = 'indexnow unchecked'
       }
       return new Response(
-        `${SITE_BRAND} Telegram bot worker: ok · build ${WORKER_BUILD} · site ${site} · ${nowLine}`,
+        `${SITE_BRAND} Telegram bot worker: ok · build ${WORKER_BUILD} · features ${WORKER_CAPABILITIES.join('+')} · site ${site} · ${nowLine}`,
         { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } },
       )
     }
@@ -2876,6 +2891,9 @@ async function settingsSnapshot(env, request) {
     // Same reason as on the public route: the dashboard can then say which Worker build is
     // serving it, instead of the owner guessing whether the paste took.
     build: WORKER_BUILD,
+    // And what that build is able to do. A dashboard about to send a field the Worker has never
+    // heard of would otherwise have nothing to check its own success against.
+    capabilities: WORKER_CAPABILITIES,
     // What the Drafts tab needs to explain itself: held uploads are a policy, not a bug.
     upload_review: uploadReviewOn(env),
     redirectUrl,

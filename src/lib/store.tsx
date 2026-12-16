@@ -11,6 +11,7 @@ import {
 import {
   ALL_CHANNELS,
   CATEGORIES,
+  knownCategories,
   RECOMMENDED_ADS,
   SEED_VIDEOS,
   TRENDING_ADS,
@@ -91,10 +92,17 @@ function loadState(): PersistedState {
     // the current adult taxonomy is moved to POV so an obsolete label cannot
     // resurface from localStorage.
     const adultCategories = new Set<string>(CATEGORIES.filter((category) => category !== 'All'))
-    const userVideos = (Array.isArray(parsed.userVideos) ? parsed.userVideos : []).map((video) => ({
-      ...video,
-      category: adultCategories.has(video.category) ? video.category : 'POV',
-    }))
+    const userVideos = (Array.isArray(parsed.userVideos) ? parsed.userVideos : []).map((video) => {
+      const primary = adultCategories.has(video.category) ? video.category : 'POV'
+      // The row LIST is repaired with the main row, not left as it was saved. A clip stored before
+      // the vocabulary changed (or with a name since dropped) would otherwise keep claiming browse
+      // pages that no longer exist while `category` quietly says something else — and the two are
+      // read by different parts of the site: the card's credit off `category`, the browse rows off
+      // `categories`. `knownCategories` is the same rule the Worker and the feed use, so a stale
+      // label drops out and the main row always leads.
+      const rows = knownCategories([...(video.categories || []), primary])
+      return { ...video, category: primary, categories: rows.length ? rows : [primary] }
+    })
     // Drop saved/liked/history references to videos that no longer exist
     // (e.g. catalogue entries removed from seed.ts), so returning browsers
     // do not keep ghost counts or broken collections.
