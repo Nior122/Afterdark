@@ -368,6 +368,73 @@ async function run() {
   check('shorts page: the wall tab knows it is current',
     domShorts.window.document.querySelector('nav[aria-label="Primary"] a[href*="/shorts"]')?.getAttribute('aria-current') === 'page')
 
+  // ---- every category row is on the site, on every surface that lists categories ----
+  {
+    const catalogue = require(bundle)
+    const rows = catalogue.CATEGORY_ROWS
+    const hrefs = (dom) => [...dom.window.document.querySelectorAll('a[href*="/browse/"]')]
+      .map((a) => a.getAttribute('href') || '')
+
+    const barDom = mountApp('/', 'public')
+    await wait(700)
+    const barLinks = [...barDom.window.document.querySelectorAll('a[href*="/browse/"]')]
+    const chips = barLinks.filter((a) => /h-\[/.test(a.getAttribute('class') || '') && a.className.includes('rounded-full'))
+    check(`the category strip offers all ${rows.length} rows plus "All", not a curated handful`,
+      barLinks.length >= rows.length && rows.every((name) => barLinks.some((a) => (a.getAttribute('href') || '') === catalogue.browsePath(name))),
+      `${barLinks.length} chips for ${rows.length} rows`)
+    check('the chips are small boxes: 30px tall, 10px of side padding, no 38px pill left',
+      chips.length > 0 && chips.every((a) => {
+        const height = Number(/h-\[(\d+)px\]/.exec(a.getAttribute('class') || '')?.[1] || 99)
+        return height <= 30 && /px-2\.5/.test(a.getAttribute('class') || '')
+      }),
+      chips.map((a) => /h-\[\d+px\]/.exec(a.getAttribute('class') || '')?.[0]).join(' '))
+    barDom.window.close()
+
+    const exploreDom = mountApp('/explore', 'public')
+    await wait(700)
+    const exploreLinks = hrefs(exploreDom)
+    const absent = rows.filter((name) => !exploreLinks.includes(catalogue.browsePath(name)))
+    check(`the tab labelled "Categories" lists all ${rows.length} categories`,
+      absent.length === 0, `missing: ${absent.join(', ') || 'none'}`)
+    check('a category tile still tells you how much is in it, and admits when the answer is nothing',
+      /no clips yet/.test(exploreDom.window.document.body.textContent || ''),
+      (exploreDom.window.document.body.textContent || '').slice(0, 120))
+    const tileClasses = [...exploreDom.window.document.querySelectorAll('a[href*="/browse/"]')]
+      .map((a) => a.getAttribute('class') || '')
+      .filter((value) => /h-\[\d+px\]/.test(value))
+    check('the category boxes are the small ones',
+      tileClasses.length > 0 && tileClasses.every((value) => Number(/h-\[(\d+)px\]/.exec(value)[1]) <= 80),
+      tileClasses.map((value) => /h-\[\d+px\]/.exec(value)[0]).join(' '))
+    exploreDom.window.close()
+
+    // A row nobody has tagged is still a row the owner added: it has to be reachable AND answer,
+    // rather than being hidden because it looked unfinished.
+    const emptyRow = rows.find((name) => catalogue.categoryIndex([]).some((row) => row.category === name))
+    const thinDom = mountApp(catalogue.browsePath('Lesbian'), 'public')
+    await wait(700)
+    const thinText = thinDom.window.document.body.textContent || ''
+    check('opening a row with no clips in the seed still shows the row, not a 404',
+      Boolean(emptyRow) && /Nothing in Lesbian yet/.test(thinText) && /Add a video to this category/.test(thinText),
+      thinText.slice(0, 140))
+    check('and the strip marks the row you are on as current',
+      Boolean(thinDom.window.document.querySelector('a[href="/browse/lesbian/"][data-active="true"][aria-current="page"]')),
+      (thinDom.window.document.querySelector('a[href="/browse/lesbian/"]') || {}).outerHTML || 'no chip')
+    thinDom.window.close()
+
+    const drawerDom = mountApp('/', 'public')
+    await wait(700)
+    const fold = [...drawerDom.window.document.querySelectorAll('button')].find((b) => /categories$/i.test((b.textContent || '').trim()))
+    const folded = hrefs(drawerDom)
+    if (fold) fold.click()
+    await wait(120)
+    const unfolded = hrefs(drawerDom)
+    check('the sidebar drawer holds the whole index behind one fold, not eight rows and silence',
+      Boolean(fold) && rows.every((name) => unfolded.includes(catalogue.browsePath(name)))
+        && unfolded.length > folded.length,
+      `${folded.length} then ${unfolded.length} links, fold ${fold ? 'found' : 'missing'}`)
+    drawerDom.window.close()
+  }
+
   // ---- the two-minute catalogue rotation (src/lib/reshuffle.ts) ----
   const app = require(bundle)
   const src = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l']

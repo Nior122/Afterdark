@@ -17,7 +17,7 @@ import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadCatalogue, loadCatalogueModule } from './load-catalogue.mjs'
+import { loadCatalogue, loadCatalogueModule, loadCategoryMeta } from './load-catalogue.mjs'
 import { categoryHref, escapeHtml, homeCopyHtml, SITE_NAME, STATIC, videoCategoryNames, videoHref } from './seo.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -1274,6 +1274,118 @@ console.log('— category pages (the indexable ones)')
       workerList.includes(name) && seedList.includes(name) && CATEGORY_NAMES.includes(name),
       `${workerList.includes(name) ? 'bot' : 'no bot'} / ${seedList.includes(name) ? 'site' : 'no site'}`)
   }
+
+  // ── the category surfaces list the WHOLE vocabulary ──────────────────────────────────────
+  // What the owner reported, on the live site: "the category tab — most of the categories are not
+  // appearing". They were right, and it was not the feed. Four surfaces kept four hand-written
+  // copies of the category list — fourteen tiles on /explore (the tab labelled "Categories"), eight
+  // links in the sidebar, twelve cards on the home page taken from the FRONT of the vocabulary
+  // rather than from what was in them, and the chip strip. Copies made when the list was shorter.
+  // So Anal, Webcam, Toys, Threesome, Ebony, ASMR, Mature, Big Dick, Cumshot, Hotwife, Lesbian,
+  // Interracial and Creampie were on the site, in the sitemap and in the bot, and absent from the
+  // page whose job is to show them.
+  //
+  // The rule that fixes it permanently: ONE list, `categoryIndex()` in src/data/seed.ts, which
+  // every surface walks; no component may hold category names of its own. Both halves are checked —
+  // that the index covers the vocabulary, and that the components cannot have drifted, because they
+  // no longer contain a list to drift.
+  const rows = app.CATEGORIES.filter((name) => name !== 'All')
+  const index = app.categoryIndex(app.SEED_VIDEOS || [])
+  check('the category index is the vocabulary, row for row',
+    app.CATEGORY_ROWS.length === rows.length
+      && rows.every((name) => app.CATEGORY_ROWS.includes(name))
+      && index.length === rows.length
+      && index.every((row) => row.count >= 0)
+      && index.map((row) => row.category).sort().join('|') === [...rows].sort().join('|'),
+    `index ${index.length} vs vocabulary ${rows.length}`)
+  // The count on a tile has to be the number of clips the page it links to will actually show.
+  // Both come from `videoMatchesCategory`, so this is a tautology only if the component keeps
+  // calling the same function — which is what the next check pins.
+  check('each row counts clips with the browse page\'s own predicate',
+    index.every((row) => row.count === (app.SEED_VIDEOS || []).filter(
+      (video) => app.videoMatchesCategory(video, row.category),
+    ).length),
+    JSON.stringify(index.filter((row) => row.count !== (app.SEED_VIDEOS || []).filter(
+      (video) => app.videoMatchesCategory(video, row.category),
+    ).length).map((row) => [row.category, row.count])))
+  check('busiest rows first, so a row nobody tagged is never where a visitor lands',
+    index.every((row, i) => i === 0 || index[i - 1].count >= row.count),
+    JSON.stringify(index.map((row) => row.count)))
+  check('a row with nothing in it is still on the site, and says so',
+    index.some((row) => row.count === 0),
+    'the vocabulary is the promise; hiding an empty row is how a category goes missing quietly')
+
+  for (const [file, needs] of [
+    ['src/components/CategoryBar.tsx', /CATEGORIES\.map/],
+    ['src/pages/ExplorePage.tsx', /categoryIndex\(allVideos\)/],
+    ['src/pages/HomePage.tsx', /categoryIndex\(allVideos\)/],
+    ['src/components/Sidebar.tsx', /categoryIndex\(allVideos\)/],
+  ]) {
+    const source = readFileSync(join(root, file), 'utf8')
+    const literal = rows.filter((name) => new RegExp(`'${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'`).test(source))
+    check(`${file} lists categories from the one source, not from a copy`,
+      needs.test(source) && literal.length === 0,
+      literal.length ? `hand-picked rows: ${literal.join(', ')}` : 'does not read the shared list')
+  }
+  // The look of a row (icon + gradient) is the one thing still written by hand. It must never be
+  // the reason a row is missing: every vocabulary name needs an entry, and an unknown one still has
+  // to render. This is what let fourteen tiles stand in for twenty-seven categories.
+  const meta = await loadCategoryMeta()
+  const unstyled = rows.filter((name) => {
+    const look = meta.categoryVisual(name)
+    return !look || !look.icon || !/^from-\S+ to-\S+$/.test(String(look.tone || ''))
+  })
+  check('every category row has a look of its own, including the ones nobody thought about',
+    unstyled.length === 0,
+    `no icon/gradient: ${unstyled.join(', ') || 'none'}`)
+  const unknown = meta.categoryVisual('Something The Owner Has Not Invented Yet')
+  check('and a row this build has never seen still renders, rather than disappearing',
+    Boolean(unknown?.icon) && /^from-\S+ to-\S+$/.test(String(unknown?.tone || '')),
+    JSON.stringify(unknown?.tone))
+  // The fallback keeps an unstyled row visible; it must not become the reason a row looks generic.
+  // Every row is expected to be named in the map, so deleting one — or adding a category and never
+  // giving it a look — is caught here instead of showing up as a row of identical grey tags.
+  const metaSource = readFileSync(join(root, 'src', 'lib', 'categoryMeta.ts'), 'utf8')
+  const uncurated = rows.filter((name) => {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return !new RegExp(`'${escaped}':\\s*\\{|\\b${escaped}:\\s*\\{`).test(metaSource)
+  })
+  check('every row is named in the look map, so no category rides on the fallback by accident',
+    uncurated.length === 0, `missing from src/lib/categoryMeta.ts: ${uncurated.join(', ') || 'none'}`)
+  // Chips and tiles are the "boxes" the owner asked to shrink: the strip used to be 38px pills with
+  // 16px of side padding and the tiles were 104px, so a phone saw four names and assumed that was
+  // the list. Pin the compact sizes so a later tweak cannot silently make them big again.
+  const barSource = readFileSync(join(root, 'src', 'components', 'CategoryBar.tsx'), 'utf8')
+  const chipHeight = Number(/h-\[(\d+)px\] shrink-0/.exec(barSource)?.[1] || 99)
+  check('the category chips stay small enough to show more than a handful at once',
+    chipHeight > 0 && chipHeight <= 30 && /px-2\.5/.test(barSource) && /gap-1\.5/.test(barSource),
+    `chip height ${chipHeight}px`)
+  const exploreSource = readFileSync(join(root, 'src', 'pages', 'ExplorePage.tsx'), 'utf8')
+  const tileHeights = [...exploreSource.matchAll(/h-\[(\d+)px\]/g)].map((match) => Number(match[1]))
+  check('the category tiles stay small too',
+    tileHeights.length > 0 && tileHeights.every((height) => height <= 80),
+    JSON.stringify(tileHeights))
+  // And the chip strip has to bring the row you are ON into view, or "you are in Toys" is a fact
+  // the page knows and the visitor cannot see.
+  check('the active chip is scrolled into view when a category page opens',
+    /data-active=\{isActive/.test(barSource)
+      && /\[data-active="true"\]/.test(barSource)
+      && /useEffect\(/.test(barSource) && /\.scrollTo\(/.test(barSource),
+    'no effect that moves the strip to the current row')
+
+  // The crawler's copy of the index — the nav inside the pre-mount HTML — has to hold what was
+  // built, not the first 24 of it. The cap used to be a round number below the vocabulary.
+  const builtRows = CATEGORY_NAMES.filter((name) =>
+    existsSync(join(dist, app.browsePath(name).replace(/^\/+/, ''), 'index.html')))
+  const navHtml = (await read('index.html')).match(/<nav aria-label="Categories">[\s\S]*?<\/nav>/)?.[0] || ''
+  const navSlugs = [...navHtml.matchAll(/href="[^"]*browse\/([^/"]+)\/"/g)].map((match) => match[1])
+  const navMissing = builtRows.filter((name) => !navSlugs.includes(categorySlug(name)))
+  check('the pre-mount category nav lists every category page the build wrote',
+    builtRows.length > 0 && navMissing.length === 0,
+    navMissing.length ? `missing: ${navMissing.join(', ')}` : `${navSlugs.length} links, ${builtRows.length} pages`)
+  check('and it carries the cap nowhere near the size of the vocabulary',
+    /limit = CATEGORY_NAMES\.length/.test(await readFile(join(root, 'scripts', 'seo.mjs'), 'utf8')),
+    'a hard number under the row count silently drops the last rows from the crawl index')
 
   // The sheet is read by what each line SAYS. Position-based parsing is what threw away a real
   // paste: a caption typed as title / category / tags put the tags on the category's slot, the

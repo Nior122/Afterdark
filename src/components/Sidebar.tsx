@@ -3,26 +3,19 @@ import { Link, NavLink } from 'react-router-dom'
 import { SITE_NAME } from '../lib/site'
 import {
   AudioLines,
-  Camera,
   ChevronDown,
   ChevronRight,
   Clock,
   Compass,
-  Crown,
-  Eye,
-  Flame,
   Folder,
-  Globe,
-  Heart,
   History,
   Home,
   ListVideo,
-  Sparkles,
   TrendingUp,
-  Zap,
 } from 'lucide-react'
 import AdSlot from './AdSlot'
-import { ALL_CHANNEL_MAP, browsePath, channelPath } from '../data/seed'
+import { ALL_CHANNEL_MAP, browsePath, categoryIndex, channelPath } from '../data/seed'
+import { categoryVisual } from '../lib/categoryMeta'
 import { useStore } from '../lib/store'
 
 interface SidebarProps {
@@ -39,27 +32,22 @@ const MAIN_LINKS = [
   { to: '/history', label: 'History', icon: History },
 ]
 
-const CATEGORY_LINKS = [
-  { category: 'POV', icon: Eye },
-  { category: 'Amateur', icon: Camera },
-  { category: 'MILF', icon: Crown },
-  { category: 'Blowjob', icon: Heart },
-  { category: 'Big Tits', icon: Sparkles },
-  { category: 'Big Ass', icon: Flame },
-  { category: 'Latina', icon: Globe },
-  { category: 'Hardcore', icon: Zap },
-]
-
 const MORE_LINKS = [
   { to: '/watch-later', label: 'Watch Later', icon: Clock },
   { to: '/liked', label: 'Liked Videos', icon: AudioLines },
 ]
 
 const VISIBLE_SUBS = 4
+/**
+ * How many category rows the drawer shows before it folds. Eight used to be the whole list — a
+ * hand-written one, and the site had twenty-seven rows — so the drawer was a third of the index and
+ * quietly missing the rest. Now it is the index with a fold, ordered by how much is in each row.
+ */
+const VISIBLE_CATEGORIES = 10
 
 function itemClasses(active: boolean) {
   return [
-    'flex h-10 items-center gap-3 rounded-[10px] px-3 text-[13px] transition-colors',
+    'flex h-9 items-center gap-3 rounded-[10px] px-3 text-[13px] transition-colors',
     active
       ? 'bg-brand-100 font-semibold text-ink'
       : 'font-medium text-body hover:bg-raise',
@@ -67,8 +55,11 @@ function itemClasses(active: boolean) {
 }
 
 export default function Sidebar({ open, onClose }: SidebarProps) {
-  const { watchLater, subscriptions } = useStore()
+  const { allVideos, watchLater, subscriptions } = useStore()
   const [showAllSubs, setShowAllSubs] = useState(false)
+  const [showAllCategories, setShowAllCategories] = useState(false)
+  const categories = categoryIndex(allVideos)
+  const visibleCategories = showAllCategories ? categories : categories.slice(0, VISIBLE_CATEGORIES)
 
   const subscribedChannels = subscriptions
     .map((id) => ALL_CHANNEL_MAP[id])
@@ -116,25 +107,44 @@ export default function Sidebar({ open, onClose }: SidebarProps) {
           Categories
         </p>
         <nav className="flex flex-col gap-0.5">
-          {CATEGORY_LINKS.map(({ category, icon: Icon }) => (
-            <NavLink
-              key={category}
-              to={browsePath(category)}
-              onClick={onClose}
-              className={({ isActive }) => itemClasses(isActive)}
+          {visibleCategories.map(({ category }) => {
+            const { icon: Icon } = categoryVisual(category)
+            return (
+              <NavLink
+                key={category}
+                to={browsePath(category)}
+                onClick={onClose}
+                className={({ isActive }) => itemClasses(isActive)}
+              >
+                {({ isActive }) => (
+                  <>
+                    <Icon
+                      size={18}
+                      strokeWidth={isActive ? 2.1 : 1.8}
+                      className={isActive ? 'text-brand-600' : 'text-body'}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{category}</span>
+                  </>
+                )}
+              </NavLink>
+            )
+          })}
+          {categories.length > VISIBLE_CATEGORIES && (
+            <button
+              type="button"
+              onClick={() => setShowAllCategories((value) => !value)}
+              className="flex h-9 items-center gap-5 rounded-[10px] px-3 text-[13px] font-medium text-body transition hover:bg-raise"
             >
-              {({ isActive }) => (
-                <>
-                  <Icon
-                    size={20}
-                    strokeWidth={isActive ? 2.1 : 1.8}
-                    className={isActive ? 'text-brand-600' : 'text-body'}
-                  />
-                  <span className="min-w-0 flex-1 truncate">{category}</span>
-                </>
-              )}
-            </NavLink>
-          ))}
+              <ChevronDown
+                size={18}
+                strokeWidth={1.8}
+                className={`text-body transition-transform ${showAllCategories ? 'rotate-180' : ''}`}
+              />
+              {showAllCategories
+                ? 'Fewer categories'
+                : `All ${categories.length} categories`}
+            </button>
+          )}
         </nav>
 
         <hr className="mx-1 my-3 border-line" />

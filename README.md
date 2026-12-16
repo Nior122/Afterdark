@@ -520,15 +520,29 @@ baked into the build, so none of it needs a rebuild:
 
 | Route | Description |
 | --- | --- |
-| `/` | Home feed: latest videos, your videos (if any), and popular adult categories with counts. The catalogue grids (home, browse, related) rotate through a deterministic reshuffle every 2 minutes — inside a window every visitor and every open tab sees the same order, then it flips for everyone at once, so old clips keep resurfacing; Trending and Explore keep their own rankings |
+| `/` | Home feed: latest videos, your videos (if any), and the twelve fullest adult categories with counts. The catalogue grids (home, browse, related) rotate through a deterministic reshuffle every 2 minutes — inside a window every visitor and every open tab sees the same order, then it flips for everyone at once, so old clips keep resurfacing; Trending and Explore keep their own rankings |
 | `/browse/:category` | Adult category feed (`POV`, `MILF`, `Big Tits`, `Blowjob`, …; matched by category or tag) |
-| `/explore` | Category tiles and discovery rows |
+| `/explore` | **Every** category the vocabulary holds — the bottom bar labels this tab "Categories", so it is the whole index, as small tiles with real clip counts — plus the discovery rows |
 | `/trending` | Videos sorted by view count |
 | `/subscriptions` | Subscribed channels + their uploads (subscribe/unsubscribe works) |
 | `/library` | History / Watch later / Liked shortcuts + videos you added |
 | `/history`, `/watch-later`, `/liked` | Collections, all persisted |
 | `/results?q=…` | Search across adult videos, channels, categories and tags |
 | `/watch/:id` | Player, like/save/share, expandable description, "Up next" rail. Capture-deterred: no native download button or PiP, right-click save disabled, the player blanks while the tab is unfocused, print-to-PDF renders black, and no raw file URL is ever shown under the video |
+
+### One category list
+
+`CATEGORIES` in `src/data/seed.ts` is the site's category vocabulary, and `categoryIndex()` in the same
+file is the only list any surface walks: the sticky chip bar, `/explore`, the home grid and the sidebar
+drawer all read it, busiest row first. Nothing may keep a copy of its own. Four copies used to exist
+(fourteen tiles, twelve cards, eight sidebar links, each hand-written when the list was shorter), and
+every one of them fell behind the vocabulary — so thirteen rows, including Anal, Webcam, Toys, Threesome,
+Ebony, ASMR, Mature, Big Dick, Cumshot, Hotwife, Lesbian, Interracial and Creampie, sat on the feed, in
+the bot and in the sitemap while the page labelled "Categories" never mentioned them. `npm run verify`
+now fails a build where a component names categories itself, where the index is shorter than the
+vocabulary, or where a row has no icon and gradient in `src/lib/categoryMeta.ts`. A row nobody has
+tagged yet still appears, last, and says "no clips yet": a category the owner adds is on the site from
+the moment it ships, which is also what the thin-row rule in `functions/_middleware.ts` assumes.
 
 There are no accounts, profiles or comment sections: nothing requires a login, and channel
 names are attribution metadata only (`/channel/:id` routes do not exist). Videos you add are
