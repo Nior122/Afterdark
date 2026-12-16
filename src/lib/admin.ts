@@ -75,6 +75,74 @@ export function withCategories<T extends { category?: string; categories?: strin
   return { ...video, categories: next, category: next[0] }
 }
 
+/**
+ * What a Worker has to be able to do for the dashboard's category controls to be telling the truth.
+ * Kept as names, and answered by `WORKER_CAPABILITIES` in worker/worker.js — the two lists are
+ * pinned against each other by scripts/verify.mjs, so a capability cannot be claimed on one side only.
+ */
+export const CATEGORY_CAPABILITY = 'video-categories'
+export const BULK_ADD_CAPABILITY = 'bulk-add-categories'
+
+/** Does the Worker this dashboard is talking to claim this ability? Absent means no. */
+export function workerHas(settings: AdminSettings | null | undefined, capability: string): boolean {
+  return Array.isArray(settings?.capabilities) && settings!.capabilities.includes(capability)
+}
+
+/**
+ * The message every refused category save carries.
+ *
+ * It has to name what happened (the rows did not land), why (an old Worker accepts the field and
+ * quietly keeps one row), and the one action that fixes it (paste the file, press Deploy) — because
+ * the alternative reading of the same screen is "the site is broken", and the owner cannot see that
+ * the code they are running is older than the code in the repository.
+ */
+export function categorySaveRefused(wanted: string[], held: string[], build = ''): AdminError {
+  return new AdminError(
+    `The Worker did not save these categories: asked for ${wanted.join(', ')} and it kept` +
+      ` ${held.length ? held.join(', ') : 'no row at all'}.` +
+      ` A Worker older than the multi-category build accepts the field and quietly files the clip in` +
+      ` one row, so the chips look right until the next reload.` +
+      (build ? ` Your Worker reports build ${build};` : ' Your Worker reports no build stamp,') +
+      ' which means it predates this feature — paste worker/worker.js into the Cloudflare Workers' +
+      ' dashboard, press Deploy, and save again. Nothing you typed was lost: re-open the clip and' +
+      ' the rows you wanted are still in this tab\u2019s copy.',
+    0,
+  )
+}
+
+/** Same refusal, for the bulk bar, where "130 clips" makes the loss louder. */
+export function bulkAddRefused(category: string, checked: number): AdminError {
+  return new AdminError(
+    `The Worker did not add ${checked === 1 ? 'a row' : `${checked} rows`} to the selected clips:` +
+      ` none of the ${checked} record${checked === 1 ? ' was' : 's were'} echoed back holding` +
+      ` ${category}. Bulk APPEND needs a Worker that can store several categories per clip —` +
+      ' paste worker/worker.js into the Cloudflare Workers dashboard and press Deploy.' +
+      ' (Bulk MOVE to one category works on older Workers; it just replaces the row instead of' +      ' adding one.)',
+    0,
+  )
+}
+
+/**
+ * A category save, verified against the Worker's own echo.
+ *
+ * `updateVideo`/`updateDraft` answer with the record as stored, which is the only evidence that
+ * the field landed. The rows are compared case-insensitively and in order (the first one is the main
+ * row), and anything the Worker did not send back is treated as NOT saved: a green "Saved." over a
+ * row that reverts on refresh is worse than an error, because the owner then edits the whole backlog
+ * believing it took.
+ */
+export function assertCategoriesSaved<T extends { category?: string; categories?: string[] }>(
+  wanted: string[] | undefined,
+  returned: T | null | undefined,
+  build = '',
+): void {
+  if (!wanted?.length) return
+  const held = categoriesOf(returned || {})
+  const same =
+    held.length === wanted.length && held.every((name, index) => name.toLowerCase() === String(wanted[index]).toLowerCase())
+  if (!same) throw categorySaveRefused(wanted, held, build)
+}
+
 export interface AdminDraft {
   id: string
   batchId?: string
@@ -132,6 +200,23 @@ export interface AdminDailyViews {
 export interface AdminSettings {
   mode: SiteMode
   modes: SiteMode[]
+  /**
+   * Which build the Worker says it is (`GET /health` answers the same string). Absent on a Worker
+   * old enough not to report it, which is itself the answer to "did my paste take?".
+   */
+  build?: string
+  /**
+   * What this Worker build can actually do, by name — `video-categories` (a clip holds several
+   * browse rows) and `bulk-add-categories` (bulk selection APPENDS rows instead of only moving).
+   *
+   * A capability list rather than a date comparison, because the owner deploys by pasting this file
+   * into the Cloudflare dashboard and the stamp inside it is the only outward sign of which code is
+   * live. Round 87 shipped multi-category filing WITHOUT bumping `WORKER_BUILD`, so a stale paste was
+   * indistinguishable from a fresh one: the dashboard accepted the chips, printed "Saved.", and a
+   * refresh returned the clip to its old single row. Names beat dates for "does the Worker I am
+   * talking to support this?".
+   */
+  capabilities?: string[]
   redirectUrl: string
   /** The outbound funnel: '' = the owner hid it. See src/lib/settings.tsx. */
   funnelUrl: string
@@ -312,6 +397,16 @@ const SETTINGS_VERSION_FIELDS = ['redirectUrl', 'ads', 'slots', 'adsUpdatedAt', 
  * Recomputed on every settings read.
  */
 let missingWorkerFields: string[] = []
+/**
+ * The stamp the last settings read carried, remembered here so a write can name it in its error
+ * without asking the Worker a second time. Empty until settings have been read (or on a Worker that
+ * reports no stamp at all) — and empty is itself the signal that the paste predates the marker.
+ */
+let lastWorkerBuild = ''
+/** The build the connected Worker last reported ('' = it does not say). */
+export function workerBuild(): string {
+  return lastWorkerBuild
+}
 
 export function workerMissingFields(): readonly string[] {
   return missingWorkerFields
@@ -359,9 +454,18 @@ function normaliseReceipt(value: unknown): AdSaveReceipt | null {
 function normaliseSettings(raw: unknown): AdminSettings {
   const source = (raw && typeof raw === 'object' ? raw : {}) as Partial<AdminSettings>
   missingWorkerFields = SETTINGS_VERSION_FIELDS.filter((field) => !(field in source))
+  if (typeof (source as { build?: unknown }).build === 'string') {
+    lastWorkerBuild = String((source as { build?: string }).build)
+  }
   return {
     mode: source.mode === 'direct' ? 'direct' : 'public',
     modes: Array.isArray(source.modes) && source.modes.length ? source.modes : ['public', 'direct'],
+    build: typeof source.build === 'string' ? source.build : '',
+    // No key at all means an older Worker — so an empty list, which reads as "it cannot", which is
+    // the honest default: everything this list names was added after the last Worker many sites run.
+    capabilities: Array.isArray(source.capabilities)
+      ? source.capabilities.map((each) => String(each || '')).filter(Boolean)
+      : [],
     redirectUrl: typeof source.redirectUrl === 'string' ? source.redirectUrl : '',
     // An absent field is an older Worker (the banner below says so), not a hidden funnel:
     // normaliseFunnel keeps the shipped default for exactly that case.
@@ -552,14 +656,34 @@ export const admin = {
       return null
     }
   },
-  updateVideo: (
+  /**
+   * Edit one published clip, and PROVE the category rows landed.
+   *
+   * Two things happen here that a bare PATCH did not:
+   *
+   * - `category` travels with `categories`. The Worker keeps the two in step and so must the
+   *   request: on a Worker new enough to hold several rows the pair is redundant, and on an older one
+   *   the main row still moves instead of nothing at all changing.
+   * - The echo is checked. `worker/worker.js` answers a save with the record as it stored it, which
+   *   is the only evidence available, and the owner's report this exists for was "I set the
+   *   categories, it says Saved, and when I refresh it goes back to its default category" — a
+   *   200 from a Worker that never heard of the field looked identical to a save.
+   */
+  updateVideo: async (
     id: string,
     patch: Partial<Pick<AdminVideo, 'title' | 'category' | 'categories' | 'description' | 'tags'>>,
-  ) =>
-    request<{ ok: true; video?: Partial<AdminVideo> }>(`videos/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    }),
+  ) => {
+    const wanted = Array.isArray(patch.categories) && patch.categories.length ? patch.categories : null
+    const saved = await request<{ ok: true; video?: Partial<AdminVideo> }>(
+      `videos/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(wanted ? { ...patch, category: patch.category || wanted[0], categories: wanted } : patch),
+      },
+    )
+    assertCategoriesSaved(wanted ?? undefined, saved.video, lastWorkerBuild)
+    return saved
+  },
   deleteVideo: (id: string) =>
     request<{ ok: true }>(`videos/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   /** Bulk delete: one call per 200 ids; ids gone mid-flight come back in `missing`. */
@@ -587,6 +711,7 @@ export const admin = {
     const updated: string[] = []
     const missing: string[] = []
     const videos: AdminVideo[] = []
+    const adding = patch.addCategories?.length ? patch.addCategories : null
     for (const part of chunk(ids)) {
       const result = await request<{ ok: true; updated: string[]; missing: string[]; videos?: AdminVideo[] }>(
         'videos/bulk-patch',
@@ -595,6 +720,21 @@ export const admin = {
       updated.push(...result.updated)
       missing.push(...result.missing)
       if (Array.isArray(result.videos)) videos.push(...result.videos)
+      // APPEND is the newer half of this endpoint. A Worker that never heard of `addCategories`
+      // answers 200 with `updated` full and changes nothing, and the owner reads that as a hundred
+      // and thirty clips filed and a refresh later finds none of them. The echo decides: every saved
+      // row it sends back has to hold the row we asked for. (MOVE needs no check — `category` is the
+      // field every build since the beginning has honoured.)
+      if (adding && updated.length) {
+        const echoed = new Map(videos.map((video) => [video.id, video]))
+        const withoutRow = part.filter((id) => {
+          const row = echoed.get(id)
+          if (!row) return true
+          const held = categoriesOf(row).map((name) => name.toLowerCase())
+          return !adding.every((name) => held.includes(name.toLowerCase()))
+        })
+        if (withoutRow.length) throw bulkAddRefused(adding.join(' + '), withoutRow.length)
+      }
     }
     return { ok: true as const, updated, missing, videos }
   },
@@ -623,14 +763,20 @@ export const admin = {
       body: JSON.stringify(ids?.length ? { ids } : {}),
     }),
   // The same fields the bot asks for, so a clip held at 2am can be finished from a browser.
-  updateDraft: (
+  /** The draft twin of `updateVideo`, verified the same way: a held upload whose rows the Worker
+   *  did not store must not reach Publish looking filed. */
+  updateDraft: async (
     id: string,
     patch: Partial<Pick<AdminDraft, 'title' | 'category' | 'categories' | 'description' | 'tags'>>,
-  ) =>
-    request<{ ok: true; draft: AdminDraft }>(`drafts/${encodeURIComponent(id)}`, {
+  ) => {
+    const wanted = Array.isArray(patch.categories) && patch.categories.length ? patch.categories : null
+    const saved = await request<{ ok: true; draft: AdminDraft }>(`drafts/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      body: JSON.stringify(patch),
-    }),
+      body: JSON.stringify(wanted ? { ...patch, category: patch.category || wanted[0], categories: wanted } : patch),
+    })
+    assertCategoriesSaved(wanted ?? undefined, saved.draft, lastWorkerBuild)
+    return saved
+  },
   // `video` is the freshly published row: the dashboard inserts it instead of
   // re-listing the whole catalogue. Absent on an older Worker, where the caller
   // falls back to prepending whatever it has.

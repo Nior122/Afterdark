@@ -544,6 +544,29 @@ vocabulary, or where a row has no icon and gradient in `src/lib/categoryMeta.ts`
 tagged yet still appears, last, and says "no clips yet": a category the owner adds is on the site from
 the moment it ships, which is also what the thin-row rule in `functions/_middleware.ts` assumes.
 
+### A category save is verified, not assumed
+
+The Worker is deployed by pasting `worker/worker.js` into the Cloudflare dashboard, so the code the
+site talks to can be older than the code in this repository — and an old Worker answers `200 OK` to a
+field it has never heard of. That is what made category edits look broken: the dashboard posted
+`categories`, the Worker stored only `category`, the chips looked right for the length of the tab, and
+a reload returned the clip to its single old row.
+
+So the dashboard checks the echo instead of the status. `assertCategoriesSaved()` in
+`src/lib/admin.ts` compares the browse rows the Worker returned with the rows that were asked for — on
+a published clip and on a draft — and a mismatch is reported as a failed save that names the Worker's
+own build (`/api/admin/settings` reports it, `GET /health` prints it, and `WORKER_CAPABILITIES` is
+`video-categories` + `bulk-add-categories`). Bulk **Add to** does the same over the echoed records, and
+the Videos tab shows a warning above the list the moment the connected Worker stops reporting the
+capability. The remedy is one sentence: paste `worker/worker.js`, press Deploy.
+
+`WORKER_BUILD` is now `2026-12-16.1`, bumped for exactly this reason. Multi-category shipped in the
+previous build without the stamp moving, so `/health` could not tell a fresh paste from a stale one, and
+the one check that would have caught it — stamp versus the last commit touching `worker.js` — is skipped
+on a shallow checkout, which is every CI container and this sandbox. Two checks now need no git history:
+the capabilities named in `worker/worker.js` must also be named by `src/lib/admin.ts`, and the stamp must
+be at least `2026-12-16.1`.
+
 There are no accounts, profiles or comment sections: nothing requires a login, and channel
 names are attribution metadata only (`/channel/:id` routes do not exist). Videos you add are
 stored unattributed in your own browser.

@@ -1597,9 +1597,13 @@ console.log('— category pages (the indexable ones)')
       && adminPage.includes('value={categoriesOf(video)}') && adminPage.includes('value={categoriesOf(draft)}')
       && /categoriesOf\(draft\)/.test(adminPage),
     'a second copy of the control is a second definition of the main row')
-  check('the dashboard can add a bulk category without moving the old one',
+  // The label is part of the sentence now: "Add to" is only true of a Worker that stores several rows,
+  // and the bar cannot know that on its own. Round 89 — an owner pointed Add to at a backlog, watched
+  // it report success, and found the clips back on their single old row after a refresh.
+  check('the dashboard can add a bulk category without moving the old one, and says which Worker lets it',
     /bulkMode/.test(adminPage) && /addCategories: \[category\]/.test(adminPage)
-      && /<option value="add">Add to<\/option>/.test(adminPage)
+      && /<option value="add">\{canAppend \? 'Add to' : 'Add to/.test(adminPage)
+      && /canAppend=\{workerHas\(settings, BULK_ADD_CAPABILITY\)\}/.test(adminPage)
       && /<option value="move">Move to \(replaces\)<\/option>/.test(adminPage),
     'the bar used to be able to do one thing, and it was the destructive one')
   check('a filter on a row counts the clips ON that row',
@@ -3077,6 +3081,98 @@ console.log('— deploy stamp (the Worker is pasted into a dashboard, so it need
       ? '  · stamp-vs-git skipped (history is truncated here, so the dates prove nothing)'
       : '  · stamp-vs-git skipped (no git history in this checkout)')
   }
+}
+
+console.log('— a category save the Worker ignored is reported, not celebrated')
+{
+  // The owner's report: "The videos are not saving after adding or editing them to different
+  // categories — when I refresh it goes back to its default category." Nothing in the site reverts
+  // a row. What happens is that the Worker they deployed is older than the multi-category build, so it
+  // answers their PATCH with 200, keeps the one `category` it knows about, and the dashboard — which
+  // only ever looked at the status code — printed "Saved." over a save that never took. A refresh then
+  // shows the truth, and the tab that said Saved is why it reads as the site forgetting.
+  //
+  // The fix has three load-bearing parts, and all three are checked here rather than trusted:
+  // the Worker says what it can do, the client verifies the echo, and the dashboard says so out loud.
+  const worker = readFileSync(join(root, 'worker', 'worker.js'), 'utf8')
+  const client = readFileSync(join(root, 'src', 'lib', 'admin.ts'), 'utf8')
+  const page = readFileSync(join(root, 'src', 'pages', 'AdminPage.tsx'), 'utf8')
+
+  const capsFromWorker = (/const WORKER_CAPABILITIES = \[([^\]]*)\]/.exec(worker) || [, ''])[1]
+    .split(',').map((bit) => /'([^']+)'/.exec(bit)?.[1]).filter(Boolean)
+  check('the Worker declares which features this build carries',
+    capsFromWorker.length >= 2 && capsFromWorker.includes('video-categories') && capsFromWorker.includes('bulk-add-categories'),
+    JSON.stringify(capsFromWorker))
+  check('and /health prints them, so "did my paste take?" also answers "can it do categories?"',
+    /features \$\{WORKER_CAPABILITIES\.join\('\+'\)\}/.test(worker), 'the stamp line does not name the features')
+
+  // Names, not dates: a capability the app asks for must be a capability the Worker claims, in both
+  // directions, or one side is checking a thing the other never promised.
+  const capsFromClient = [...client.matchAll(/export const [A-Z_]+ = '([a-z-]+)'/g)].map((m) => m[1])
+    .filter((name) => name.endsWith('categories') || name.endsWith('-category') || name.includes('categor'))
+  check('the dashboard asks for exactly the capabilities the Worker offers, no invented ones',
+    capsFromClient.length >= 2
+      && capsFromClient.every((name) => capsFromWorker.includes(name))
+      && capsFromWorker.every((name) => capsFromClient.includes(name)),
+    `app: ${capsFromClient.join(', ')} · worker: ${capsFromWorker.join(', ')}`)
+
+  const rank = (v) => {
+    const parts = /^(\d{4})-(\d{2})-(\d{2})\.(\d+)$/.exec(String(v).trim())
+    return parts ? Number(parts[1] + parts[2] + parts[3]) * 1000 + Number(parts[4]) : 0
+  }
+  const stamp = /const WORKER_BUILD = '([^']+)'/.exec(worker)?.[1] || '0'
+  // This is the check that did not exist last round, and the reason the report reached the owner
+  // instead of the log: the stamp-vs-git rule skips itself on a shallow checkout (every CI container),
+  // so multi-category shipped with `WORKER_BUILD` still at `2026-12-12.9` and nothing anywhere on the
+  // site could tell a fresh paste from a stale one. A floor needs no git history.
+  check('WORKER_BUILD is at least the build the dashboard requires for category saves',
+    rank(stamp) >= rank('2026-12-16.1'),
+    `stamped ${stamp} — bump WORKER_BUILD in worker/worker.js when the Worker grows a feature the app depends on`)
+  check('the required floor is stated in words the owner can read on the page',
+    /2026-12-16/.test(page), 'the warning should name the build it wants, not just complain')
+
+  // The verification itself: both editors, and the request shape that makes a stale Worker still move
+  // the main row instead of doing nothing at all.
+  const saves = [...client.matchAll(/update(?:Video|Draft): async[\s\S]{0,900}?assertCategoriesSaved\(/g)]
+  check('both category editors verify the echo from the Worker before anything is called Saved',
+    saves.length === 2, `${saves.length} of 2 verified`)
+  check('a category request carries `category` too, so an old Worker still moves the main row',
+    (client.match(/category: patch\.category \|\| wanted\[0\]/g) || []).length === 2,
+    'the pair has to travel together or the fallback is a save that changes nothing')
+  check('the refusal tells the owner what failed, which build it came from, and what to paste',
+    /did not save these categories/.test(client) && /worker\/worker\.js/.test(client)
+      && /Deploy/.test(client) && /build \$\{build\}|reports no build stamp/.test(client),
+    'an error that only says "failed" sends the owner to the wrong repository')
+  check('bulk APPEND is verified over the echoed records, not over the id count',
+    /if \(adding && updated\.length\)/.test(client) && /bulkAddRefused\(/.test(client),
+    'the Worker answers 200 with `updated` full even when it stored nothing of the sort')
+
+  check('the bulk bar labels the verb the Worker cannot honour',
+    /canAppend=\{workerHas\(settings, BULK_ADD_CAPABILITY\)\}/.test(page)
+      && /canAppend \? 'Add to' : 'Add to/.test(page),
+    '"Add to" has to say whose Worker it is before it is pointed at 130 clips')
+
+  check('the Videos tab names the missing capability BEFORE the owner edits a backlog',
+    /workerHas\(settings, CATEGORY_CAPABILITY\)/.test(page) && /data-worker-categories="missing"/.test(page)
+      && /\{tab === 'videos' && <WorkerCategoryNote settings=\{settings\} \/>\}/.test(page),
+    'a warning that appears only after the damage is a postmortem, not a control')
+
+  // And the browser-only half: a clip added from the site lives in localStorage, where a repaired
+  // `category` used to travel without a repaired `categories` — two disagreeing fields, read by two
+  // different parts of the site.
+  const store = readFileSync(join(root, 'src', 'lib', 'store.tsx'), 'utf8')
+  check('a locally stored clip keeps its row list in step with its repaired main row',
+    /const rows = knownCategories\(/.test(store) && /categories: rows\.length \? rows : \[primary\]/.test(store),
+    'loadState() normalised `category` alone, so the browse rows could name labels the site dropped')
+
+  const docs = readFileSync(join(root, 'docs', 'telegram-bot-setup.md'), 'utf8')
+  check('the bot docs say the hashtag rows need the current Worker, and how to check',
+    /2026-12-16\.1/.test(docs) && /features video-categories\+bulk-add-categories/.test(docs)
+      && /\/health/.test(docs) && /paste|replace the whole file/.test(docs),
+    'the owner reads the docs before they read this repository\u2019s git log')
+  check('and the README explains why the stamp moved at all',
+    /### A category save is verified, not assumed/.test(readFileSync(join(root, 'README.md'), 'utf8')),
+    'the mechanism, not just the incident')
 }
 
 console.log('— the bot holds uploads for review (nothing goes public without a tap)')

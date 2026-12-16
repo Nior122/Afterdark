@@ -48,6 +48,15 @@ let adsServeShape = null
 // Where the Worker thinks the site lives. `unset` is the state that leaves the bot's
 // /admin command without a link, so the dashboard has to be able to fix it.
 let siteState = { site: '', source: 'unset' }
+// Whether the simulated Worker can hold more than one browse row per clip. False models the build
+// the owner is actually running when they report "the categories don't save": it answers 200 to a
+// PATCH carrying `categories`, stores only `category`, and echoes the record without the list.
+// The dashboard must read that as a FAILED save rather than printing "Saved." — see the two
+// scenarios that flip this.
+let workerCategories = false
+const WORKER_CAPS = ['video-categories', 'bulk-add-categories']
+// The stamp the fixture reports, so a refused save can name the build it came from.
+let workerStamp = '2026-12-12.9'
 const requests = []
 // The same calls, but with the verb: a GET and a POST to one settings URL look
 // identical in `requests`, and the counting switch is only proven to work if the
@@ -152,6 +161,10 @@ function mockFetch() {
         JSON.stringify({
           mode, modes: ['public', 'direct'], github: false, feedUrl: 'https://worker.test',
           count_views: !countingOff,
+          // Which build is answering, and what it claims to be able to do. An older Worker reports
+          // no stamp and no capabilities, which is what the dashboard has to work with in the field.
+          build: workerStamp,
+          ...(workerCategories ? { capabilities: WORKER_CAPS } : {}),
           // The Worker holds no ad code but DID receive a save — the exact state that looked like
           // "everything is fine on my dashboard" while a visitor saw no banner.
           adsUpdatedAt: Date.now() - 60000,
@@ -189,10 +202,20 @@ function mockFetch() {
     if (oneVideo && method === 'PATCH') {
       const patch = JSON.parse(String((init && init.body) || '{}'))
       const row = adminVideos.find((v) => v.id === oneVideo[1]) || { id: oneVideo[1], category: 'POV', title: '' }
-      const saved = { ...row, ...patch, updatedAt: 1700000000000 }
+      // A Worker that has never heard of `categories` ignores the key entirely — it is not an error,
+      // it is an unknown field in a JSON body. Everything else saves, and the reply is the record as
+      // it was actually stored, which is the only proof the dashboard gets.
+      const applied = workerCategories ? patch : { ...patch, categories: undefined }
+      const saved = { ...row, ...applied, updatedAt: 1700000000000 }
+      if (!workerCategories) delete saved.categories
+      adminVideos = adminVideos.map((v) => (v.id === saved.id ? saved : v))
       return new Response(JSON.stringify({
         ok: true,
-        video: { id: saved.id, title: saved.title, category: saved.category, description: saved.description, tags: saved.tags, updatedAt: saved.updatedAt },
+        video: {
+          id: saved.id, title: saved.title, category: saved.category, description: saved.description,
+          tags: saved.tags, updatedAt: saved.updatedAt,
+          ...(saved.categories ? { categories: saved.categories } : {}),
+        },
       }), { status: 200 })
     }
     if (oneVideo && method === 'DELETE') {
@@ -202,11 +225,42 @@ function mockFetch() {
     if (url.endsWith('/api/admin/videos/bulk-patch') && method === 'POST') {
       const patch = JSON.parse(String((init && init.body) || '{}'))
       const ids = (patch.ids || [])
-      adminVideos = adminVideos.map((v) => (ids.includes(v.id) ? { ...v, category: patch.category } : v))
+      // The two bulk verbs, as each generation of the Worker understands them. An old one has never
+      // seen `addCategories`: it is not an error to send it, the key is simply absent from the fields
+      // the route copies, so the call answers 200 with `updated` full and nothing appended. That is
+      // the silence the client now refuses to read as success.
+      const knowsAppend = workerCategories
+      adminVideos = adminVideos.map((v) => {
+        if (!ids.includes(v.id)) return v
+        const next = { ...v }
+        if (typeof patch.category === 'string' && patch.category) next.category = patch.category
+        if (knowsAppend && Array.isArray(patch.addCategories) && patch.addCategories.length) {
+          const held = Array.isArray(next.categories) && next.categories.length ? next.categories : [next.category]
+          const wanted = patch.addCategories.filter((c) => c && !held.some((h) => String(h).toLowerCase() === String(c).toLowerCase()))
+          const rows = [...held, ...wanted]
+          next.categories = rows
+          next.category = rows[0]
+        }
+        if (!knowsAppend) delete next.categories
+        return next
+      })
       return new Response(JSON.stringify({
         ok: true, updated: ids, missing: [], category: patch.category,
         videos: adminVideos.filter((v) => ids.includes(v.id)),
       }), { status: 200 })
+    }
+    // A held upload edited from the Drafts tab, same two generations of Worker, same silence:
+    // `drafts/{id}` on an old build stores `category` and forgets `categories` existed, and still
+    // answers 200. The dashboard reads that reply, not the status.
+    const oneDraft = /^https:\/\/worker\.test\/api\/admin\/drafts\/([A-Za-z0-9_-]+)$/.exec(url)
+    if (oneDraft && method === 'PATCH') {
+      const patch = JSON.parse(String((init && init.body) || '{}'))
+      const row = adminDrafts.find((d) => d.id === oneDraft[1]) || { id: oneDraft[1], category: 'POV', title: '' }
+      const applied = workerCategories ? patch : { ...patch, categories: undefined }
+      const saved = { ...row, ...applied }
+      if (!workerCategories) delete saved.categories
+      adminDrafts = adminDrafts.map((d) => (d.id === saved.id ? saved : d))
+      return new Response(JSON.stringify({ ok: true, draft: saved }), { status: 200 })
     }
     if (url.endsWith('/api/admin/kv-stats')) return new Response(JSON.stringify({
       build: '2026-12-11.1', isolateUptimeMs: 45_000,
@@ -1006,6 +1060,176 @@ async function run() {
     check('delete: and the empty state explains itself instead of spinning',
       /No videos match this search|No video matches that filter|0 published/.test(body3),
       body3.slice(0, 400))
+  }
+
+  // ---- a category save the Worker cannot honour must not look like a save ----
+  // Why this whole scenario exists: the owner's report was "the videos are not saving after adding or
+  // editing them to different categories — when I refresh it goes back to its default category". The
+  // Worker they run predates multi-category filing, so it answered their PATCH with 200 and dropped the
+  // field it had never heard of, and the dashboard printed "Saved." over a row it had not changed.
+  // Two things had to become true: the echo decides whether a category save worked, and the build that
+  // cannot do it says so before the owner spends an afternoon on a backlog.
+  {
+    const openRowWithOneRow = async () => {
+      adminVideos = [{
+        id: 'w-catchip', title: 'Two Rows Or None', category: 'POV', categories: ['POV'], tags: ['POV'],
+        durationSec: 60, kind: 'telegram', views: 3, sourceUrl: null, streamUrl: null, thumbUrl: null,
+        site: 't.me', createdAt: Date.UTC(2026, 10, 20), updatedAt: null, description: '',
+      }]
+      adminDrafts = []
+      const cdom = mountApp('/admin/', 'public', true, { 'afterdark.admin.v1': 'dom-admin-token' })
+      await wait(700)
+      const cdoc = cdom.window.document
+      const select = cdoc.querySelector('[aria-label="Add this clip to another category"]')
+      if (select) {
+        const setter = Object.getOwnPropertyDescriptor(cdom.window.HTMLSelectElement.prototype, 'value').set
+        setter.call(select, 'Anal')
+        select.dispatchEvent(new cdom.window.Event('change', { bubbles: true }))
+        select.dispatchEvent(new cdom.window.Event('input', { bubbles: true }))
+        await wait(700)
+      }
+      const body = (cdoc.body.textContent || '').replace(/\s+/g, ' ')
+      return { body, cdoc, select: Boolean(select) }
+    }
+
+    workerCategories = false
+    workerStamp = '2026-12-12.9'
+    const stale = await openRowWithOneRow()
+    check('the chip was actually offered and tapped (so a passing check below is not vacuous)',
+      stale.select && stale.body.includes('Two Rows Or None'), stale.body.slice(0, 160))
+    check('a Worker that cannot hold several rows is named on the Videos tab BEFORE the owner edits',
+      Boolean(stale.cdoc.querySelector('[data-worker-categories="missing"]')),
+      stale.body.slice(0, 160))
+    check('the old Worker\u2019s silent drop reads as a FAILED save, never as "Saved."',
+      /did not save these categories/i.test(stale.body) && !/Saved\./.test(stale.body),
+      stale.body.slice(0, 300))
+    check('and the refusal names the fix, the build it came from, and where to paste it',
+      /worker\/worker\.js/.test(stale.body) && /Deploy/.test(stale.body) && /2026-12-12\.9/.test(stale.body),
+      stale.body.slice(0, 300))
+    check('the chips stay on the row the Worker actually holds (no optimistic second row)',
+      (stale.cdoc.querySelector('[data-categories]')?.getAttribute('data-categories') || '') === 'POV',
+      stale.cdoc.querySelector('[data-categories]')?.getAttribute('data-categories'))
+
+    workerCategories = true
+    workerStamp = '2026-12-16.1'
+    const fresh = await openRowWithOneRow()
+    check('once the Worker reports the capability, the warning is gone',
+      !fresh.cdoc.querySelector('[data-worker-categories="missing"]'), fresh.body.slice(0, 160))
+    check('the identical click against a current Worker really does save',
+      /Saved\./.test(fresh.body) && !/did not save/i.test(fresh.body), fresh.body.slice(0, 300))
+    check('and the row now holds both browse rows, main one first',
+      (fresh.cdoc.querySelector('[data-categories]')?.getAttribute('data-categories') || '') === 'POV|Anal',
+      fresh.cdoc.querySelector('[data-categories]')?.getAttribute('data-categories'))
+
+    // — the bulk bar, where one click is 130 clips and a silent REPLACE is unrecoverable
+    const runBulkAdd = async () => {
+      // Filed the way an old Worker files them: one `category`, no row list at all.
+      adminVideos = ['b-1', 'b-2'].map((id, i) => ({
+        id, title: `Bulk Row ${i + 1}`, category: 'POV', tags: ['POV'], durationSec: 45,
+        kind: 'telegram', views: 1, sourceUrl: null, streamUrl: null, thumbUrl: null,
+        site: 't.me', createdAt: Date.UTC(2026, 10, 10 + i), updatedAt: null, description: '',
+      }))
+      adminDrafts = []
+      const bdom = mountApp('/admin/', 'public', true, { 'afterdark.admin.v1': 'dom-admin-token' })
+      await wait(700)
+      const bdoc = bdom.window.document
+      const pick = (el, value) => {
+        const proto = el && el.tagName === 'SELECT'
+          ? bdom.window.HTMLSelectElement.prototype : bdom.window.HTMLInputElement.prototype
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value)
+        el.dispatchEvent(new bdom.window.Event('change', { bubbles: true }))
+        el.dispatchEvent(new bdom.window.Event('input', { bubbles: true }))
+      }
+      const rows = Array.from(bdoc.querySelectorAll('input[aria-label^="Select "]'))
+        .filter((el) => (el.getAttribute('aria-label') || '') !== 'Select all shown videos')
+      rows.slice(0, 2).forEach((el) => el.click())
+      await wait(120)
+      const modeSel = bdoc.querySelector('[aria-label="What to do with the category chosen next"]')
+      const catSel = bdoc.querySelector('[aria-label="Category for the selection"]')
+      if (modeSel) pick(modeSel, 'add')
+      if (catSel) pick(catSel, 'Anal')
+      await wait(150)
+      const button = Array.from(bdoc.querySelectorAll('button')).find(
+        (b) => (b.textContent || '').trim() === 'Add',
+      )
+      button?.click()
+      await wait(800)
+      return {
+        body: (bdoc.body.textContent || '').replace(/\s+/g, ' '),
+        clicked: Boolean(button && rows.length >= 2 && modeSel && catSel),
+        held: adminVideos.map((v) => [v.category, Array.isArray(v.categories) ? v.categories.join('|') : '-']),
+        bdoc,
+      }
+    }
+
+    workerCategories = false
+    workerStamp = '2026-12-12.9'
+    const oldBulk = await runBulkAdd()
+    check('bulk: two rows were selected and APPEND was the verb asked for (so the next check is real)',
+      oldBulk.clicked, oldBulk.body.slice(0, 160))
+    check('bulk Add to on an old Worker is REFUSED, never announced as an append',
+      /Bulk APPEND needs a Worker/i.test(oldBulk.body) && !/Added 2 videos/i.test(oldBulk.body),
+      oldBulk.body.slice(0, 300))
+    check('and it says so without having moved a single row (no silent REPLACE)',
+      oldBulk.held.every(([cat, rows]) => cat === 'POV' && rows === '-'),
+      JSON.stringify(oldBulk.held))
+
+    workerCategories = true
+    workerStamp = '2026-12-16.1'
+    const newBulk = await runBulkAdd()
+    check('the same click against a current Worker appends the row for every selected clip',
+      /Added 2 videos to Anal/.test(newBulk.body) && newBulk.held.every(([cat, rows]) => cat === 'POV' && rows === 'POV|Anal'),
+      JSON.stringify({ held: newBulk.held, body: newBulk.body.slice(0, 160) }))
+    check('and the main row is left alone (an append must not steal the uploader credit)',
+      newBulk.held.every(([cat]) => cat === 'POV'), JSON.stringify(newBulk.held))
+
+    // — the same lie, on the Drafts tab, where a mis-filed upload is published a tap later
+    const editDraftChips = async () => {
+      adminDrafts = [{
+        id: 'd-capability', title: 'Held At 2am', category: 'POV', tags: [], durationSec: 58,
+        sourceUrl: 'https://t.me/testchannel/9100', thumbUrl: null, description: '', site: 't.me',
+        createdAt: Date.UTC(2026, 10, 21),
+      }]
+      const ddom = mountApp('/admin/', 'public', true, { 'afterdark.admin.v1': 'dom-admin-token' })
+      await wait(700)
+      const ddoc = ddom.window.document
+      Array.from(ddoc.querySelectorAll('button')).find((b) => /^Drafts/.test((b.textContent || '').trim()))?.click()
+      await wait(300)
+      const select = ddoc.querySelector('[aria-label="Add this clip to another category"]')
+      if (select) {
+        const setter = Object.getOwnPropertyDescriptor(ddom.window.HTMLSelectElement.prototype, 'value').set
+        setter.call(select, 'Creampie')
+        select.dispatchEvent(new ddom.window.Event('change', { bubbles: true }))
+        select.dispatchEvent(new ddom.window.Event('input', { bubbles: true }))
+        await wait(800)
+      }
+      return {
+        body: (ddoc.body.textContent || '').replace(/\s+/g, ' '),
+        tapped: Boolean(select),
+        held: adminDrafts.map((d) => (Array.isArray(d.categories) ? d.categories.join('|') : '-'))[0],
+      }
+    }
+
+    workerCategories = false
+    workerStamp = '2026-12-12.9'
+    const oldDraft = await editDraftChips()
+    check('a draft chip was offered on the Drafts tab and added (so the next check is real)',
+      oldDraft.tapped && oldDraft.held === '-', JSON.stringify(oldDraft).slice(0, 200))
+    check('an old Worker dropping a draft\u2019s rows is reported, not printed as "Draft updated."',
+      /did not save these categories/i.test(oldDraft.body) && !/Draft updated\./.test(oldDraft.body),
+      oldDraft.body.slice(0, 300))
+
+    workerCategories = true
+    workerStamp = '2026-12-16.1'
+    const newDraft = await editDraftChips()
+    check('the identical edit against a current Worker files the draft on both rows',
+      /Draft updated\./.test(newDraft.body) && newDraft.held === 'POV|Creampie',
+      JSON.stringify({ held: newDraft.held, body: newDraft.body.slice(0, 160) }))
+
+    workerCategories = false
+    workerStamp = '2026-12-12.9'
+    adminVideos = []
+    adminDrafts = []
   }
 
   adminVideos = []

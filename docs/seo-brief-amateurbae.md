@@ -284,7 +284,9 @@ require payment or an account marked as yours to do.
 □ node_modules/.bin/tsc -b                        (clean)
 □ node scripts/check-domain.mjs http://127.0.0.1:4173 --insecure   (after `npm run preview`)
 □ grep -rn "AfterDark" src                        → only LEGACY_SITE_NAMES in src/lib/site.ts
-□ live: /health and /api/settings answer WORKER_BUILD 2026-12-12.9
+□ live: /health answers WORKER_BUILD 2026-12-16.1 and names features video-categories+bulk-add-categories
+□ live: /admin Videos tab shows no amber "multiple categories are not live" note (it means the
+  Worker you pasted is older than the build the dashboard verifies against)
 □ live: view-source on / → the one <h1>, the 144-character description, the article markup
 
 Two build gotchas worth knowing before trusting a run: `scripts/prerender.mjs` injects into

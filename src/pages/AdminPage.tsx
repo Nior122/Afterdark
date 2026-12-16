@@ -32,6 +32,9 @@ import {
   getToken,
   setToken,
   withCategories,
+  CATEGORY_CAPABILITY,
+  BULK_ADD_CAPABILITY,
+  workerHas,
   workerMissingFields,
   type AdminDailyViews,
   type KvStats,
@@ -804,10 +807,12 @@ export default function AdminPage() {
         ))}
       </div>
 
+      {tab === 'videos' && <WorkerCategoryNote settings={settings} />}
       {tab === 'videos' && (
         <VideoManager
           videos={videos}
           viewsTotal={viewsTotal}
+          canAppend={workerHas(settings, BULK_ADD_CAPABILITY)}
           onRefresh={() => void run('refresh', async () => {
             const count = await refreshVideos()
             setNotice(`Re-read ${count} video${count === 1 ? '' : 's'} from your Worker.`)
@@ -1518,10 +1523,14 @@ function VideoManager({
   onBulkDelete,
   onBulkCategory,
   onRefresh,
+  canAppend,
 }: {
   videos: AdminVideo[]
   viewsTotal: number
   busy: string
+  /** Whether the connected Worker can hold several browse rows, so one bulk verb can be labelled
+   *  honestly before the owner points it at 130 clips. */
+  canAppend: boolean
   onSave: (id: string, patch: { title?: string; category?: string; categories?: string[] }) => Promise<boolean>
   onDelete: (id: string) => Promise<boolean>
   onBulkDelete: (ids: string[]) => Promise<boolean>
@@ -1747,7 +1756,9 @@ function VideoManager({
             onChange={(event) => setBulkMode(event.target.value as 'add' | 'move')}
             className="h-8 rounded-md border border-line bg-surface px-2 text-[12px] text-ink"
           >
-            <option value="add">Add to</option>
+            {/* The verb is only a promise if the Worker behind it can keep the row the clip is
+                already in. Say which Worker is answering, in the control, not only after the click. */}
+            <option value="add">{canAppend ? 'Add to' : 'Add to \u00b7 Worker too old'}</option>
             <option value="move">Move to (replaces)</option>
           </select>
           <select
@@ -2316,6 +2327,37 @@ function Notice({ tone, children }: { tone: 'ok' | 'error' | 'warn'; children: R
         ? 'bg-red-50 text-red-600'
         : 'bg-amber-50 text-amber-700'
   return <p className={`mt-3 rounded-lg px-3 py-2 text-[12.5px] font-medium ${styles}`}>{children}</p>
+}
+
+/**
+ * Shown above the two lists whose edits depend on a Worker that can hold several rows per clip.
+ *
+ * Why a note and not a silent retry: the owner's report was "the videos are not saving after adding
+ * or editing them to different categories — when I refresh it goes back to its default category".
+ * Nothing was broken in the site. The Worker they are running is older than the feature, so it took
+ * the save, ignored the field it had never heard of, and the dashboard said "Saved." anyway. The
+ * chips themselves are now verified against the Worker's echo (see `assertCategoriesSaved`), and this
+ * says the same thing before they spend an afternoon on a backlog that will not land.
+ */
+function WorkerCategoryNote({ settings }: { settings: AdminSettings | null }) {
+  if (workerHas(settings, CATEGORY_CAPABILITY)) return null
+  const build = settings?.build
+  return (
+    <p
+      data-worker-categories="missing"
+      className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-[12.5px] leading-relaxed text-amber-900"
+    >
+      <strong>Multiple categories per clip are not live on your Worker yet.</strong> This dashboard
+      talks to{' '}
+      <Code>{build ? `build ${build}` : 'a Worker that reports no build stamp'}</Code>, which is older
+      than the build that stores more than one browse row per clip. Category chips will look saved and
+      then fall back to a single row on the next reload. Fix: open the Cloudflare dashboard → Workers →
+      your bot → <strong>Code</strong>, paste the whole of{' '}
+      <Code>worker/worker.js</Code> from the repository, press <strong>Deploy</strong>, then reload this
+      page — <Code>/health</Code> should answer a build dated <Code>2026-12-16</Code> or newer. Nothing
+      you have typed here is lost; the clips keep whatever your Worker already stored.
+    </p>
+  )
 }
 
 /** The chips editor for one clip's categories lives in components/CategorySelect.tsx. */
