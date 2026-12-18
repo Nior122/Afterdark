@@ -1,12 +1,8 @@
 import {
-  BadgeCheck,
   BadgeDollarSign,
   Camera,
   Crown,
-  CupSoda,
-  Droplets,
   Eye,
-  Flower2,
   Flame,
   Gamepad2,
   Gem,
@@ -15,7 +11,6 @@ import {
   Heart,
   House,
   Layers,
-  Mic,
   MonitorPlay,
   Moon,
   Rainbow,
@@ -24,9 +19,7 @@ import {
   Star,
   Tag,
   Users,
-  UsersRound,
   Video,
-  Zap,
   type LucideIcon,
 } from 'lucide-react'
 import { CATEGORY_ROWS } from '../data/seed'
