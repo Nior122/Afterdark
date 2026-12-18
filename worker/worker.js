@@ -198,9 +198,9 @@ function rebrandText(value) {
 // Keep in sync with CATEGORIES in src/data/seed.ts (minus "All").
 const CATEGORIES = [
   'POV', 'Amateur', 'MILF', 'Blowjob', 'Big Tits', 'Big Ass', 'Latina',
-  'Brunette', 'Pornstar', 'Hardcore', 'Anal', 'Homemade', 'Mature',
-  'Big Dick', 'Cumshot', 'Creampie', 'Threesome', 'Lesbian', 'Ebony',
-  'Interracial', 'Hotwife', 'Webcam', 'ASMR', 'Toys', '4K Ultra HD',
+  'Brunette', 'Anal', 'Homemade',
+  'Big Dick', 'Threesome', 'Lesbian', 'Ebony',
+  'Hotwife', 'Webcam', 'Toys', '4K Ultra HD',
   // Added because the owner asked for them and a clip cannot be filed somewhere else:
   // a caption line that names a real category must never be thrown away as "not a
   // category". Kept at the END of the list on purpose — `spreadCategory` breaks ties
@@ -5036,18 +5036,11 @@ function inferCategory(...hints) {
     [/ebony|black\b/, 'Ebony'],
     [/4k|uhd|2160/, '4K Ultra HD'],
     [/anal/, 'Anal'],
-    [/creampie/, 'Creampie'],
     [/threesome|3some/, 'Threesome'],
-    [/cumshot|facial/, 'Cumshot'],
     [/blowjob|bj\b|oral/, 'Blowjob'],
-    [/mature|granny|gilf|cougar/, 'Mature'],
     [/webcam|cam\s*girl|live\s*cam/, 'Webcam'],
-    [/asmr|whisper/, 'ASMR'],
     [/toy|vibrator|dildo/, 'Toys'],
     [/hotwife|cuck/, 'Hotwife'],
-    [/interracial|ir\b/, 'Interracial'],
-    [/hardcore|rough/, 'Hardcore'],
-    [/pornstar|xxx\s*star/, 'Pornstar'],
     [/amateur|homemade|selfie/, 'Amateur'],
     [/masturbat|handjob|jerk\s*off/, 'Masturbation'],
     [/only\s*fans?/, 'OnlyFans'],
