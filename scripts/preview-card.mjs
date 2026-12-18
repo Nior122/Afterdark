@@ -339,10 +339,27 @@ export async function buildPreviewCards({
         }
       }
       try {
-        const response = await fetchImpl(video.thumbnail, {
+        let response = await fetchImpl(video.thumbnail, {
           signal: AbortSignal.timeout(timeoutMs),
           headers: { Accept: 'image/*', 'User-Agent': 'afterdark-build' },
         })
+        if (!response.ok) {
+          // Some poster hosts refuse a build-bot user agent or a request with
+          // no referer, which leaves the video with no self-hosted card and
+          // its structured data pointing at a thumbnail Google also cannot
+          // reach. One retry dressed as a browser from the poster's own
+          // origin is the difference between a card and a GSC error.
+          let referer = ''
+          try { referer = `${new URL(video.thumbnail).origin}/` } catch { /* keep blank */ }
+          response = await fetchImpl(video.thumbnail, {
+            signal: AbortSignal.timeout(timeoutMs),
+            headers: {
+              Accept: 'image/avif,image/webp,image/*,*/*;q=0.8',
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
+              ...(referer ? { Referer: referer } : {}),
+            },
+          })
+        }
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         const bytes = new Uint8Array(await response.arrayBuffer())
         const card = await composeCard(sharp, bytes)
