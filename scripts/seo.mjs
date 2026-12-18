@@ -479,7 +479,7 @@ export function tagListOf(video) {
   return [...new Set([video?.category, ...(video?.tags || [])].map((tag) => String(tag || '').trim()).filter(Boolean))]
 }
 
-export function videoJsonLd(siteUrl, video) {
+export function videoJsonLd(siteUrl, video, coverPath = '') {
   const duration = isoDuration(video.duration)
   const views = Number(video.views)
   return {
@@ -487,7 +487,13 @@ export function videoJsonLd(siteUrl, video) {
     '@type': 'VideoObject',
     name: video.title,
     description: metaDescription(video),
-    thumbnailUrl: [absoluteUrl(siteUrl, video.thumbnail)],
+    // Prefer the self-hosted preview card when the build made one: it is on
+    // our own host, always reachable, and it is the same image the sitemap
+    // names — a third-party poster can 404 or block Google's fetcher, which
+    // Search Console reports as "Thumbnail could not be reached" and keeps
+    // the video out of the video index. Without a card, the catalogue poster
+    // URL is emitted exactly as stored, never rewritten to another variant.
+    thumbnailUrl: [absoluteUrl(siteUrl, coverPath || video.thumbnail)],
     uploadDate: isoDate(video.updatedAt || video.addedAt),
     url: videoPageUrl(siteUrl, video),
     ...(duration ? { duration } : {}),
@@ -574,7 +580,7 @@ export function buildHead(siteUrl, video, { verification = '', cover = null } = 
         `<meta name="twitter:image:alt" content="${escapeHtml(video.title)}" />`,
       ]
     : []
-  const jsonLd = JSON.stringify(videoJsonLd(siteUrl, video)).replace(/</g, '\\u003c')
+  const jsonLd = JSON.stringify(videoJsonLd(siteUrl, video, coverPath)).replace(/</g, '\\u003c')
   return [
     `<title>${escapeHtml(title)}</title>`,
     `<meta name="description" content="${escapeHtml(description)}" />`,
