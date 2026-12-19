@@ -199,7 +199,7 @@ function rebrandText(value) {
 const CATEGORIES = [
   'POV', 'Amateur', 'MILF', 'Blowjob', 'Big Tits', 'Big Ass', 'Latina',
   'Brunette', 'Anal', 'Homemade',
-  'Big Dick', 'Threesome', 'Lesbian', 'Ebony',
+  'Big Dick', 'Lesbian', 'Ebony',
   'Hotwife', 'Webcam', 'Toys', '4K Ultra HD',
   // Added because the owner asked for them and a clip cannot be filed somewhere else:
   // a caption line that names a real category must never be thrown away as "not a
@@ -5036,7 +5036,6 @@ function inferCategory(...hints) {
     [/ebony|black\b/, 'Ebony'],
     [/4k|uhd|2160/, '4K Ultra HD'],
     [/anal/, 'Anal'],
-    [/threesome|3some/, 'Threesome'],
     [/blowjob|bj\b|oral/, 'Blowjob'],
     [/webcam|cam\s*girl|live\s*cam/, 'Webcam'],
     [/toy|vibrator|dildo/, 'Toys'],

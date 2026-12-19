@@ -453,10 +453,10 @@ export async function onRequest(context: Context): Promise<Response> {
   // A request answered on the wrong hostname is a request for a copy of this
   // site. Move it, before anything else spends a lookup on it — this branch costs
   // no Worker request at all, which is the point of putting it here.
-  // Categories the owner retired on 2026-12-18. Their /browse/ URLs were indexed
+  // Categories the owner retired on 2026-12-18 (and Threesome on 2026-12-19). Their /browse/ URLs were indexed
   // (pornstar, hardcore) or submitted, so answer with a permanent redirect to the
   // homepage instead of the app shell or a 404.
-  const REMOVED_CATEGORY = /^\/browse\/(cumshot|asmr|creampie|interracial|mature|hardcore|pornstar)\/?$/
+  const REMOVED_CATEGORY = /^\/browse\/(cumshot|asmr|creampie|interracial|mature|hardcore|pornstar|threesome)\/?$/
   if (REMOVED_CATEGORY.test(url.pathname)) {
     return new Response(null, {
       status: 301,
