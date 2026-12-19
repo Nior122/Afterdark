@@ -32,7 +32,6 @@ export const CATEGORY_NAMES = [
   'Anal',
   'Homemade',
   'Big Dick',
-  'Threesome',
   'Lesbian',
   'Ebony',
   'Hotwife',
@@ -77,7 +76,8 @@ export function sanitizeSeoVideo(video) {
   const tags = (video.tags || []).map((tag) => sanitizeAgeWording(tag)).filter(Boolean)
   // The main label must name a row that still exists. Categories the owner
   // deleted (2026-12-18: Cumshot, ASMR, Creampie, Interracial, Mature,
-  // Hardcore, Pornstar) can still sit in a record's stored `category`, and
+  // Hardcore, Pornstar; 2026-12-19: Threesome) can still sit in a record's
+  // stored `category`, and
   // printing it would label the page — and its VideoObject genre — with a
   // category that has no page. Fall to the first remaining row the clip is
   // filed under, else the Homemade default the feed mapping already uses.
@@ -420,7 +420,6 @@ export const CATEGORY_COPY = {
   Anal: 'Clips tagged anal by the owner, in one listing with durations and previews.',
   Homemade: 'Filmed at home in ordinary rooms, with no set and no editing beyond trimming the ends.',
   'Big Dick': 'Clips filed under this row by the owner, newest first with previews.',
-  Threesome: 'Three-performer clips collected in one listing, newest first.',
   Lesbian: 'Clips featuring two women, newest first, each with its own page.',
   Ebony: 'Clips tagged ebony by the owner, collected in one listing with previews.',
   Hotwife: 'Clips filed under hotwife by the owner, newest first.',

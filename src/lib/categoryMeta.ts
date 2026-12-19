@@ -18,7 +18,6 @@ import {
   Sparkles,
   Star,
   Tag,
-  Users,
   Video,
   type LucideIcon,
 } from 'lucide-react'
@@ -52,7 +51,6 @@ const CURATED: Record<string, CategoryVisual> = {
   Anal: { icon: Layers, tone: 'from-purple-700 to-fuchsia-950' },
   Homemade: { icon: House, tone: 'from-cyan-600 to-blue-800' },
   'Big Dick': { icon: Ruler, tone: 'from-red-700 to-rose-950' },
-  Threesome: { icon: Users, tone: 'from-indigo-500 to-violet-800' },
   Lesbian: { icon: Rainbow, tone: 'from-pink-600 to-purple-900' },
   Ebony: { icon: Moon, tone: 'from-neutral-700 to-neutral-950' },
   Hotwife: { icon: Gem, tone: 'from-rose-500 to-pink-900' },
