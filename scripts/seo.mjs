@@ -75,11 +75,21 @@ export function sanitizeAgeWording(value) {
 export function sanitizeSeoVideo(video) {
   if (!video) return video
   const tags = (video.tags || []).map((tag) => sanitizeAgeWording(tag)).filter(Boolean)
+  // The main label must name a row that still exists. Categories the owner
+  // deleted (2026-12-18: Cumshot, ASMR, Creampie, Interracial, Mature,
+  // Hardcore, Pornstar) can still sit in a record's stored `category`, and
+  // printing it would label the page — and its VideoObject genre — with a
+  // category that has no page. Fall to the first remaining row the clip is
+  // filed under, else the Homemade default the feed mapping already uses.
+  // Description and tags are deliberately untouched: the owner kept those
+  // words as they are.
+  const category =
+    videoCategoryNames({ ...video, tags })[0] || 'Homemade'
   return {
     ...video,
     title: sanitizeAgeWording(video.title) || video.title,
     description: sanitizeAgeWording(video.description),
-    category: sanitizeAgeWording(video.category) || video.category,
+    category,
     tags: [...new Set(tags)],
   }
 }
@@ -1305,6 +1315,7 @@ export function feedToSeoVideo(v) {
       ? `${Math.floor(v.durationSec / 60)}:${String(v.durationSec % 60).padStart(2, '0')}`
       : '',
     category: v.category || 'Homemade',
+    categories: Array.isArray(v.categories) ? v.categories.map((name) => String(name)) : [],
     description: v.description || '',
     addedAt: new Date(v.createdAt || Date.now()).toISOString().slice(0, 10),
     updatedAt: v.updatedAt || null,
