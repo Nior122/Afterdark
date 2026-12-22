@@ -121,10 +121,13 @@ export function resolveSource(url?: string): ResolvedSource {
       const id = u.pathname.split('/').filter(Boolean).pop()
       if (id) return { kind: 'vimeo', src: `https://player.vimeo.com/video/${id}` }
     }
-    if (FILE_EXT.test(u.pathname)) return { kind: 'file', src: raw }
+    // Embed shape wins over file extension: host embed URLs often end with the
+    // original filename (e.g. streamtape.com/e/<id>/clip.mp4) but serve an HTML
+    // player page, not media — feeding one to a <video> shows "Unable to play media".
     if (EMBED_PATH.test(u.pathname) || host.startsWith('embed.') || host.startsWith('player.')) {
       return { kind: 'embed', src: raw }
     }
+    if (FILE_EXT.test(u.pathname)) return { kind: 'file', src: raw }
     return { kind: 'page', src: raw }
   } catch {
     if (FILE_EXT.test(raw)) return { kind: 'file', src: raw }
