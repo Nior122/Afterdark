@@ -19,9 +19,11 @@ interface EmbedPlayerProps {
  *
  * 1. Poster facade — the iframe is not loaded at all until the viewer
  *    presses our own play button, so the first click can never leave the site.
- * 2. Hardened sandbox — `allow-top-navigation*` and `allow-popups*` are
- *    deliberately omitted, so links/popunders inside the player cannot
- *    redirect this page or open the original site in a new tab.
+ * 2. Hardened sandbox — `allow-top-navigation*` is deliberately omitted, so
+ *    links inside the player cannot redirect this page. `allow-popups` is
+ *    granted because free hosts (Streamtape, verified 2026-12-22) refuse to
+ *    play at all — "Client blocked!" — in a frame that cannot open their ad
+ *    popups; popups still cannot navigate this page away.
  * 3. Cropped credit strip — the iframe is shifted up (and made taller by the
  *    same amount) so the source player's title/"hosted by" strip sits above
  *    the visible frame, while its bottom playback controls stay aligned.
@@ -74,11 +76,12 @@ export default function EmbedPlayer({ src, title, poster, duration, isPortrait }
         // the visible frame while the bottom controls remain aligned.
         className="absolute left-0 top-[-44px] h-[calc(100%+44px)] w-full sm:top-[-54px] sm:h-[calc(100%+54px)]"
         allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-        referrerPolicy="no-referrer"
-        // Deliberately NO allow-top-navigation / allow-top-navigation-by-user-activation
-        // and NO allow-popups / allow-popups-to-escape-sandbox: the embedded
-        // player must not be able to redirect this page or open the source site.
-        sandbox="allow-scripts allow-same-origin allow-presentation"
+        // Origin-only referrer: free hosts check the embedding site and block
+        // no-referrer frames as abuse; the full watch URL is never sent.
+        referrerPolicy="strict-origin-when-cross-origin"
+        // Deliberately NO allow-top-navigation / allow-top-navigation-by-user-activation:
+        // the embedded player must not be able to redirect this page.
+        sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
         allowFullScreen
       />
 
