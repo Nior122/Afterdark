@@ -208,10 +208,12 @@ export function sourceOf(url) {
     if (host === 't.me' || host === 'telegram.me' || host === 'telegram.dog') return { kind: 'telegram', src: raw, host }
     if (host === 'youtu.be' || host.endsWith('youtube.com')) return { kind: 'youtube', src: raw, host }
     if (host === 'vimeo.com' || host.endsWith('.vimeo.com')) return { kind: 'vimeo', src: raw, host }
-    if (/\.(mp4|webm|ogg|ogv|mov|m4v)(\?.*)?$/i.test(parsed.pathname)) return { kind: 'file', src: raw, host }
+    // Embed shape wins over file extension (mirrors src/lib/video.ts): host embed
+    // URLs can end in the original filename but serve an HTML player page.
     if (/\/(?:embed|e|player)(?:\/|$)/i.test(parsed.pathname) || host.startsWith('embed.') || host.startsWith('player.')) {
       return { kind: 'embed', src: raw, host }
     }
+    if (/\.(mp4|webm|ogg|ogv|mov|m4v)(\?.*)?$/i.test(parsed.pathname)) return { kind: 'file', src: raw, host }
     return { kind: 'page', src: raw, host }
   } catch {
     return { kind: 'none', src: '', host: '' }

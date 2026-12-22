@@ -3182,6 +3182,11 @@ console.log('— a category save the Worker ignored is reported, not celebrated'
       && /sourceKind: 'embed'/.test(worker)
       && /source: 'manual-embed'/.test(worker),
     'the URL is the iframe source only — title, categories and tags are the owner\u2019s own')
+  const videoLib = readFileSync(join(root, 'src', 'lib', 'video.ts'), 'utf8')
+  check('an embed URL ending in a filename still renders as an embed, not a media file',
+    videoLib.indexOf('EMBED_PATH.test(u.pathname)') > -1
+      && videoLib.indexOf('EMBED_PATH.test(u.pathname)') < videoLib.indexOf('FILE_EXT.test(u.pathname)'),
+    'streamtape.com/e/<id>/clip.mp4 in a <video> element is "Unable to play media"')
   check('the client posts manual embeds to the drafts endpoint and verifies the rows',
     /createManualEmbed: async/.test(client) && /'drafts\/manual'/.test(client),
     'an unverified echo could file the clip in rows nobody asked for')
