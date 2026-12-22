@@ -36,29 +36,44 @@ export default function CategorySelect({
     <div className={'flex min-w-0 flex-wrap items-center gap-1 ' + className} data-categories={held.join('|')}
       data-main={held[0] || ''}>
       {held.map((category, index) => (
-        <button
+        <span
           key={category}
-          type="button"
-          disabled={disabled}
-          title={
-            index === 0
-              ? 'Main row: this is the category that heads the page and picks the uploader. Tap another one to make it the main row.'
-              : `Also filed under ${category}. Tap to take it off this row.`
-          }
-          aria-label={index === 0 ? `${category}, main category` : category}
-          // The main chip has nothing to do: it is already the main row, and firing a save to
-          // write back the list unchanged would make the dashboard say "Saved." about nothing.
-          onClick={() => onChange(index === 0 ? held : [category, ...held.filter((each) => each !== category)])}
           className={
-            'inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[11.5px] font-semibold transition-colors disabled:opacity-50 ' +
+            'inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[11.5px] font-semibold transition-colors ' +
             (index === 0
               ? 'border-brand-500 bg-brand-50 text-brand-700'
-              : 'border-line bg-surface text-muted hover:text-ink')
+              : 'border-line bg-surface text-muted')
           }
         >
-          {category}
-          {held.length > 1 && <span aria-hidden="true" className="text-[13px] leading-none opacity-60">×</span>}
-        </button>
+          <button
+            type="button"
+            disabled={disabled}
+            title={
+              index === 0
+                ? 'Main row: this is the category that heads the page and picks the uploader. Tap another one to make it the main row.'
+                : `Also filed under ${category}. Tap to make it the main row.`
+            }
+            aria-label={index === 0 ? `${category}, main category` : `Make ${category} the main category`}
+            // The main chip has nothing to do: it is already the main row, and firing a save to
+            // write back the list unchanged would make the dashboard say "Saved." about nothing.
+            onClick={() => onChange(index === 0 ? held : [category, ...held.filter((each) => each !== category)])}
+            className="disabled:opacity-50"
+          >
+            {category}
+          </button>
+          {held.length > 1 && (
+            <button
+              type="button"
+              disabled={disabled}
+              title={`Remove ${category}`}
+              aria-label={`Remove ${category}`}
+              onClick={() => onChange(held.filter((each) => each !== category))}
+              className="text-[13px] leading-none opacity-60 hover:opacity-100 disabled:opacity-50"
+            >
+              ×
+            </button>
+          )}
+        </span>
       ))}
       {open.length > 0 && (
         <select
