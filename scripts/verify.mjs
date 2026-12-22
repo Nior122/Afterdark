@@ -1591,6 +1591,10 @@ console.log('— category pages (the indexable ones)')
     /value: string\[\]/.test(pickerSource) && /onChange: \(value: string\[\]\)/.test(pickerSource)
       && /\+ category/.test(pickerSource),
     'chips for what is assigned, a dropdown for what is not')
+  check('a category chip can actually be removed, not only made main',
+    /aria-label=\{`Remove \$\{category\}`\}/.test(pickerSource)
+      && /onChange\(held\.filter\(\(each\) => each !== category\)\)/.test(pickerSource),
+    'the × used to be decoration: a wrong or default category could never be taken off')
   check('so both places that file a clip use that one editor',
     /from '\.\.\/components\/CategorySelect'/.test(adminPage)
       && /from '\.\/CategorySelect'/.test(createModal)
