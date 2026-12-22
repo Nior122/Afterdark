@@ -2034,6 +2034,24 @@ async function main() {
   check('publish:true goes live in one call, leaving no draft behind',
     manualNow.status === 200 && manualNowBody.video?.title === 'Published Straight Away' && manualNowBody.draft === null,
     JSON.stringify(manualNowBody).slice(0, 220))
+  const manualDirect = await admin('drafts/manual', {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({
+      embedUrl: 'https://i.example.test/clip-direct.mp4', title: 'Direct Link Video',
+      categories: ['Amateur'], tags: ['amateur'], thumbUrl: 'https://i.example.test/poster.jpg', publish: true,
+    }),
+  })
+  const manualDirectBody = await manualDirect.json()
+  check('a direct .mp4 link publishes as direct, never proxied by the Worker',
+    manualDirect.status === 200 && manualDirectBody.video?.sourceKind === 'direct'
+      && manualDirectBody.video?.source === 'manual-direct',
+    JSON.stringify(manualDirectBody).slice(0, 220))
+  const directFeed = (await feedOf(adminEnv)).find((v) => v.id === manualDirectBody.video?.id) || {}
+  check('feed carries the direct URL and poster straight from the host, no stream proxy',
+    directFeed.sourceUrl === 'https://i.example.test/clip-direct.mp4'
+      && directFeed.thumbUrl === 'https://i.example.test/poster.jpg'
+      && !directFeed.streamUrl,
+    JSON.stringify(directFeed).slice(0, 260))
 
   // Lazy-loader page: the file hides in a data-src attribute as a
   // site-relative path — the extractor must find it and absolutise it.
