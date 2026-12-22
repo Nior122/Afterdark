@@ -3101,17 +3101,16 @@ console.log('— a category save the Worker ignored is reported, not celebrated'
   const capsFromWorker = (/const WORKER_CAPABILITIES = \[([^\]]*)\]/.exec(worker) || [, ''])[1]
     .split(',').map((bit) => /'([^']+)'/.exec(bit)?.[1]).filter(Boolean)
   check('the Worker declares which features this build carries',
-    capsFromWorker.length >= 2 && capsFromWorker.includes('video-categories') && capsFromWorker.includes('bulk-add-categories'),
+    capsFromWorker.length >= 3 && capsFromWorker.includes('video-categories') && capsFromWorker.includes('bulk-add-categories') && capsFromWorker.includes('manual-embed'),
     JSON.stringify(capsFromWorker))
   check('and /health prints them, so "did my paste take?" also answers "can it do categories?"',
     /features \$\{WORKER_CAPABILITIES\.join\('\+'\)\}/.test(worker), 'the stamp line does not name the features')
 
   // Names, not dates: a capability the app asks for must be a capability the Worker claims, in both
   // directions, or one side is checking a thing the other never promised.
-  const capsFromClient = [...client.matchAll(/export const [A-Z_]+ = '([a-z-]+)'/g)].map((m) => m[1])
-    .filter((name) => name.endsWith('categories') || name.endsWith('-category') || name.includes('categor'))
+  const capsFromClient = [...client.matchAll(/export const [A-Z_]+_CAPABILITY = '([a-z-]+)'/g)].map((m) => m[1])
   check('the dashboard asks for exactly the capabilities the Worker offers, no invented ones',
-    capsFromClient.length >= 2
+    capsFromClient.length >= 3
       && capsFromClient.every((name) => capsFromWorker.includes(name))
       && capsFromWorker.every((name) => capsFromClient.includes(name)),
     `app: ${capsFromClient.join(', ')} · worker: ${capsFromWorker.join(', ')}`)
@@ -3165,9 +3164,27 @@ console.log('— a category save the Worker ignored is reported, not celebrated'
     /const rows = knownCategories\(/.test(store) && /categories: rows\.length \? rows : \[primary\]/.test(store),
     'loadState() normalised `category` alone, so the browse rows could name labels the site dropped')
 
+  // Manual embeds: the no-scrape route the owner asked for on 2026-12-22. The form, the
+  // endpoint and the capability have to arrive together, or the dashboard offers a button the
+  // live Worker cannot honour — and the record must be an embed, never a scraped page link.
+  check('the dashboard offers the manual embed form only when the Worker promises it',
+    /canManualEmbed=\{workerHas\(settings, MANUAL_EMBED_CAPABILITY\)\}/.test(page)
+      && /data-manual-embed="missing"/.test(page)
+      && /Add embed video \(no scrape\)/.test(page),
+    'a form an old Worker cannot honour must say so before anything is typed into it')
+  check('the manual embed endpoint stores an embed without scraping the host',
+    /path === 'drafts\/manual'/.test(worker)
+      && /async function createManualEmbed/.test(worker)
+      && /sourceKind: 'embed'/.test(worker)
+      && /source: 'manual-embed'/.test(worker),
+    'the URL is the iframe source only — title, categories and tags are the owner\u2019s own')
+  check('the client posts manual embeds to the drafts endpoint and verifies the rows',
+    /createManualEmbed: async/.test(client) && /'drafts\/manual'/.test(client),
+    'an unverified echo could file the clip in rows nobody asked for')
+
   const docs = readFileSync(join(root, 'docs', 'telegram-bot-setup.md'), 'utf8')
   check('the bot docs say the hashtag rows need the current Worker, and how to check',
-    /2026-12-16\.1/.test(docs) && /features video-categories\+bulk-add-categories/.test(docs)
+    /2026-12-16\.1/.test(docs) && /features video-categories\+bulk-add-categories\+manual-embed/.test(docs)
       && /\/health/.test(docs) && /paste|replace the whole file/.test(docs),
     'the owner reads the docs before they read this repository\u2019s git log')
   check('and the README explains why the stamp moved at all',

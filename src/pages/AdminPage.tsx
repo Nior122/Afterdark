@@ -34,6 +34,7 @@ import {
   withCategories,
   CATEGORY_CAPABILITY,
   BULK_ADD_CAPABILITY,
+  MANUAL_EMBED_CAPABILITY,
   workerHas,
   workerMissingFields,
   type AdminDailyViews,
@@ -66,7 +67,8 @@ import { describeAdCode } from '../lib/adcode'
  *
  * A web page mirror of everything the Telegram bot can do: switch the site
  * mode, manage published videos (rename / recategorise / delete, in bulk or
- * one by one), scrape links into drafts (one at a time or up to 20 at once),
+ * one by one), add an embed by hand with owner-written metadata, scrape links into drafts
+ * (one at a time or up to 20 at once),
  * review and publish them, and trigger a rebuild. It talks to the Worker's
  * admin API with the `ADMIN_TOKEN` the owner set there; the token is held in
  * sessionStorage for this tab only. Everything it changes lives in KV and is
@@ -866,6 +868,21 @@ export default function AdminPage() {
               if (result.missing.length) setNotice((prev) => `${prev} · ${result.missing.length} were already gone`)
             })
           }
+        />
+      )}
+
+      {tab === 'add' && (
+        <ManualEmbedPanel
+          canManualEmbed={workerHas(settings, MANUAL_EMBED_CAPABILITY)}
+          onAdded={async (result) => {
+            // Insert the one row the Worker just created; never re-list the
+            // whole catalogue to learn that one clip exists.
+            if (result.video) applyVideoEdit(result.video.id, result.video, undefined, 'prepend')
+            else await refreshDrafts()
+          }}
+          setTab={setTab}
+          notify={setNotice}
+          fail={setError}
         />
       )}
 
@@ -2038,6 +2055,252 @@ function VideoManager({
   )
 }
 
+/* ------------------------------ manual embed ------------------------------- */
+
+/**
+ * “Add embed video” — the no-scrape route.
+ *
+ * The owner uploads the file to a third-party host (Streamtape, Doodstream…)
+ * and pastes only its embed/player URL here, together with the SEO title,
+ * description, categories and tags written for AmateurBae. Nothing is
+ * fetched from the host page and nothing is copied from it: the Worker stores
+ * the URL as the iframe source, and the watch page plays it through the
+ * click-shielded EmbedPlayer — playback stays on this site, with no redirect
+ * and no clickable source link. Add as a draft to review it first, or publish
+ * straight away.
+ */
+function ManualEmbedPanel({
+  canManualEmbed,
+  onAdded,
+  setTab,
+  notify,
+  fail,
+}: {
+  canManualEmbed: boolean
+  onAdded: (result: { draft: AdminDraft | null; video: AdminVideo | null }) => Promise<void>
+  setTab: (tab: Tab) => void
+  notify: (message: string) => void
+  fail: (message: string) => void
+}) {
+  const [embedUrl, setEmbedUrl] = useState('')
+  const [title, setTitle] = useState('')
+  const [description, setDescription] = useState('')
+  const [categories, setCategories] = useState<string[]>(['Amateur'])
+  const [tags, setTags] = useState('')
+  const [thumbUrl, setThumbUrl] = useState('')
+  const [duration, setDuration] = useState('')
+  const [portrait, setPortrait] = useState(false)
+  const [action, setAction] = useState('')
+
+  const inputClass =
+    'w-full rounded-lg border border-line bg-surface px-3 py-2 text-[13px] text-ink outline-none focus:border-brand-500 disabled:opacity-50'
+  const labelClass = 'block text-[11.5px] font-semibold uppercase tracking-wide text-muted'
+
+  async function submit(publish: boolean) {
+    if (action) return
+    const url = embedUrl.trim()
+    if (!/^https:\/\//i.test(url) || !/\/(?:embed|e|player)(?:\/|$)/i.test(url)) {
+      fail('Paste the host’s embed URL (usually …/e/VIDEO_ID or …/embed/VIDEO_ID), not its watch page.')
+      return
+    }
+    if (!title.trim()) {
+      fail('Write the SEO title first — a manual embed is never titled from the host page.')
+      return
+    }
+    if (!categories.length) {
+      fail('Choose at least one existing category for this video.')
+      return
+    }
+    setAction(publish ? 'publish' : 'draft')
+    try {
+      const result = await admin.createManualEmbed({
+        embedUrl: url,
+        title: title.trim(),
+        description: description.trim(),
+        categories,
+        tags: tags.split(/[,\n]/).map((tag) => tag.replace(/^#+/, '').trim()).filter(Boolean),
+        thumbUrl: thumbUrl.trim() || undefined,
+        durationSec: parseManualDurationInput(duration),
+        width: portrait ? 720 : 1280,
+        height: portrait ? 1280 : 720,
+        publish,
+      })
+      await onAdded(result).catch(() => {})
+      setEmbedUrl('')
+      setTitle('')
+      setDescription('')
+      setTags('')
+      setThumbUrl('')
+      setDuration('')
+      if (result.video) {
+        notify(`Published “${result.video.title}” — it plays embedded on AmateurBae, with no source link.`)
+      } else {
+        notify(`Added “${result.draft?.title || title.trim()}” as a draft for review. Nothing is public yet.`)
+        setTab('drafts')
+      }
+    } catch (cause) {
+      fail(cause instanceof AdminError ? cause.message : String(cause))
+    } finally {
+      setAction('')
+    }
+  }
+
+  return (
+    <section className="mt-4 rounded-2xl border border-line bg-panel p-4" data-manual-embed="">
+      <h2 className="flex items-center gap-1.5 text-[14px] font-bold text-ink">
+        <Film size={15} className="text-brand-600" /> Add embed video (no scrape)
+      </h2>
+      <p className="mt-1 max-w-3xl text-[12.5px] leading-relaxed text-muted">
+        Paste the third-party host’s <strong>embed URL</strong> and write the SEO title, description,
+        categories and tags yourself. Nothing is scraped or copied from the host — the video plays
+        embedded on AmateurBae, with no redirect and no clickable outside link.
+      </p>
+      {!canManualEmbed && (
+        <p
+          data-manual-embed="missing"
+          className="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-[12.5px] leading-relaxed text-amber-900"
+        >
+          <strong>Manual embeds are not live on your Worker yet.</strong> Redeploy{' '}
+          <Code>worker/worker.js</Code> from the repository (Cloudflare dashboard → Workers → your bot
+          → Code → paste → Deploy), then reload this page — <Code>/health</Code> should name the{' '}
+          <Code>manual-embed</Code> feature.
+        </p>
+      )}
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <label className="block sm:col-span-2">
+          <span className={labelClass}>Embed URL</span>
+          <input
+            value={embedUrl}
+            onChange={(event) => setEmbedUrl(event.target.value)}
+            disabled={!canManualEmbed || action !== ''}
+            spellCheck={false}
+            placeholder="https://example.com/e/VIDEO_ID"
+            aria-label="Embed URL"
+            className={`${inputClass} mt-1 font-mono text-[12px]`}
+          />
+        </label>
+        <label className="block sm:col-span-2">
+          <span className={labelClass}>SEO title ({title.trim().length}/180)</span>
+          <input
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            disabled={!canManualEmbed || action !== ''}
+            maxLength={180}
+            placeholder="Write the title Google should see"
+            aria-label="SEO title"
+            className={`${inputClass} mt-1`}
+          />
+        </label>
+        <label className="block sm:col-span-2">
+          <span className={labelClass}>Description</span>
+          <textarea
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+            disabled={!canManualEmbed || action !== ''}
+            rows={3}
+            maxLength={1200}
+            placeholder="A short, honest description with the words viewers search for — no links."
+            aria-label="Description"
+            className={`${inputClass} mt-1 resize-y leading-relaxed`}
+          />
+        </label>
+        <div className="sm:col-span-2">
+          <span className={labelClass}>Categories (first chip is the main row)</span>
+          <CategorySelect
+            value={categories}
+            onChange={setCategories}
+            disabled={!canManualEmbed || action !== ''}
+            className="mt-1.5"
+          />
+        </div>
+        <label className="block">
+          <span className={labelClass}>Tags (comma separated)</span>
+          <input
+            value={tags}
+            onChange={(event) => setTags(event.target.value)}
+            disabled={!canManualEmbed || action !== ''}
+            placeholder="amateur, homemade, pov"
+            aria-label="Tags"
+            className={`${inputClass} mt-1`}
+          />
+        </label>
+        <label className="block">
+          <span className={labelClass}>Duration (mm:ss, optional)</span>
+          <input
+            value={duration}
+            onChange={(event) => setDuration(event.target.value)}
+            disabled={!canManualEmbed || action !== ''}
+            placeholder="12:34"
+            aria-label="Duration"
+            className={`${inputClass} mt-1`}
+          />
+        </label>
+        <label className="block">
+          <span className={labelClass}>Thumbnail URL (optional)</span>
+          <input
+            value={thumbUrl}
+            onChange={(event) => setThumbUrl(event.target.value)}
+            disabled={!canManualEmbed || action !== ''}
+            spellCheck={false}
+            placeholder="https://…/poster.jpg"
+            aria-label="Thumbnail URL"
+            className={`${inputClass} mt-1 font-mono text-[12px]`}
+          />
+        </label>
+        <label className="flex items-end gap-2 pb-1 text-[12.5px] font-medium text-muted">
+          <input
+            type="checkbox"
+            checked={portrait}
+            onChange={(event) => setPortrait(event.target.checked)}
+            disabled={!canManualEmbed || action !== ''}
+            className="h-4 w-4"
+          />
+          Portrait / vertical video
+        </label>
+      </div>
+      {thumbUrl.trim() && (
+        <img
+          src={thumbUrl.trim()}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="mt-3 h-24 w-40 rounded-lg border border-line object-cover"
+        />
+      )}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => void submit(false)}
+          disabled={!canManualEmbed || action !== ''}
+          className="flex h-10 items-center gap-2 rounded-full border border-line bg-surface px-5 text-[13px] font-semibold text-ink disabled:opacity-50"
+        >
+          {action === 'draft' ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
+          Add as draft
+        </button>
+        <button
+          type="button"
+          onClick={() => void submit(true)}
+          disabled={!canManualEmbed || action !== ''}
+          className="flex h-10 items-center gap-2 rounded-full bg-brand-600 px-5 text-[13px] font-semibold text-white disabled:opacity-50"
+        >
+          {action === 'publish' ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}
+          Publish now
+        </button>
+        <span className="text-[11.5px] text-muted">Existing videos and their titles are never touched.</span>
+      </div>
+    </section>
+  )
+}
+
+/** "12:34" / "1:02:03" / "754" -> seconds; undefined when blank or unreadable (the Worker re-checks). */
+function parseManualDurationInput(value: string): number | undefined {
+  const text = value.trim()
+  if (!text) return undefined
+  if (/^\d+$/.test(text)) return Number(text)
+  const match = /^(?:(\d{1,2}):)?([0-5]?\d):([0-5]\d)$/.exec(text)
+  if (!match) return undefined
+  return Number(match[1] || 0) * 3600 + Number(match[2]) * 60 + Number(match[3])
+}
+
 /* ------------------------------- bulk scrape -------------------------------- */
 
 /**
@@ -2514,7 +2777,7 @@ function DraftList({
                   </p>
                 ) : null}
                 <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted">
-                  {uploaded ? <span>{draft.source === 'channel' ? '📺 channel upload' : '📲 Telegram upload'}</span> : null}
+                  {uploaded ? <span>{draft.source === 'channel' ? '📺 channel upload' : '📲 Telegram upload'}</span> : draft.source === 'manual-embed' ? <span>🎬 manual embed</span> : null}
                   {draft.site && <span>{draft.site}</span>}
                   {draft.durationSec ? <span>{formatDuration(draft.durationSec)}</span> : null}
                   {draft.sourceUrl ? (

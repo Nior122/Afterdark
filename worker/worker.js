@@ -159,7 +159,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-16.1'
+const WORKER_BUILD = '2026-12-22.1'
 
 /**
  * What this build can do, by name — the machine-readable half of the stamp.
@@ -167,6 +167,8 @@ const WORKER_BUILD = '2026-12-16.1'
  * `video-categories`: a clip holds several browse rows (`categories`, main row first), written by the
  * dashboard, the picker and the caption's hashtag line, and echoed back on every read.
  * `bulk-add-categories`: bulk selection can APPEND rows (`addCategories`) instead of only replacing.
+ * `manual-embed`: the dashboard can add an embed URL with owner-written title, description,
+ * categories and tags (`POST /api/admin/drafts/manual`) without scraping the host page.
  *
  * The dashboard reads these off `GET /api/admin/settings` and refuses to claim a save worked on a
  * Worker that has not promised the feature. Round 87 shipped both without touching `WORKER_BUILD`, so
@@ -174,7 +176,7 @@ const WORKER_BUILD = '2026-12-16.1'
  * owner's complaint came back as "the categories don't save, they go back on refresh" with nothing on
  * the site to explain why. Names, not dates, are what the app can check.
  */
-const WORKER_CAPABILITIES = ['video-categories', 'bulk-add-categories']
+const WORKER_CAPABILITIES = ['video-categories', 'bulk-add-categories', 'manual-embed']
 
 /**
  * The site's visible name. It used to be AfterDark, which is what the domain amateurbae.com is short
@@ -2722,6 +2724,11 @@ async function handleAdmin(request, env, url) {
   // --- drafts ------------------------------------------------------------
   if (path === 'drafts' && method === 'GET') {
     return json({ drafts: await listDrafts(env) }, 200, cors)
+  }
+  if (path === 'drafts/manual' && method === 'POST') {
+    const result = await createManualEmbed(env, body)
+    if (result.error) return json({ error: result.code || 'manual-embed-failed', message: result.error }, result.status || 422, cors)
+    return json({ ok: true, draft: result.draft || null, video: result.video || null }, 200, cors)
   }
   if (path === 'scrape' && method === 'POST') {
     const result = await createDraftsFromUrl(env, body.url)
@@ -5420,6 +5427,147 @@ function scrapePage(html, pageUrl) {
 }
 
 /**
+ * Add one embed by hand, with no scrape and no fetch of the host page.
+ *
+ * The owner (or Muse, working for the owner) supplies the playable embed URL
+ * plus the title, description, categories and tags exactly as they should
+ * appear on AmateurBae. Nothing is copied from the host: the URL is only
+ * stored as the iframe source the watch page already renders through the
+ * click-shielded EmbedPlayer, so playback stays on this site with no
+ * redirect and no clickable source link. Returns { draft } for review, or
+ * { video } when `publish: true` publishes the same record immediately.
+ */
+async function createManualEmbed(env, body) {
+  const fail = (code, message, status = 422) => ({ error: message, code, status })
+  const rawEmbed = String(body?.embedUrl || body?.sourceUrl || body?.url || '').trim()
+  let embed
+  try {
+    embed = new URL(rawEmbed)
+  } catch {
+    return fail('bad-embed-url', 'Paste the full embed URL, starting with https:// — for example https://streamtape.com/e/VIDEO_ID.')
+  }
+  const host = embed.hostname.replace(/^www\./i, '').toLowerCase()
+  const embedShaped =
+    /\/(?:embed|e|player)(?:\/|$)/i.test(embed.pathname) || host.startsWith('embed.') || host.startsWith('player.')
+  if (embed.protocol !== 'https:' || embed.username || embed.password || !embedShaped) {
+    return fail(
+      'bad-embed-url',
+      'That is not an embed URL. Use the host\'s embed/player link (usually …/e/VIDEO_ID or …/embed/VIDEO_ID), not its watch page.',
+    )
+  }
+
+  const title = stripCaptionLinks(String(body?.title || '')).replace(/\s+/g, ' ').trim().slice(0, 180)
+  if (!title) return fail('bad-title', 'Write the SEO title first — a manual embed is never titled from the host page.')
+
+  const wantedCategories = Array.isArray(body?.categories)
+    ? body.categories
+    : typeof body?.category === 'string' && body.category
+      ? [body.category]
+      : []
+  const categories = []
+  for (const wanted of wantedCategories) {
+    const name = String(wanted || '').trim()
+    if (!name) continue
+    const canonical = CATEGORIES.find((category) => category.toLowerCase() === name.toLowerCase())
+    if (!canonical) {
+      return fail('bad-category', `Unknown category ${name}. Use one of: ${CATEGORIES.join(', ')}.`, 400)
+    }
+    if (!categories.includes(canonical)) categories.push(canonical)
+  }
+  if (!categories.length) return fail('bad-category', 'Choose at least one existing category for this video.', 400)
+
+  const rawTags = Array.isArray(body?.tags)
+    ? body.tags
+    : typeof body?.tags === 'string'
+      ? body.tags.split(/[,\n]/)
+      : []
+  const tags = uniqueHashtags(rawTags.map((tag) => String(tag || '').replace(/^#+/, '').trim()).filter(Boolean))
+
+  let thumbUrl = ''
+  const rawThumb = String(body?.thumbUrl || body?.thumbnailUrl || '').trim()
+  if (rawThumb) {
+    try {
+      const thumb = new URL(rawThumb)
+      if (thumb.protocol !== 'https:') throw new Error('not https')
+      thumbUrl = thumb.toString()
+    } catch {
+      return fail('bad-thumbnail', 'The thumbnail must be a full https:// image URL, or left blank.')
+    }
+  }
+
+  const durationSec = parseManualDuration(body?.durationSec ?? body?.duration)
+  if (durationSec === null) {
+    return fail('bad-duration', 'Duration must be seconds, mm:ss or hh:mm:ss — or left blank.')
+  }
+  const width = manualDimension(body?.width)
+  const height = manualDimension(body?.height)
+  if (width === null || height === null) {
+    return fail('bad-dimensions', 'Width and height must be whole pixel counts, or left blank.')
+  }
+
+  const sourceUrl = embed.toString()
+  if ((await collectSourceUrls(env)).has(normaliseSourceUrl(sourceUrl))) {
+    return fail('duplicate', 'That embed URL is already on the site or waiting in drafts.', 409)
+  }
+
+  const draft = {
+    id: `d${randomId(9)}`,
+    kind: 'link',
+    title,
+    sourceUrl,
+    sourceKind: 'embed',
+    thumbUrl,
+    description: stripCaptionLinks(String(body?.description || '')).slice(0, 1200),
+    durationSec,
+    width,
+    height,
+    category: categories[0],
+    categories,
+    tags: tags.length ? tags : [categories[0]],
+    // No host branding is stored for display: the public page credits the
+    // category row, never the third-party player behind the iframe.
+    site: '',
+    pageUrl: sourceUrl,
+    source: 'manual-embed',
+    captionAgent: { source: 'manual', at: Date.now() },
+    hashtagAgent: { source: 'manual', at: Date.now() },
+    createdAt: Date.now(),
+  }
+
+  if (body?.publish === true) {
+    return { video: await publishDraft(env, draft) }
+  }
+  await env.VIDEOS.put(`draft:${draft.id}`, JSON.stringify(draft))
+  await addDraftToIndex(env, draft.id)
+  await trimDrafts(env)
+  return { draft }
+}
+
+/** Seconds from a number, "754", "12:34" or "1:02:03"; 0 when blank, null when unreadable. */
+function parseManualDuration(value) {
+  if (value === undefined || value === null || value === '') return 0
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value >= 0 && value <= 86400 ? Math.round(value) : null
+  }
+  const text = String(value).trim()
+  if (!text) return 0
+  if (/^\d+$/.test(text)) {
+    const seconds = Number(text)
+    return seconds <= 86400 ? seconds : null
+  }
+  const match = /^(?:(\d{1,2}):)?([0-5]?\d):([0-5]\d)$/.exec(text)
+  if (!match) return null
+  return Number(match[1] || 0) * 3600 + Number(match[2]) * 60 + Number(match[3])
+}
+
+/** A pixel dimension: 0 when blank, null when it is not a sane whole number. */
+function manualDimension(value) {
+  if (value === undefined || value === null || value === '') return 0
+  const number = Number(value)
+  return Number.isInteger(number) && number >= 0 && number <= 16384 ? number : null
+}
+
+/**
  * Scrape a URL and store its videos as drafts.
  * Shared by the bot and the admin dashboard: returns data, sends nothing.
  * -> { error } | { drafts, site, pageTitle }
@@ -6054,7 +6202,7 @@ async function publishDraft(env, draft) {
         return ''
       }
     })(),
-    source: 'scrape',
+    source: draft.source || 'scrape',
     createdAt: Date.now(),
     updatedAt: Date.now(),
   }

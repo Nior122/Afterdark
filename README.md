@@ -452,6 +452,12 @@ that and suggests pasting the direct embed link instead.
 Everything below lives in the `/admin/` dashboard and the Worker's KV — runtime settings, never
 baked into the build, so none of it needs a rebuild:
 
+- **Manual embeds (no scrape)** — the *Add from link* tab's *Add embed video* form takes a
+  third-party host's embed URL (`…/e/VIDEO_ID`, e.g. Streamtape or Doodstream) with the owner's
+  own SEO title, description, categories and tags (`POST /api/admin/drafts/manual`, capability
+  `manual-embed`). The Worker never fetches the host page and copies nothing from it; the URL is
+  stored only as the click-shielded iframe source, so the video plays on the site with no redirect
+  and no clickable source link. Add as a review draft, or publish in the same call.
 - **Bulk link scraping** — the *Add from link* tab takes a multi-line list (up to 20 URLs, or a
   single gallery URL) and scrapes them one after another through the same `/api/admin/scrape`
   endpoint the bot uses. Each URL gets its own status as the run goes: `queued → scraping →`
