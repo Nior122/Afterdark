@@ -159,7 +159,7 @@
  * actually running. scripts/verify.mjs fails if worker.js is edited without
  * bumping this, so the stamp cannot quietly drift out of date.
  */
-const WORKER_BUILD = '2026-12-22.1'
+const WORKER_BUILD = '2026-12-22.2'
 
 /**
  * What this build can do, by name — the machine-readable half of the stamp.
@@ -1048,9 +1048,11 @@ async function handleFeed(env, origin, request, ctx) {
         // Posters are proxied for the same reason — the same CDN that blocks
         // the video usually blocks the image too, and a 403 poster renders a
         // broken card on every grid.
-        thumbUrl: v.thumbFileId || (isLink && v.thumbUrl)
-          ? `${origin}/api/videos/${v.id}/thumb.jpg`
-          : null,
+        thumbUrl: v.sourceKind === 'direct' && v.thumbUrl
+          ? v.thumbUrl
+          : v.thumbFileId || (isLink && v.thumbUrl)
+            ? `${origin}/api/videos/${v.id}/thumb.jpg`
+            : null,
       }
     })
   const feedBody = JSON.stringify({ videos })
@@ -5449,12 +5451,19 @@ async function createManualEmbed(env, body) {
   const host = embed.hostname.replace(/^www\./i, '').toLowerCase()
   const embedShaped =
     /\/(?:embed|e|player)(?:\/|$)/i.test(embed.pathname) || host.startsWith('embed.') || host.startsWith('player.')
-  if (embed.protocol !== 'https:' || embed.username || embed.password || !embedShaped) {
+  // A direct media file (…/clip.mp4) is also accepted, as 'direct': the watch
+  // page plays it in the site's own <video> straight from the host, with no
+  // Worker proxy in between — the owner is on the free plan and playback must
+  // not spend Worker/KV budget per view (2026-12-22, YourImageShare direct
+  // links). Embed shape still wins, so …/e/<id>/clip.mp4 stays an embed.
+  const directShaped = !embedShaped && /\.(?:mp4|webm|ogg|mov|m4v)$/i.test(embed.pathname)
+  if (embed.protocol !== 'https:' || embed.username || embed.password || (!embedShaped && !directShaped)) {
     return fail(
       'bad-embed-url',
-      'That is not an embed URL. Use the host\'s embed/player link (usually …/e/VIDEO_ID or …/embed/VIDEO_ID), not its watch page.',
+      'That is not an embed or direct video URL. Use the host\'s embed/player link (usually …/e/VIDEO_ID) or its direct file link (…/clip.mp4), not its watch page.',
     )
   }
+  const sourceKind = directShaped ? 'direct' : 'embed'
 
   const title = stripCaptionLinks(String(body?.title || '')).replace(/\s+/g, ' ').trim().slice(0, 180)
   if (!title) return fail('bad-title', 'Write the SEO title first — a manual embed is never titled from the host page.')
@@ -5515,7 +5524,7 @@ async function createManualEmbed(env, body) {
     kind: 'link',
     title,
     sourceUrl,
-    sourceKind: 'embed',
+    sourceKind,
     thumbUrl,
     description: stripCaptionLinks(String(body?.description || '')).slice(0, 1200),
     durationSec,
@@ -5528,7 +5537,7 @@ async function createManualEmbed(env, body) {
     // category row, never the third-party player behind the iframe.
     site: '',
     pageUrl: sourceUrl,
-    source: 'manual-embed',
+    source: directShaped ? 'manual-direct' : 'manual-embed',
     captionAgent: { source: 'manual', at: Date.now() },
     hashtagAgent: { source: 'manual', at: Date.now() },
     createdAt: Date.now(),

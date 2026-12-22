@@ -2099,8 +2099,11 @@ function ManualEmbedPanel({
   async function submit(publish: boolean) {
     if (action) return
     const url = embedUrl.trim()
-    if (!/^https:\/\//i.test(url) || !/\/(?:embed|e|player)(?:\/|$)/i.test(url)) {
-      fail('Paste the host’s embed URL (usually …/e/VIDEO_ID or …/embed/VIDEO_ID), not its watch page.')
+    if (
+      !/^https:\/\//i.test(url)
+      || (!/\/(?:embed|e|player)(?:\/|$)/i.test(url) && !/\.(?:mp4|webm|ogg|mov|m4v)(?:\?|$)/i.test(url))
+    ) {
+      fail('Paste the host’s embed URL (…/e/VIDEO_ID) or its direct video link (…/clip.mp4), not its watch page.')
       return
     }
     if (!title.trim()) {
@@ -2148,12 +2151,14 @@ function ManualEmbedPanel({
   return (
     <section className="mt-4 rounded-2xl border border-line bg-panel p-4" data-manual-embed="">
       <h2 className="flex items-center gap-1.5 text-[14px] font-bold text-ink">
-        <Film size={15} className="text-brand-600" /> Add embed video (no scrape)
+        <Film size={15} className="text-brand-600" /> Add embed / direct video (no scrape)
       </h2>
       <p className="mt-1 max-w-3xl text-[12.5px] leading-relaxed text-muted">
-        Paste the third-party host’s <strong>embed URL</strong> and write the SEO title, description,
-        categories and tags yourself. Nothing is scraped or copied from the host — the video plays
-        embedded on AmateurBae, with no redirect and no clickable outside link.
+        Paste the third-party host’s <strong>embed URL</strong> or its <strong>direct video link</strong>{' '}
+        (…/clip.mp4) and write the SEO title, description, categories and tags yourself. Nothing is
+        scraped or copied from the host — the video plays on AmateurBae, with no redirect and no
+        clickable outside link. A direct link plays in the site’s own player straight from the host,
+        so it never spends Worker/KV budget per view.
       </p>
       {!canManualEmbed && (
         <p
@@ -2168,14 +2173,14 @@ function ManualEmbedPanel({
       )}
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <label className="block sm:col-span-2">
-          <span className={labelClass}>Embed URL</span>
+          <span className={labelClass}>Embed or direct video URL</span>
           <input
             value={embedUrl}
             onChange={(event) => setEmbedUrl(event.target.value)}
             disabled={!canManualEmbed || action !== ''}
             spellCheck={false}
-            placeholder="https://example.com/e/VIDEO_ID"
-            aria-label="Embed URL"
+            placeholder="https://example.com/e/VIDEO_ID or https://example.com/clip.mp4"
+            aria-label="Embed or direct video URL"
             className={`${inputClass} mt-1 font-mono text-[12px]`}
           />
         </label>
@@ -2777,7 +2782,7 @@ function DraftList({
                   </p>
                 ) : null}
                 <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted">
-                  {uploaded ? <span>{draft.source === 'channel' ? '📺 channel upload' : '📲 Telegram upload'}</span> : draft.source === 'manual-embed' ? <span>🎬 manual embed</span> : null}
+                  {uploaded ? <span>{draft.source === 'channel' ? '📺 channel upload' : '📲 Telegram upload'}</span> : draft.source === 'manual-embed' ? <span>🎬 manual embed</span> : draft.source === 'manual-direct' ? <span>🎬 manual direct</span> : null}
                   {draft.site && <span>{draft.site}</span>}
                   {draft.durationSec ? <span>{formatDuration(draft.durationSec)}</span> : null}
                   {draft.sourceUrl ? (

@@ -3174,14 +3174,14 @@ console.log('— a category save the Worker ignored is reported, not celebrated'
   check('the dashboard offers the manual embed form only when the Worker promises it',
     /canManualEmbed=\{workerHas\(settings, MANUAL_EMBED_CAPABILITY\)\}/.test(page)
       && /data-manual-embed="missing"/.test(page)
-      && /Add embed video \(no scrape\)/.test(page),
+      && /Add embed \/ direct video \(no scrape\)/.test(page),
     'a form an old Worker cannot honour must say so before anything is typed into it')
   check('the manual embed endpoint stores an embed without scraping the host',
     /path === 'drafts\/manual'/.test(worker)
       && /async function createManualEmbed/.test(worker)
-      && /sourceKind: 'embed'/.test(worker)
-      && /source: 'manual-embed'/.test(worker),
-    'the URL is the iframe source only — title, categories and tags are the owner\u2019s own')
+      && /sourceKind = directShaped \? 'direct' : 'embed'/.test(worker)
+      && /source: directShaped \? 'manual-direct' : 'manual-embed'/.test(worker),
+    'embed URLs are the iframe source; direct .mp4 links play from the host, never the Worker proxy')
   const videoLib = readFileSync(join(root, 'src', 'lib', 'video.ts'), 'utf8')
   check('an embed URL ending in a filename still renders as an embed, not a media file',
     videoLib.indexOf('EMBED_PATH.test(u.pathname)') > -1
