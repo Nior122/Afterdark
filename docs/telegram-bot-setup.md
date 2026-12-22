@@ -214,7 +214,7 @@ until you press ✅ Publish, and whatever the upload did not carry is asked for 
   two browse rows from build `2026-12-16.1` onward. On an older paste the sheet still parses, the clip
   still publishes, and one row survives — quietly, because that code has never heard of the field. Two
   ways to see which one you are running: open `https://<your-worker>/health`, which answers
-  `build 2026-12-16.1 · features video-categories+bulk-add-categories`; or read the top of the
+  `build 2026-12-22.1 · features video-categories+bulk-add-categories+manual-embed`; or read the top of the
   **Videos** tab of `/admin`, which says the same thing in words and refuses to print "Saved." over a
   save the Worker dropped. The fix is the usual paste: Cloudflare dashboard → Workers → your bot →
   **Code**, replace the whole file with `worker/worker.js` from this repository, press **Deploy**. No
@@ -445,8 +445,12 @@ Everything the bot does, in a web page: **`https://YOURDOMAIN/admin/`**
      selection** in one action. Per row: rename inline, change category,
      **copy link** (the canonical `/watch/<id>/<slug>/` URL — title included, same string the sitemap advertises), **open page**, delete with a
      confirm step. The tab header shows the **total view count**.
-   - **Add from link** — paste one URL or a multi-line list of up to **20** and
-     press *Scrape*: each link is scraped sequentially with a live status
+   - **Add from link** — *Add embed video (no scrape)* takes a third-party host's embed URL
+     (`…/e/VIDEO_ID`) plus your own SEO title, description, categories and tags, and stores the
+     URL only as the in-page player's iframe source: nothing is fetched or copied from the host,
+     playback stays on the site with no redirect and no clickable source link, and existing
+     videos are never touched. Add it as a draft to review, or publish straight away. Below it,
+     paste one URL or a multi-line list of up to **20** and press *Scrape*: each link is scraped sequentially with a live status
      (`queued → scraping → scraped · N / blocked / duplicate — already on the
      site`). A single gallery URL behaves the same way and turns into one draft
      per video found. When the run ends: **Publish all**, **Review each** (jumps

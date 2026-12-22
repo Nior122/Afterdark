@@ -1962,6 +1962,79 @@ async function main() {
   check('published video is in the feed', (await feedOf(adminEnv)).some((v) => v.title === 'Draft Renamed In Dashboard'))
   check('draft removed after publish', (await (await admin('drafts', { headers: auth })).json()).drafts.length === 0)
 
+  console.log('— manual embed (no scrape, owner-written metadata)')
+  const manualRes = await admin('drafts/manual', {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({
+      embedUrl: 'https://streamtape.com/e/AbC123xYz',
+      title: 'Amateur Homemade POV Video Written For Search',
+      description: 'A hand-written description with no links https://spam.test/inside',
+      categories: ['Amateur', 'Homemade', 'POV'],
+      tags: ['#Amateur', 'homemade', 'POV'],
+      thumbUrl: 'https://cdn.example.test/posters/manual.jpg',
+      duration: '12:34',
+      width: 1280,
+      height: 720,
+    }),
+  })
+  const manualBody = await manualRes.json()
+  check('manual embed creates a draft without scraping', manualRes.status === 200 && manualBody.draft?.sourceKind === 'embed',
+    JSON.stringify(manualBody).slice(0, 220))
+  check('manual draft keeps the written title, rows and tags',
+    manualBody.draft?.title === 'Amateur Homemade POV Video Written For Search'
+      && manualBody.draft?.categories?.join('|') === 'Amateur|Homemade|POV'
+      && manualBody.draft?.category === 'Amateur'
+      && manualBody.draft?.tags?.join('|') === 'Amateur|homemade|POV',
+    JSON.stringify(manualBody.draft))
+  check('manual draft duration and poster are stored, description links stripped',
+    manualBody.draft?.durationSec === 754
+      && manualBody.draft?.thumbUrl === 'https://cdn.example.test/posters/manual.jpg'
+      && !/spam\.test/.test(manualBody.draft?.description || ''),
+    JSON.stringify(manualBody.draft))
+  check('manual draft carries no host branding for display',
+    manualBody.draft?.site === '' && manualBody.draft?.source === 'manual-embed',
+    JSON.stringify(manualBody.draft))
+  const manualDup = await admin('drafts/manual', {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ embedUrl: 'https://streamtape.com/e/AbC123xYz', title: 'Same Again', categories: ['Amateur'] }),
+  })
+  check('the same embed URL twice is a duplicate, not a second draft', manualDup.status === 409, String(manualDup.status))
+  const manualWatch = await admin('drafts/manual', {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ embedUrl: 'https://streamtape.com/v/AbC123xYz/title', title: 'Watch Page', categories: ['Amateur'] }),
+  })
+  check('a watch page is refused — only the embed URL is stored', manualWatch.status === 422, String(manualWatch.status))
+  const manualBadCat = await admin('drafts/manual', {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ embedUrl: 'https://doodstream.com/e/zzz999', title: 'Nope', categories: ['Invented'] }),
+  })
+  check('an invented category is refused, not filed', manualBadCat.status === 400, String(manualBadCat.status))
+  const manualPublish = await admin(`drafts/${manualBody.draft.id}/publish`, { method: 'POST', headers: auth, body: '{}' })
+  const manualPublished = await manualPublish.json()
+  check('manual draft publishes as an embedded link video',
+    manualPublish.status === 200 && manualPublished.video?.sourceKind === 'embed'
+      && manualPublished.video?.source === 'manual-embed'
+      && manualPublished.video?.sourceUrl === 'https://streamtape.com/e/AbC123xYz',
+    JSON.stringify(manualPublished).slice(0, 220))
+  const manualFeed = (await feedOf(adminEnv)).find((v) => v.id === manualPublished.video?.id) || {}
+  check('feed carries the embed URL for the in-page player and the written rows',
+    manualFeed.sourceUrl === 'https://streamtape.com/e/AbC123xYz'
+      && manualFeed.categories?.join('|') === 'Amateur|Homemade|POV'
+      && manualFeed.title === 'Amateur Homemade POV Video Written For Search',
+    JSON.stringify(manualFeed).slice(0, 260))
+  const manualNow = await admin('drafts/manual', {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({
+      embedUrl: 'https://doodstream.com/e/qwe456', title: 'Published Straight Away',
+      categories: ['Ebony'], tags: ['ebony'], publish: true,
+    }),
+  })
+  const manualNowBody = await manualNow.json()
+  check('publish:true goes live in one call, leaving no draft behind',
+    manualNow.status === 200 && manualNowBody.video?.title === 'Published Straight Away' && manualNowBody.draft === null,
+    JSON.stringify(manualNowBody).slice(0, 220))
+
   // Lazy-loader page: the file hides in a data-src attribute as a
   // site-relative path — the extractor must find it and absolutise it.
   const relScrape = await admin('scrape', {
@@ -3952,6 +4025,7 @@ async function main() {
       Array.isArray(caps.capabilities)
         && caps.capabilities.includes('video-categories')
         && caps.capabilities.includes('bulk-add-categories')
+        && caps.capabilities.includes('manual-embed')
         && typeof caps.build === 'string' && /^\d{4}-\d{2}-\d{2}\.\d+$/.test(caps.build),
       JSON.stringify({ caps: caps.capabilities, build: caps.build }))
     const bulkAdd = await madmin('videos/bulk-patch', 'POST', { ids: ['legacy-row'], addCategories: ['Toys'] })

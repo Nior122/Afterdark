@@ -82,6 +82,7 @@ export function withCategories<T extends { category?: string; categories?: strin
  */
 export const CATEGORY_CAPABILITY = 'video-categories'
 export const BULK_ADD_CAPABILITY = 'bulk-add-categories'
+export const MANUAL_EMBED_CAPABILITY = 'manual-embed'
 
 /** Does the Worker this dashboard is talking to claim this ability? Absent means no. */
 export function workerHas(settings: AdminSettings | null | undefined, capability: string): boolean {
@@ -161,8 +162,10 @@ export interface AdminDraft {
   pageUrl?: string
   createdAt: number
   /** `telegram` = a file the owner sent (held for review, plays through the bot); absent
-   *  or `link` = scraped from a page. Uploads have no sourceUrl. */
+   *  or `link` = scraped from a page, or added by hand as an embed. Uploads have no sourceUrl. */
   kind?: string
+  /** `embed` = a third-party player URL stored for the click-shielded iframe. */
+  sourceKind?: string
   /** What the bot still has to be told before it will publish: the caption the upload
    *  arrived without, or tags. Set by the Worker, cleared by an owner edit. */
   needsCaption?: boolean
@@ -170,6 +173,25 @@ export interface AdminDraft {
   fileSize?: number
   source?: string
   updatedAt?: number
+}
+
+/**
+ * One embed added by hand: the playable player URL plus the owner's own SEO
+ * title, description, categories and tags. Nothing here is scraped from the
+ * host page — the Worker stores the URL only as the iframe source.
+ */
+export interface ManualEmbedInput {
+  embedUrl: string
+  title: string
+  description?: string
+  categories: string[]
+  tags?: string[]
+  thumbUrl?: string
+  durationSec?: number
+  width?: number
+  height?: number
+  /** Publish immediately instead of holding the record as a review draft. */
+  publish?: boolean
 }
 
 /** Daily view totals from `vday:<Lagos-date>` buckets — see the Worker's views section. */
@@ -756,6 +778,19 @@ export const admin = {
       method: 'POST',
       body: JSON.stringify({ url }),
     }, SCRAPE_TIMEOUT_MS),
+  /**
+   * Add an embed with hand-written metadata — no scrape, no host-page fetch.
+   * The reply is verified the same way a category save is: the stored record
+   * must echo the rows that were asked for, main row first.
+   */
+  createManualEmbed: async (input: ManualEmbedInput) => {
+    const saved = await request<{ ok: true; draft: AdminDraft | null; video: AdminVideo | null }>(
+      'drafts/manual',
+      { method: 'POST', body: JSON.stringify(input) },
+    )
+    assertCategoriesSaved(input.categories, saved.video || saved.draft, lastWorkerBuild)
+    return saved
+  },
   /** Discard the given drafts — or every pending draft when ids are omitted. */
   discardDrafts: (ids?: string[]) =>
     request<{ ok: true; discarded: string[] }>('drafts/discard-all', {
